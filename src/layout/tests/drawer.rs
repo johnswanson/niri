@@ -8,6 +8,12 @@ fn add_window(id: usize) -> Op {
     }
 }
 
+fn add_window_to_drawer(id: usize) -> Op {
+    Op::AddWindowToDrawer {
+        params: TestWindowParams::new(id),
+    }
+}
+
 fn drawer_window_ids(layout: &Layout<TestWindow>) -> Vec<usize> {
     layout.drawer().windows().map(|win| *win.id()).collect()
 }
@@ -658,4 +664,94 @@ fn invariant_check_rejects_background_image_in_the_drawer() {
     layout.drawer.space_mut().set_background_image(Some(image));
 
     layout.verify_invariants();
+}
+
+#[test]
+fn window_added_to_closed_drawer_leaves_drawer_closed_and_focus_on_workspace() {
+    let layout = check_ops([Op::AddOutput(1), add_window(1), add_window_to_drawer(2)]);
+
+    assert_eq!(drawer_window_ids(&layout), [2]);
+    assert_eq!(workspace_window_ids(&layout), [1]);
+    assert!(!layout.drawer().is_open());
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(1));
+}
+
+#[test]
+fn window_added_to_open_drawer_leaves_focus_on_workspace() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        Op::ToggleDrawer,
+        add_window_to_drawer(2),
+    ]);
+
+    assert_eq!(drawer_window_ids(&layout), [2]);
+    assert_eq!(workspace_window_ids(&layout), [1]);
+    assert!(layout.drawer().is_open());
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(1));
+}
+
+#[test]
+fn window_added_to_drawer_with_empty_workspace_gets_no_focus() {
+    let layout = check_ops([Op::AddOutput(1), add_window_to_drawer(1)]);
+
+    assert_eq!(drawer_window_ids(&layout), [1]);
+    assert_eq!(layout.focus().map(|win| *win.id()), None);
+}
+
+#[test]
+fn windows_added_to_drawer_are_separate_full_width_columns() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        add_window_to_drawer(1),
+        add_window_to_drawer(2),
+    ]);
+
+    let space = layout.drawer().space();
+    let columns: Vec<Vec<usize>> = space
+        .scrolling()
+        .columns()
+        .map(|col| col.tiles().map(|(tile, _)| *tile.window().id()).collect())
+        .collect();
+    assert_eq!(columns, [vec![1], vec![2]]);
+
+    // The Drawer is 427 wide, and the gaps take 16 on each side.
+    let widths: Vec<i32> = layout
+        .drawer()
+        .windows()
+        .map(|win| win.requested_size().unwrap().w)
+        .collect();
+    assert_eq!(widths, [395, 395]);
+}
+
+#[test]
+fn floating_window_added_to_drawer_is_tiled() {
+    let mut params = TestWindowParams::new(1);
+    params.is_floating = true;
+    let layout = check_ops([Op::AddOutput(1), Op::AddWindowToDrawer { params }]);
+
+    assert_eq!(drawer_window_ids(&layout), [1]);
+    assert!(layout.drawer().space().floating().is_empty());
+}
+
+#[test]
+fn window_added_to_drawer_can_be_moved_out() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        add_window_to_drawer(2),
+        Op::MoveWindowOutOfDrawer { id: None },
+    ]);
+
+    assert_eq!(drawer_window_ids(&layout), [] as [usize; 0]);
+    assert_eq!(workspace_window_ids(&layout), [1, 2]);
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(2));
+}
+
+#[test]
+fn window_added_to_drawer_without_outputs() {
+    let layout = check_ops([add_window(1), add_window_to_drawer(2), Op::AddOutput(1)]);
+
+    assert_eq!(drawer_window_ids(&layout), [2]);
+    assert_eq!(workspace_window_ids(&layout), [1]);
 }

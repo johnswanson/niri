@@ -544,6 +544,8 @@ pub enum AddWindowTarget<'a, W: LayoutElement> {
     Workspace(WorkspaceId),
     /// Next to this existing window.
     NextTo(&'a W::Id),
+    /// In the Drawer, as a new column.
+    Drawer,
 }
 
 /// Type of the window hit from `window_under()`.
@@ -1040,6 +1042,12 @@ impl<W: LayoutElement> Layout<W> {
         let scrolling_height = height.map(SizeChange::from);
         let id = window.id().clone();
 
+        if let AddWindowTarget::Drawer = target {
+            self.drawer
+                .add_window(window, activate, width, scrolling_height, is_full_width);
+            return self.drawer.output();
+        }
+
         let next_to_location = match target {
             AddWindowTarget::NextTo(next_to) => self.window_location(next_to),
             _ => None,
@@ -1061,6 +1069,7 @@ impl<W: LayoutElement> Layout<W> {
 
                         (mon_idx, MonitorAddWindowTarget::Auto)
                     }
+                    AddWindowTarget::Drawer => unreachable!(),
                     AddWindowTarget::Workspace(ws_id) => {
                         let mon_idx = monitors.iter().position(|mon| mon.has_ws(ws_id)).unwrap();
 
@@ -1151,6 +1160,7 @@ impl<W: LayoutElement> Layout<W> {
                         (0, WorkspaceAddWindowTarget::Auto)
                     }
                     AddWindowTarget::Output(_) => panic!(),
+                    AddWindowTarget::Drawer => unreachable!(),
                     AddWindowTarget::Workspace(ws_id) => {
                         let ws_idx = workspaces.iter().position(|ws| ws.id() == ws_id).unwrap();
                         (ws_idx, WorkspaceAddWindowTarget::Auto)

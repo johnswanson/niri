@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use niri_config::layout::DefaultPresetSize;
 use niri_config::{DrawerEdge, LayoutPart, PresetSize, Struts};
-use niri_ipc::WindowLayout;
+use niri_ipc::{SizeChange, WindowLayout};
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement,
 };
@@ -296,6 +296,49 @@ impl<W: LayoutElement> Drawer<W> {
             false,
             None,
         );
+    }
+
+    /// Adds a newly opened window as a new column of the Drawer.
+    ///
+    /// The window is tiled even when it would open floating on a workspace. `activate` decides
+    /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    pub(super) fn add_window(
+        &mut self,
+        window: W,
+        activate: ActivateWindow,
+        width: Option<PresetSize>,
+        height: Option<SizeChange>,
+        is_full_width: bool,
+    ) {
+        let id = window.id().clone();
+        let width = self.space.resolve_scrolling_width(&window, width);
+
+        let tile = self.space.make_tile(window);
+        self.enter_output_for_window(tile.window());
+
+        self.space.add_tile(
+            tile,
+            WorkspaceAddWindowTarget::Auto,
+            activate,
+            width,
+            is_full_width,
+            false,
+            None,
+        );
+
+        if let Some(change) = height {
+            self.space.set_window_height(Some(&id), change);
+        }
+    }
+
+    /// Returns the width that a new Drawer window opens with.
+    ///
+    /// `default_width` is the window's `default-column-width` rule, if any.
+    pub fn resolve_default_width(
+        &self,
+        default_width: Option<Option<PresetSize>>,
+    ) -> Option<PresetSize> {
+        self.space.resolve_default_width(default_width, false)
     }
 
     pub(super) fn remove_tile(&mut self, id: &W::Id, transaction: Transaction) -> RemovedTile<W> {
