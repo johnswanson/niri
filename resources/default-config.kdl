@@ -298,6 +298,59 @@ screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 // You can also set this to null to disable saving screenshots to disk.
 // screenshot-path null
 
+// You can give each workspace position a background image.
+// The first image is for the first workspace of every output, the second for the second,
+// and so on. The images are PNG or JPEG files, and a ~ at the front will be expanded
+// to the home directory.
+// Find more information on the wiki:
+// https://niri-wm.github.io/niri/Configuration:-Miscellaneous#workspace-backgrounds
+// Remember to uncomment the node by removing "/-"!
+/-workspace-backgrounds {
+    image "~/Pictures/Backgrounds/first.png"
+    image "~/Pictures/Backgrounds/second.jpg"
+}
+
+// The Drawer is an area at a screen edge that holds windows kept out of every workspace,
+// such as a chat app. It slides in and out, and stays as it is when you switch workspaces.
+// It has no default binds: see the binds section below for examples.
+// Find more information on the wiki:
+// https://niri-wm.github.io/niri/Configuration:-Drawer
+drawer {
+    // The screen edge that the Drawer slides in from: "left" or "right".
+    // edge "left"
+
+    // Width of the Drawer as a proportion of the output width.
+    // width 0.25
+
+    // Color and opacity of the panel behind the Drawer's windows.
+    // background-color "#222222"
+    // opacity 0.9
+
+    // Width of a new column in the Drawer, as a proportion of the Drawer's width.
+    // default-column-width { proportion 0.5; }
+
+    // Uncomment this to give the Drawer keyboard focus when you open it.
+    // focus-on-open
+}
+
+// Niri shows desktop notifications as popups in a corner of the focused output.
+// Find more information on the wiki:
+// https://niri-wm.github.io/niri/Configuration:-Notifications
+notifications {
+    // Uncomment this if you run a notification daemon of your own, such as mako.
+    // off
+
+    // How long a popup stays when its app does not say, in milliseconds. 0 keeps it.
+    // default-timeout-ms 10000
+
+    // How many popups show at once. The rest wait their turn. 0 means no limit.
+    // max-visible 3
+
+    // The corner of the output that popups show in:
+    // "top-left", "top-right", "bottom-left" or "bottom-right".
+    // position "bottom-right"
+}
+
 // Animation settings.
 // The wiki explains how to configure individual animations:
 // https://niri-wm.github.io/niri/Configuration:-Animations
@@ -685,6 +738,17 @@ binds {
     // The allow-inhibiting=false property can be applied to other binds as well,
     // which ensures niri always processes them, even when an inhibitor is active.
     Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+
+    // Example binds for the Drawer.
+    // Mod+Z       { toggle-drawer; }
+    // Mod+Alt+Z   { focus-drawer-toggle; }
+    // Mod+Shift+Z { move-window-to-drawer; }
+    // Mod+Ctrl+Z  { move-window-out-of-drawer; }
+
+    // Example binds for notifications: dismiss all popups, and focus the window
+    // that was marked urgent last, for example by a notification.
+    // Mod+N       { dismiss-notifications; }
+    // Mod+Shift+N { focus-urgent-window; }
 
     // The quit action will show a confirmation dialog to avoid accidental exits.
     Mod+Shift+E { quit; }
