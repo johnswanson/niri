@@ -714,6 +714,10 @@ fn session_bus() {
         .get_name_owner(BusName::try_from(NAME).unwrap())
         .unwrap();
     assert_eq!(owner.as_str(), other_name.as_str());
+    // The bus answers this call after it has released the name. Dropping the connection alone
+    // releases the name too, but only when the bus notices that the connection is gone, which
+    // can be after it answers the next question.
+    assert!(other.release_name(NAME).unwrap());
     drop(other);
     assert!(!has_owner());
 
