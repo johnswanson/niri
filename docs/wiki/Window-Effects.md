@@ -58,6 +58,9 @@ This is because it's much more efficient: with xray active, niri only needs to b
 
 If you have an animated wallpaper, xray will still have to recompute blur every frame, but that happens once and shared among all windows, rather than recomputed separately for each window.
 
+Xray does not see the images of [`workspace-backgrounds`](./Configuration:-Miscellaneous.md#workspace-backgrounds): it shows the workspace background color in their place.
+Set `xray false` to show such an image through a translucent surface.
+
 #### Non-xray effects (experimental)
 
 You can disable xray with `xray false` background effect window rule.

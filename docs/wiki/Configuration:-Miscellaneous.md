@@ -11,6 +11,11 @@ prefer-no-csd
 
 screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 
+workspace-backgrounds {
+    image "~/Pictures/Backgrounds/first.png"
+    image "~/Pictures/Backgrounds/second.jpg"
+}
+
 environment {
     QT_QPA_PLATFORM "wayland"
     DISPLAY null
@@ -134,6 +139,54 @@ You can also set this option to `null` to disable saving screenshots to disk.
 ```kdl
 screenshot-path null
 ```
+
+### `workspace-backgrounds`
+
+<sup>Since: next release</sup>
+
+Give each workspace a background image according to its position on its output.
+The first workspace of an output shows the first image in the list, the second workspace shows the second image, and so on.
+A workspace past the end of the list starts again from the first image: with two images, the third workspace shows the first image.
+
+```kdl
+workspace-backgrounds {
+    image "~/Pictures/Backgrounds/first.png"
+    image "~/Pictures/Backgrounds/second.jpg"
+    image "/usr/share/backgrounds/third.png"
+}
+```
+
+An image belongs to a position, not to a workspace.
+A workspace that moves to another position, for example because the workspace above it was removed, shows the image of its new position.
+The empty workspace at the end of every output counts as a position, and so does the empty workspace at the start with [`empty-workspace-above-first`](./Configuration:-Layout.md#empty-workspace-above-first).
+
+The list is the same for all outputs.
+You may list the same image more than once; niri loads it only once.
+With no `image`, or without the section, niri draws only the [background color](./Configuration:-Layout.md#background-color).
+
+Images must be PNG or JPEG files.
+A `~` at the front of a path is expanded to the home directory, and a relative path is relative to the directory of the config file that contains it.
+A `workspace-backgrounds` section in a file that you [`include`](./Configuration:-Include.md) is replaced as a whole by a later section; the two lists are not joined.
+
+Each image is scaled to cover the whole output, keeping its aspect ratio, and the parts that do not fit are cropped evenly from both sides.
+Where an image is translucent, the workspace background color shows through it.
+The image moves together with its workspace during a workspace switch and in the [overview](./Overview.md).
+
+Niri reads the images at startup and when it reloads the config.
+A changed image file is picked up at the next config reload.
+
+If an image cannot be loaded, niri shows the background color for its position, and shows a notice at the top of the screen that names the image.
+The other images keep their positions.
+Run `niri validate` to see why an image cannot be loaded: it prints a warning for each such image.
+The `disable-failed` flag of [`config-notification`](#config-notification) turns this notice off too.
+
+> [!IMPORTANT]
+> Do not run a wallpaper tool like swaybg together with `workspace-backgrounds`.
+> A wallpaper tool draws a layer-shell surface above the workspace background, so it hides the images.
+> A wallpaper tool that you put [into the overview backdrop](./Overview.md#backdrop-customization) with `place-within-backdrop true` is not in the way: it is drawn behind the workspaces, and shows around them in the overview.
+
+Windows and layer-shell surfaces with a [background effect](./Window-Effects.md#xray) such as blur see the workspace background color, not the image, while xray is on (the default for these effects).
+Set `xray false` in the `background-effect` rule to show the image through a translucent surface.
 
 ### `environment`
 
@@ -322,6 +375,7 @@ Settings for the config created/failed notification.
 
 Set the `disable-failed` flag to disable the "Failed to parse the config file" notification.
 For example, if you have a custom one.
+The flag also disables the notification for a [workspace background image](#workspace-backgrounds) that cannot be loaded.
 
 ```kdl
 config-notification {
