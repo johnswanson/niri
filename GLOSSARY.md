@@ -1,0 +1,20 @@
+# Niri (personal fork)
+
+The language of the features this fork adds to niri. Terms that upstream niri already defines (workspace, output, column, urgent) keep their upstream meaning.
+
+## Language
+
+**Drawer**:
+The single, global area at the left or right screen edge that holds windows kept out of every workspace, laid out as its own scrolling strip of columns. It is open or closed, and it stays as it is when the workspace or the focused output changes.
+_Avoid_: HUD, sidebar, panel, scratchpad
+
+**Focus target**:
+The place that navigation binds act on: the current workspace or the **Drawer**. Exactly one has focus at a time.
+
+**Notification history**:
+The list of past notifications, shown on demand. Planned for later, and separate from the **Drawer**.
+_Avoid_: Notification drawer
+
+**Positional background**:
+The background image that belongs to a workspace's position on its output, not to the workspace. A workspace that moves to another position takes the background of that position. A named workspace may set its own image in place of it.
+_Avoid_: Workspace wallpaper
