@@ -56,7 +56,7 @@ pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocu
 pub use crate::layer_rule::LayerRule;
 pub use crate::layout::*;
 pub use crate::misc::*;
-pub use crate::notifications::Notifications;
+pub use crate::notifications::{Notifications, PopupPosition};
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
@@ -1658,6 +1658,12 @@ mod tests {
             notifications {
                 default-timeout-ms 7000
                 max-visible 3
+                position "bottom-right"
+                opacity 0.9
+                background-effect {
+                    blur true
+                }
+                block-out-from "screencast"
             }
 
             recent-windows {
@@ -3257,6 +3263,22 @@ mod tests {
                 off: false,
                 default_timeout_ms: 7000,
                 max_visible: 3,
+                position: BottomRight,
+                opacity: 0.9,
+                background_effect: BackgroundEffect {
+                    xray: None,
+                    blur: Some(
+                        true,
+                    ),
+                    noise: None,
+                    saturation: None,
+                },
+                block_out_from: Some(
+                    BlockOutFrom {
+                        target: Screencast,
+                        kind: Fill,
+                    },
+                ),
             },
         }
         "#);

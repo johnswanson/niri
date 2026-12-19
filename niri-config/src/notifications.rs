@@ -1,10 +1,16 @@
+use crate::appearance::{BackgroundEffect, BackgroundEffectRule, BlockOutFrom};
 use crate::utils::MergeWith;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Notifications {
     pub off: bool,
     pub default_timeout_ms: u32,
     pub max_visible: u32,
+    /// The corner of the working area where popups show.
+    pub position: PopupPosition,
+    pub opacity: f32,
+    pub background_effect: BackgroundEffect,
+    pub block_out_from: Option<BlockOutFrom>,
 }
 
 impl Default for Notifications {
@@ -13,11 +19,24 @@ impl Default for Notifications {
             off: false,
             default_timeout_ms: 5000,
             max_visible: 5,
+            position: PopupPosition::default(),
+            opacity: 1.,
+            background_effect: BackgroundEffect::default(),
+            block_out_from: None,
         }
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PopupPosition {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct NotificationsPart {
     #[knuffel(child)]
     pub on: bool,
@@ -27,6 +46,14 @@ pub struct NotificationsPart {
     pub default_timeout_ms: Option<u32>,
     #[knuffel(child, unwrap(argument))]
     pub max_visible: Option<u32>,
+    #[knuffel(child, unwrap(argument))]
+    pub position: Option<PopupPosition>,
+    #[knuffel(child, unwrap(argument))]
+    pub opacity: Option<f32>,
+    #[knuffel(child, default)]
+    pub background_effect: BackgroundEffectRule,
+    #[knuffel(child)]
+    pub block_out_from: Option<BlockOutFrom>,
 }
 
 impl MergeWith<NotificationsPart> for Notifications {
@@ -36,7 +63,15 @@ impl MergeWith<NotificationsPart> for Notifications {
             self.off = false;
         }
 
-        merge_clone!((self, part), default_timeout_ms, max_visible);
+        merge_clone!(
+            (self, part),
+            default_timeout_ms,
+            max_visible,
+            position,
+            opacity
+        );
+        merge_clone_opt!((self, part), block_out_from);
+        self.background_effect.merge_with(&part.background_effect);
     }
 }
 
@@ -45,6 +80,7 @@ mod tests {
     use insta::assert_debug_snapshot;
 
     use super::*;
+    use crate::appearance::BlockOutTarget;
     use crate::Config;
 
     #[track_caller]
@@ -71,6 +107,15 @@ mod tests {
             off: false,
             default_timeout_ms: 5000,
             max_visible: 5,
+            position: TopRight,
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            block_out_from: None,
         }
         ");
     }
@@ -90,6 +135,15 @@ mod tests {
             off: true,
             default_timeout_ms: 8000,
             max_visible: 5,
+            position: TopRight,
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            block_out_from: None,
         }
         ");
     }
@@ -102,6 +156,15 @@ mod tests {
             off: false,
             default_timeout_ms: 5000,
             max_visible: 5,
+            position: TopRight,
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            block_out_from: None,
         }
         ");
     }
@@ -131,6 +194,15 @@ mod tests {
             off: false,
             default_timeout_ms: 5000,
             max_visible: 3,
+            position: TopRight,
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            block_out_from: None,
         }
         ");
     }
@@ -143,6 +215,15 @@ mod tests {
             off: false,
             default_timeout_ms: 5000,
             max_visible: 0,
+            position: TopRight,
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            block_out_from: None,
         }
         ");
     }
@@ -163,5 +244,157 @@ mod tests {
     fn reject_max_visible_without_a_value() {
         let err = parse_error("notifications { max-visible; }");
         assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × additional argument `max_visible` is required\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn parse_position() {
+        for (text, expected) in [
+            ("top-left", PopupPosition::TopLeft),
+            ("top-right", PopupPosition::TopRight),
+            ("bottom-left", PopupPosition::BottomLeft),
+            ("bottom-right", PopupPosition::BottomRight),
+        ] {
+            let parsed = do_parse(&format!(r#"notifications {{ position "{text}"; }}"#));
+            assert_eq!(parsed.position, expected);
+        }
+    }
+
+    #[test]
+    fn parse_appearance() {
+        let parsed = do_parse(
+            r#"
+            notifications {
+                position "bottom-left"
+                opacity 0.8
+                background-effect {
+                    xray false
+                    blur true
+                    noise 0.1
+                    saturation 2
+                }
+                block-out-from "screencast"
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed, @"
+        Notifications {
+            off: false,
+            default_timeout_ms: 5000,
+            max_visible: 5,
+            position: BottomLeft,
+            opacity: 0.8,
+            background_effect: BackgroundEffect {
+                xray: Some(
+                    false,
+                ),
+                blur: Some(
+                    true,
+                ),
+                noise: Some(
+                    0.1,
+                ),
+                saturation: Some(
+                    2.0,
+                ),
+            },
+            block_out_from: Some(
+                BlockOutFrom {
+                    target: Screencast,
+                    kind: Fill,
+                },
+            ),
+        }
+        ");
+    }
+
+    #[test]
+    fn parse_block_out_from_screen_capture_hide() {
+        let parsed = do_parse(r#"notifications { block-out-from "screen-capture" kind="hide"; }"#);
+        assert_debug_snapshot!(parsed.block_out_from, @"
+        Some(
+            BlockOutFrom {
+                target: ScreenCapture,
+                kind: Hide,
+            },
+        )
+        ");
+    }
+
+    #[test]
+    fn included_block_keeps_appearance_that_it_does_not_set() {
+        // An included file merges its block into the one before it.
+        let mut merged = do_parse(
+            r#"
+            notifications {
+                position "bottom-right"
+                opacity 0.5
+                background-effect {
+                    blur true
+                }
+                block-out-from "screencast"
+            }
+            "#,
+        );
+        merged.merge_with(&NotificationsPart {
+            background_effect: BackgroundEffectRule {
+                xray: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(merged.position, PopupPosition::BottomRight);
+        assert_eq!(merged.opacity, 0.5);
+        assert_eq!(
+            merged.background_effect,
+            BackgroundEffect {
+                xray: Some(false),
+                blur: Some(true),
+                noise: None,
+                saturation: None,
+            }
+        );
+        assert_eq!(
+            merged.block_out_from.map(|rule| rule.target),
+            Some(BlockOutTarget::Screencast)
+        );
+    }
+
+    #[test]
+    fn reject_unknown_position() {
+        let err = parse_error(r#"notifications { position "center"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected `top-left`, `top-right`, or one of 2 others\n  ╰─▶ expected `top-left`, `top-right`, or one of 2 others\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_position_without_a_value() {
+        let err = parse_error("notifications { position; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × additional argument `position` is required\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_non_numeric_opacity() {
+        let err = parse_error(r#"notifications { opacity "half"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected string scalar, found string\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_unknown_block_out_target() {
+        let err = parse_error(r#"notifications { block-out-from "everything"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected one of `screencast`, `screen-capture`\n  ╰─▶ expected one of `screencast`, `screen-capture`\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_unknown_background_effect_key() {
+        let err = parse_error(
+            r#"
+            notifications {
+                background-effect {
+                    glow true
+                }
+            }
+            "#,
+        );
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × unexpected node `glow`\n] }, includes: [] }""#);
     }
 }
