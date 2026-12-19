@@ -21,6 +21,7 @@ mod animations;
 mod backgrounds;
 mod drawer;
 mod drawer_fullscreen;
+mod drawer_switches;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
