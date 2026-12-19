@@ -311,6 +311,13 @@ fn arbitrary_bbox() -> impl Strategy<Value = Rectangle<i32, Logical>> {
     })
 }
 
+fn arbitrary_drawer_column_width() -> impl Strategy<Value = PresetSize> {
+    prop_oneof![
+        (0.01f64..=2.).prop_map(PresetSize::Proportion),
+        (1..=2000).prop_map(PresetSize::Fixed),
+    ]
+}
+
 fn arbitrary_size_change() -> impl Strategy<Value = SizeChange> {
     prop_oneof![
         (0..).prop_map(SizeChange::SetFixed),
@@ -830,6 +837,8 @@ enum Op {
         left: bool,
         #[proptest(strategy = "0.01f64..=1.")]
         width: f64,
+        #[proptest(strategy = "proptest::option::of(arbitrary_drawer_column_width())")]
+        default_column_width: Option<PresetSize>,
         focus_on_open: bool,
     },
     SetBackgroundImages {
@@ -1688,6 +1697,7 @@ impl Op {
             Op::UpdateDrawerConfig {
                 left,
                 width,
+                default_column_width,
                 focus_on_open,
             } => {
                 let mut options = Options::clone(&layout.options);
@@ -1698,7 +1708,9 @@ impl Op {
                         niri_config::DrawerEdge::Right
                     },
                     width,
+                    default_column_width,
                     focus_on_open,
+                    ..options.drawer
                 };
                 layout.update_options(options);
             }
