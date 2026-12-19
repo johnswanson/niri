@@ -85,3 +85,55 @@ fn window_reports_whether_it_is_in_the_drawer() {
         .collect();
     assert_eq!(changed, [false]);
 }
+
+fn is_drawer_open(f: &mut Fixture) -> bool {
+    let Response::DrawerState(drawer) = request(f.niri_state(), Request::DrawerState) else {
+        panic!("unexpected response");
+    };
+    drawer.is_open
+}
+
+fn drawer_events(events: &Receiver<Event>) -> Vec<bool> {
+    drain(events)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::DrawerOpenedOrClosed { is_open } => Some(is_open),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn drawer_state_request_returns_whether_the_drawer_is_open() {
+    let mut f = set_up();
+    assert!(!is_drawer_open(&mut f));
+
+    do_action(&mut f, Action::OpenDrawer);
+    assert!(is_drawer_open(&mut f));
+
+    do_action(&mut f, Action::CloseDrawer);
+    assert!(!is_drawer_open(&mut f));
+}
+
+#[test]
+fn event_stream_reports_the_drawer_opening_and_closing() {
+    let mut f = set_up();
+
+    // A new stream starts with the current state.
+    let events = event_stream(f.niri_state());
+    assert_eq!(drawer_events(&events), [false]);
+
+    do_action(&mut f, Action::ToggleDrawer);
+    assert_eq!(drawer_events(&events), [true]);
+
+    // Opening an open Drawer changes nothing.
+    do_action(&mut f, Action::OpenDrawer);
+    assert_eq!(drawer_events(&events), [] as [bool; 0]);
+
+    let late_events = event_stream(f.niri_state());
+    assert_eq!(drawer_events(&late_events), [true]);
+
+    do_action(&mut f, Action::ToggleDrawer);
+    assert_eq!(drawer_events(&events), [false]);
+    assert_eq!(drawer_events(&late_events), [false]);
+}

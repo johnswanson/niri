@@ -463,6 +463,11 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             Response::FocusedOutput(output)
         }
         Request::EventStream => Response::Handled,
+        Request::DrawerState => {
+            let state = ctx.event_stream_state.borrow();
+            let is_open = state.drawer.is_open;
+            Response::DrawerState(niri_ipc::Drawer { is_open })
+        }
         Request::OverviewState => {
             let state = ctx.event_stream_state.borrow();
             let is_open = state.overview.is_open;
@@ -604,6 +609,7 @@ impl State {
         self.ipc_refresh_workspaces();
         self.ipc_refresh_windows();
         self.ipc_refresh_overview();
+        self.ipc_refresh_drawer();
     }
 
     fn ipc_refresh_workspaces(&mut self) {
@@ -825,6 +831,24 @@ impl State {
         }
 
         let event = Event::OverviewOpenedOrClosed { is_open };
+        state.apply(event.clone());
+        server.send_event(event);
+    }
+
+    fn ipc_refresh_drawer(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mut state = server.event_stream_state.borrow_mut();
+        let state = &mut state.drawer;
+        let is_open = self.niri.layout.drawer().is_open();
+
+        if state.is_open == is_open {
+            return;
+        }
+
+        let event = Event::DrawerOpenedOrClosed { is_open };
         state.apply(event.clone());
         server.send_event(event);
     }

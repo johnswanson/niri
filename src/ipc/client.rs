@@ -48,6 +48,7 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
         Msg::EventStream => Request::EventStream,
         Msg::RequestError => Request::ReturnError,
         Msg::OverviewState => Request::OverviewState,
+        Msg::DrawerState => Request::DrawerState,
         Msg::Casts => Request::Casts,
         Msg::RawRequest => {
             let mut buf = Vec::new();
@@ -496,6 +497,9 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
                     Event::OverviewOpenedOrClosed { is_open: opened } => {
                         println!("Overview toggled: {opened}");
                     }
+                    Event::DrawerOpenedOrClosed { is_open: opened } => {
+                        println!("Drawer toggled: {opened}");
+                    }
                     Event::ConfigLoaded { failed } => {
                         let status = if failed {
                             "with an error"
@@ -545,6 +549,25 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
                 println!("Overview is open.");
             } else {
                 println!("Overview is closed.");
+            }
+        }
+        Msg::DrawerState => {
+            let Response::DrawerState(response) = response else {
+                bail!("unexpected response: expected Drawer, got {response:?}");
+            };
+
+            if json {
+                let response =
+                    serde_json::to_string(&response).context("error formatting response")?;
+                println!("{response}");
+                return Ok(());
+            }
+
+            let niri_ipc::Drawer { is_open } = response;
+            if is_open {
+                println!("Drawer is open.");
+            } else {
+                println!("Drawer is closed.");
             }
         }
         Msg::Casts => {
