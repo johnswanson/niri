@@ -46,6 +46,7 @@ struct TestWindowInner {
     is_pending_windowed_fullscreen: Cell<bool>,
     animate_next_configure: Cell<bool>,
     animation_snapshot: RefCell<Option<LayoutElementRenderSnapshot>>,
+    is_urgent: Cell<bool>,
     rules: ResolvedWindowRules,
 }
 
@@ -98,6 +99,7 @@ impl TestWindow {
             is_pending_windowed_fullscreen: Cell::new(false),
             animate_next_configure: Cell::new(false),
             animation_snapshot: RefCell::new(None),
+            is_urgent: Cell::new(false),
             rules: params.rules.unwrap_or_default(),
         }))
     }
@@ -286,7 +288,7 @@ impl LayoutElement for TestWindow {
     }
 
     fn is_urgent(&self) -> bool {
-        false
+        self.0.is_urgent.get()
     }
 }
 
@@ -694,6 +696,11 @@ enum Op {
         size: Option<Size<i32, Logical>>,
     },
     Communicate(#[proptest(strategy = "1..=5usize")] usize),
+    SetWindowUrgent {
+        #[proptest(strategy = "1..=5usize")]
+        id: usize,
+        urgent: bool,
+    },
     Refresh {
         is_active: bool,
     },
@@ -1506,6 +1513,14 @@ impl Op {
                     }
                 }
             }
+            Op::SetWindowUrgent { id, urgent } => {
+                for (_mon, win) in layout.windows() {
+                    if win.0.id == id {
+                        win.0.is_urgent.set(urgent);
+                        return;
+                    }
+                }
+            }
             Op::Communicate(id) => {
                 let update = layout
                     .windows()
@@ -1983,6 +1998,10 @@ fn operations_dont_panic() {
         },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetWindowUrgent {
+            id: 8,
+            urgent: true,
+        },
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
@@ -2209,6 +2228,10 @@ fn operations_from_starting_state_dont_panic() {
         },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetWindowUrgent {
+            id: 8,
+            urgent: true,
+        },
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
