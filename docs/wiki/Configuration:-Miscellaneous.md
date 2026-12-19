@@ -158,6 +158,7 @@ workspace-backgrounds {
 
 An image belongs to a position, not to a workspace.
 A workspace that moves to another position, for example because the workspace above it was removed, shows the image of its new position.
+The old image crossfades to the new one; see the [`workspace-background-crossfade`](./Configuration:-Animations.md#workspace-background-crossfade) animation.
 The empty workspace at the end of every output counts as a position, and so does the empty workspace at the start with [`empty-workspace-above-first`](./Configuration:-Layout.md#empty-workspace-above-first).
 
 The list is the same for all outputs.

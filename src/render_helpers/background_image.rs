@@ -27,6 +27,7 @@ use super::texture::{TextureBuffer, TextureRenderElement};
 pub struct BackgroundImage {
     path: PathBuf,
     pixels: Result<MemoryBuffer, String>,
+    opaque: bool,
     modified: Option<SystemTime>,
     // The outer `None` means that the import was not tried yet, the inner one that it failed.
     texture: RefCell<Option<Option<TextureBuffer<GlesTexture>>>>,
@@ -124,6 +125,17 @@ pub fn cover_src(image: Size<f64, Logical>, view: Size<f64, Logical>) -> Rectang
     Rectangle::new(loc, size)
 }
 
+// Whether every pixel is opaque. Errs towards false for a format that it does not know.
+fn is_opaque(pixels: &MemoryBuffer) -> bool {
+    matches!(pixels.format(), Fourcc::Abgr8888 | Fourcc::Argb8888)
+        && pixels
+            .data()
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .all(|alpha| *alpha == 255)
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -144,6 +156,7 @@ impl BackgroundImage {
 
         Self {
             path: path.to_owned(),
+            opaque: pixels.as_ref().is_ok_and(is_opaque),
             pixels,
             modified,
             texture: RefCell::new(None),
@@ -154,6 +167,7 @@ impl BackgroundImage {
     pub fn from_memory(path: PathBuf, pixels: MemoryBuffer) -> Self {
         Self {
             path,
+            opaque: is_opaque(&pixels),
             pixels: Ok(pixels),
             modified: None,
             texture: RefCell::new(None),
@@ -172,6 +186,11 @@ impl BackgroundImage {
     /// The size of the image in pixels, if it was loaded.
     pub fn size(&self) -> Option<Size<f64, Logical>> {
         self.pixels.as_ref().ok().map(|p| p.logical_size())
+    }
+
+    /// Whether the image was loaded and hides everything below it.
+    pub fn is_opaque(&self) -> bool {
+        self.opaque
     }
 
     // Whether the image was loaded and its file was not modified since.
