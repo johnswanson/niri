@@ -1201,6 +1201,118 @@ mod tests {
     }
 
     #[test]
+    fn parse_workspace_background_crossfade() {
+        assert_debug_snapshot!(do_parse("").animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Easing(
+                    EasingParams {
+                        duration_ms: 400,
+                        curve: EaseOutCubic,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    duration-ms 1000
+                    curve "linear"
+                }
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Easing(
+                    EasingParams {
+                        duration_ms: 1000,
+                        curve: Linear,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    spring damping-ratio=1.0 stiffness=500 epsilon=0.001
+                }
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Spring(
+                    SpringParams {
+                        damping_ratio: 1.0,
+                        stiffness: 500,
+                        epsilon: 0.001,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse("animations { workspace-background-crossfade { off; }; }");
+        assert!(parsed.animations.workspace_background_crossfade.0.off);
+    }
+
+    #[test]
+    fn parse_workspace_background_crossfade_errors() {
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { duration-ms "long"; }; }"#,
+            "found string",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { duration-ms -5; }; }"#,
+            "invalid digit found in string",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { curve "wobbly"; }; }"#,
+            "unexpected animation curve `wobbly`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { speed 2; }; }"#,
+            "unexpected node `speed`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { spring stiffness=500; }; }"#,
+            "property `damping-ratio` is required",
+        );
+        assert_parse_error(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    duration-ms 100
+                    spring damping-ratio=1.0 stiffness=500 epsilon=0.001
+                }
+            }
+            "#,
+            "cannot set both spring and easing parameters at once",
+        );
+        // The crossfade has no shader.
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { custom-shader "void main() {}"; }; }"#,
+            "unexpected node `custom-shader`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade 100; }"#,
+            "no arguments expected for this node",
+        );
+    }
+
+    #[test]
     fn parse_workspace_backgrounds_errors() {
         assert_parse_error(
             r#"workspace-backgrounds { image; }"#,
@@ -1501,6 +1613,11 @@ mod tests {
 
                 recent-windows-close {
                     off
+                }
+
+                workspace-background-crossfade {
+                    duration-ms 250
+                    curve "ease-out-quad"
                 }
             }
 
@@ -2322,6 +2439,17 @@ mod tests {
                                 damping_ratio: 1.0,
                                 stiffness: 800,
                                 epsilon: 0.001,
+                            },
+                        ),
+                    },
+                ),
+                workspace_background_crossfade: WorkspaceBackgroundCrossfadeAnim(
+                    Animation {
+                        off: false,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 250,
+                                curve: EaseOutQuad,
                             },
                         ),
                     },

@@ -54,6 +54,8 @@ fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
 struct Screen {
     pixels: Vec<u8>,
     width: usize,
+    /// How many render elements the output had.
+    elements: usize,
 }
 
 impl Screen {
@@ -79,6 +81,7 @@ fn render_output(f: &mut Fixture, n: u8) -> Screen {
     let size = output.current_mode().unwrap().size;
     let scale = Scale::from(output.current_scale().fractional_scale());
 
+    let mut count = 0;
     let pixels = state
         .backend
         .with_primary_renderer(|renderer| {
@@ -88,6 +91,7 @@ fn render_output(f: &mut Fixture, n: u8) -> Screen {
                 xray: None,
             };
             let elements = niri.render_to_vec(ctx, &output, false);
+            count = elements.len();
             render_to_vec(
                 renderer,
                 size,
@@ -103,6 +107,7 @@ fn render_output(f: &mut Fixture, n: u8) -> Screen {
     Screen {
         pixels,
         width: size.w as usize,
+        elements: count,
     }
 }
 
@@ -401,20 +406,22 @@ fn config_reload_applies_a_changed_list() {
 
     f.niri_state()
         .reload_config(Ok(config_with_images(&[blue.clone(), red])));
+    f.niri_complete_animations();
     assert_eq!(render(&mut f).at(320, 300), BLUE);
     assert_eq!(f.niri().config_error_notification.shown_text(), None);
 
     // A reload that brings in an image that cannot be read raises the notice.
     f.niri_state()
         .reload_config(Ok(config_with_images(&[missing.clone(), blue])));
+    f.niri_complete_animations();
     assert_eq!(render(&mut f).at(320, 300), GRAY);
     let text = f.niri().config_error_notification.shown_text().unwrap();
     assert!(text.contains(missing.to_str().unwrap()), "{text}");
 
     // An empty list turns the images off.
     f.niri_state().reload_config(Ok(config_with_images(&[])));
-    assert_eq!(render(&mut f).at(320, 300), GRAY);
     f.niri_complete_animations();
+    assert_eq!(render(&mut f).at(320, 300), GRAY);
     assert_eq!(f.niri().config_error_notification.shown_text(), None);
 }
 
@@ -435,6 +442,281 @@ fn xray_keeps_the_background_color() {
         let color = color.components().map(|c| (c * 255.).round() as u8);
         assert_eq!(color, GRAY);
     }
+}
+
+/// Makes a config with the given images whose crossfade is linear and takes one second.
+///
+/// The focused workspace, `a`, starts at the first position.
+fn config_with_crossfade(images: &[PathBuf]) -> Config {
+    let mut config = config_with_images(images);
+    config.animations.workspace_background_crossfade.0.kind = Kind::Easing(EasingParams {
+        duration_ms: 1000,
+        curve: Curve::Linear,
+    });
+    config
+}
+
+fn advance_to(f: &mut Fixture, time: Duration) {
+    let niri = f.niri();
+    set_time(niri, time);
+    niri.advance_animations();
+}
+
+#[track_caller]
+fn assert_color(actual: [u8; 4], expected: [u8; 4]) {
+    let close = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
+    assert!(close, "expected about {expected:?}, got {actual:?}");
+}
+
+fn animations_ongoing(f: &mut Fixture) -> bool {
+    f.niri().layout.are_animations_ongoing(None)
+}
+
+#[test]
+fn workspace_that_changes_position_crossfades_to_the_new_image() {
+    let dir = TempDir::new("fixture-crossfade");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+
+    let mut f = set_up(config_with_crossfade(&[red, blue]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+    assert_eq!(render(&mut f).at(320, 180), RED);
+
+    // The focused workspace goes from the first position to the second.
+    f.niri().layout.move_workspace_down();
+    assert_eq!(render(&mut f).at(320, 180), RED);
+    assert!(animations_ongoing(&mut f));
+
+    advance_to(&mut f, Duration::from_millis(250));
+    assert_color(render(&mut f).at(320, 180), [191, 0, 64, 255]);
+
+    advance_to(&mut f, Duration::from_millis(500));
+    assert_color(render(&mut f).at(320, 180), [128, 0, 128, 255]);
+    assert!(animations_ongoing(&mut f));
+
+    advance_to(&mut f, Duration::from_millis(1000));
+    assert_eq!(render(&mut f).at(320, 180), BLUE);
+    assert!(!animations_ongoing(&mut f));
+}
+
+#[test]
+fn crossfade_turned_off_changes_the_image_at_once() {
+    let dir = TempDir::new("fixture-crossfade-off");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+
+    let mut config = config_with_crossfade(&[red, blue]);
+    config.animations.workspace_background_crossfade.0.off = true;
+    let mut f = set_up(config, (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+    let before = render(&mut f);
+    assert_eq!(before.at(320, 180), RED);
+
+    f.niri().layout.move_workspace_down();
+
+    let after = render(&mut f);
+    assert_eq!(after.at(320, 180), BLUE);
+    assert_eq!(after.elements, before.elements);
+    assert!(!animations_ongoing(&mut f));
+}
+
+#[test]
+fn crossfade_adds_one_render_element_and_removes_it_when_done() {
+    let dir = TempDir::new("fixture-crossfade-elements");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+
+    let mut f = set_up(config_with_crossfade(&[red, blue]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+    let before = render(&mut f).elements;
+
+    // Only the focused workspace is on screen. The one that it swaps with crossfades too.
+    f.niri().layout.move_workspace_down();
+    advance_to(&mut f, Duration::from_millis(500));
+    assert_eq!(render(&mut f).elements, before + 1);
+
+    advance_to(&mut f, Duration::from_millis(1000));
+    assert_eq!(render(&mut f).elements, before);
+}
+
+#[test]
+fn second_position_change_during_a_crossfade_ends_at_the_right_image() {
+    let dir = TempDir::new("fixture-crossfade-twice");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    // A third named workspace, so that the output has a third position to move to.
+    let mut config = config_with_crossfade(&[red, blue, green]);
+    config.workspaces.push(niri_config::Workspace {
+        name: WorkspaceName("c".to_owned()),
+        open_on_output: vec![],
+        layout: None,
+        background_image: None,
+    });
+    let mut f = set_up(config, (640, 360));
+    f.niri().layout.switch_workspace(0, false);
+    advance_to(&mut f, Duration::ZERO);
+    let before = render(&mut f).elements;
+
+    f.niri().layout.move_workspace_down();
+    advance_to(&mut f, Duration::from_millis(500));
+    assert_color(render(&mut f).at(320, 180), [128, 0, 128, 255]);
+
+    // The workspace goes on to the third position. The picture does not jump.
+    f.niri().layout.move_workspace_down();
+    assert_color(render(&mut f).at(320, 180), [128, 0, 128, 255]);
+
+    // The first crossfade is over, and the second is half way from there.
+    advance_to(&mut f, Duration::from_millis(1000));
+    assert_color(render(&mut f).at(320, 180), [0, 128, 128, 255]);
+    assert!(animations_ongoing(&mut f));
+
+    advance_to(&mut f, Duration::from_millis(1500));
+    let after = render(&mut f);
+    assert_eq!(after.at(320, 180), GREEN);
+    assert_eq!(after.elements, before);
+    assert!(!animations_ongoing(&mut f));
+}
+
+#[test]
+fn position_change_back_during_a_crossfade_ends_at_the_first_image() {
+    let dir = TempDir::new("fixture-crossfade-back");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+
+    let mut f = set_up(config_with_crossfade(&[red, blue]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+
+    f.niri().layout.move_workspace_down();
+    advance_to(&mut f, Duration::from_millis(500));
+    f.niri().layout.move_workspace_up();
+
+    advance_to(&mut f, Duration::from_millis(1500));
+    assert_eq!(render(&mut f).at(320, 180), RED);
+    assert!(!animations_ongoing(&mut f));
+}
+
+#[test]
+fn image_that_goes_away_fades_to_the_background_color() {
+    let dir = TempDir::new("fixture-crossfade-none");
+    let red = dir.path("red.png");
+    write_solid(&red, (64, 36), RED);
+
+    let mut f = set_up(config_with_crossfade(&[red]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+    assert_eq!(render(&mut f).at(320, 180), RED);
+
+    f.niri_state().reload_config(Ok(config_with_crossfade(&[])));
+    advance_to(&mut f, Duration::from_millis(500));
+    assert_color(render(&mut f).at(320, 180), [153, 26, 26, 255]);
+
+    advance_to(&mut f, Duration::from_millis(1000));
+    assert_eq!(render(&mut f).at(320, 180), GRAY);
+}
+
+#[test]
+fn translucent_image_crossfades_without_a_jump_at_either_end() {
+    let dir = TempDir::new("fixture-crossfade-translucent");
+    let red = dir.path("red.png");
+    let glass = dir.path("glass.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&glass, (64, 36), [0, 0, 255, 128]);
+
+    let mut f = set_up(config_with_crossfade(&[red, glass]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+
+    f.niri().layout.move_workspace_down();
+    advance_to(&mut f, Duration::from_millis(10));
+    assert_color(render(&mut f).at(320, 180), [252, 1, 1, 255]);
+
+    // Half blue over the gray at the end.
+    advance_to(&mut f, Duration::from_millis(990));
+    assert_color(render(&mut f).at(320, 180), [28, 25, 152, 255]);
+    advance_to(&mut f, Duration::from_millis(1000));
+    assert_color(render(&mut f).at(320, 180), [25, 25, 153, 255]);
+}
+
+#[test]
+fn new_workspace_shows_its_image_without_a_crossfade() {
+    let dir = TempDir::new("fixture-crossfade-new");
+    let red = dir.path("red.png");
+    write_solid(&red, (64, 36), RED);
+
+    let mut f = set_up(config_with_crossfade(&[red]), (640, 360));
+
+    assert!(!animations_ongoing(&mut f));
+    assert_eq!(render(&mut f).at(320, 180), RED);
+}
+
+#[test]
+fn move_that_ends_at_the_same_position_starts_no_crossfade() {
+    let dir = TempDir::new("fixture-crossfade-same");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut f = set_up(config_with_crossfade(&[red, blue, green]), (640, 360));
+    advance_to(&mut f, Duration::ZERO);
+    f.niri().layout.move_workspace_down();
+    advance_to(&mut f, Duration::from_millis(1000));
+    let before = render(&mut f);
+    assert_eq!(before.at(320, 180), BLUE);
+
+    // The workspace is the last one with a name. Moving it down swaps it with the empty
+    // workspace below it, which is then removed, so that it is at the second position again.
+    f.niri().layout.move_workspace_down();
+
+    assert!(!animations_ongoing(&mut f));
+    let after = render(&mut f);
+    assert_eq!(after.at(320, 180), BLUE);
+    assert_eq!(after.elements, before.elements);
+}
+
+#[test]
+fn several_changes_in_one_instant_crossfade_from_the_first_image_to_the_last() {
+    let dir = TempDir::new("fixture-crossfade-instant");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut config = config_with_crossfade(&[red, blue, green]);
+    config.workspaces.push(niri_config::Workspace {
+        name: WorkspaceName("c".to_owned()),
+        open_on_output: vec![],
+        layout: None,
+        background_image: None,
+    });
+    let mut f = set_up(config, (640, 360));
+    f.niri().layout.switch_workspace(0, false);
+    advance_to(&mut f, Duration::ZERO);
+    let before = render(&mut f).elements;
+
+    f.niri().layout.move_workspace_down();
+    f.niri().layout.move_workspace_down();
+
+    // The blue image of the position in between takes no part.
+    advance_to(&mut f, Duration::from_millis(500));
+    let half = render(&mut f);
+    assert_color(half.at(320, 180), [128, 128, 0, 255]);
+    assert_eq!(half.elements, before + 1);
 }
 
 /// Sets the own background image of the named workspace `name` in the config.
