@@ -129,7 +129,7 @@ Three features in a personal fork of niri, each in its own module and behind con
 83. As a niri user, I want a config key that blocks popups out of screencasts, off by default as it is for other surfaces, so that I can hide message previews when I share my screen.
 84. As a niri user, I want no popups while the session is locked, with the matched window still marked urgent, so that nothing is readable on the lock screen and I can still find the window afterward.
 85. As a niri user, I want to turn the built-in server off in config, so that I can run another notification daemon.
-86. As an application, I want niri to report honestly which notification capabilities it supports, so that I do not offer buttons that will never appear.
+86. As an application, I want niri to report which notification capabilities it supports, so that I know what it will do with my notification. Niri reports `actions` although it shows no buttons, because some apps attach their default action only to a server that reports it (see story 79).
 
 ## Implementation Decisions
 
@@ -176,7 +176,7 @@ Three features in a personal fork of niri, each in its own module and behind con
 
 - Niri requests the `org.freedesktop.Notifications` name on the session bus unless the config turns the server off. See ADR 0001.
 - The module has a core with no D-Bus and no rendering in it. The core takes a notification (sender process id, app name, hints, summary, body, timeout, replaces id) and a view of the windows, and yields the popup queue and the window to mark. The D-Bus interface and the renderer are thin layers on it.
-- Supported: summary, plain-text body, expiry timeout, replacement by id, close, the three urgency levels, and the default action. The capabilities reply lists exactly these.
+- Supported: summary, plain-text body, expiry timeout, replacement by id, close, the three urgency levels, and the default action. The capabilities reply lists `body` and `actions`. `actions` is reported for the default action alone: apps built on Chromium attach a default action only when the server reports it, and without it a click on their popup cannot open the right content. An app may then send further actions, which niri does not show.
 - Not supported: other action buttons, inline reply, images and icons, sounds, markup, persistence, do-not-disturb.
 - Matching: sender process id against window process ids, then the desktop-entry hint, then the app name, against window app ids. Among several matches, the most recently focused. The match is made once, when the notification arrives.
 - The matched window is marked with the existing urgent flag, which already refuses a focused window and clears on focus. Nothing else is stored on the window.
