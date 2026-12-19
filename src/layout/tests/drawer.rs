@@ -1,4 +1,4 @@
-use niri_config::DrawerEdge;
+use niri_config::{BackgroundEffect, Color, DrawerEdge};
 use smithay::backend::renderer::Color32F;
 
 use super::*;
@@ -241,6 +241,7 @@ fn edge_and_width_come_from_config() {
             left: true,
             width: 0.25,
             focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(1.)),
         },
         Op::OpenDrawer,
         Op::CompleteAnimations,
@@ -274,6 +275,7 @@ fn config_change_resizes_drawer_windows() {
                 left: false,
                 width: 0.5,
                 focus_on_open: false,
+                default_column_width: Some(PresetSize::Proportion(1.)),
             },
             Op::Communicate(1),
         ],
@@ -878,6 +880,7 @@ fn open_and_toggle_focus_the_drawer_with_focus_on_open() {
         left: false,
         width: 0.25,
         focus_on_open: true,
+        default_column_width: Some(PresetSize::Proportion(1.)),
     };
 
     for op in [Op::OpenDrawer, Op::ToggleDrawer] {
@@ -1242,6 +1245,7 @@ fn urgent_line_is_at_the_left_edge_for_a_left_drawer() {
             left: true,
             width: 0.25,
             focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(1.)),
         },
         add_window_to_drawer(2),
         set_urgent(2, true),
@@ -1456,6 +1460,7 @@ fn drawer_on_the_left() -> Op {
         left: true,
         width: 1. / 3.,
         focus_on_open: false,
+        default_column_width: Some(PresetSize::Proportion(1.)),
     }
 }
 
@@ -1743,6 +1748,7 @@ fn column_wider_than_visible_area_keeps_width_and_aligns_left() {
                     left,
                     width: 1. / 3.,
                     focus_on_open: false,
+                    default_column_width: Some(PresetSize::Proportion(1.)),
                 },
                 Op::SetColumnWidth(SizeChange::SetFixed(1000)),
                 Op::Communicate(2),
@@ -1772,6 +1778,7 @@ fn center_column_centers_within_visible_area() {
                     left,
                     width: 1. / 3.,
                     focus_on_open: false,
+                    default_column_width: Some(PresetSize::Proportion(1.)),
                 },
                 Op::OpenDrawer,
                 Op::CenterColumn,
@@ -1961,4 +1968,229 @@ fn drawer_is_inside_the_working_area() {
         layout.drawer().area(),
         Rectangle::new(Point::from((0., 32.)), Size::from((427., 688.)))
     );
+}
+
+fn drawer_window_widths(layout: &Layout<TestWindow>) -> Vec<i32> {
+    layout.drawer().windows().map(|win| win.size().w).collect()
+}
+
+fn update_drawer_config(layout: &mut Layout<TestWindow>, f: impl FnOnce(&mut niri_config::Drawer)) {
+    let mut options = Options::clone(&layout.options);
+    f(&mut options.drawer);
+    layout.update_options(options);
+    layout.verify_invariants();
+}
+
+#[test]
+fn default_column_width_is_a_proportion_of_the_drawer_width() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(0.5)),
+        },
+        add_window(1),
+        Op::MoveWindowToDrawer { id: None },
+        Op::Communicate(1),
+    ]);
+
+    // The Drawer is 640 wide, and two half-width columns fit in it with 16 px gaps around them:
+    // (640 - 3 * 16) / 2. Half of the 1280 px output would be 600.
+    assert_eq!(drawer_window_widths(&layout), [296]);
+}
+
+#[test]
+fn fixed_default_column_width() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: Some(PresetSize::Fixed(300)),
+        },
+        add_window(1),
+        Op::MoveWindowToDrawer { id: None },
+        Op::Communicate(1),
+    ]);
+
+    assert_eq!(drawer_window_widths(&layout), [300]);
+}
+
+#[test]
+fn window_keeps_its_width_without_a_default_column_width() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: None,
+        },
+        add_window(1),
+        Op::SetColumnWidth(SizeChange::SetFixed(200)),
+        Op::Communicate(1),
+        Op::MoveWindowToDrawer { id: None },
+        Op::Communicate(1),
+    ]);
+
+    assert_eq!(drawer_window_widths(&layout), [200]);
+}
+
+#[test]
+fn config_change_applies_default_column_width_to_new_drawer_windows() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        add_window(2),
+        Op::MoveWindowToDrawer { id: Some(1) },
+        Op::Communicate(1),
+    ]);
+    assert_eq!(drawer_window_widths(&layout), [395]);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::UpdateDrawerConfig {
+                left: false,
+                width: 1. / 3.,
+                focus_on_open: false,
+                default_column_width: Some(PresetSize::Fixed(100)),
+            },
+            Op::MoveWindowToDrawer { id: Some(2) },
+            Op::Communicate(1),
+            Op::Communicate(2),
+        ],
+    );
+
+    // The window that was in the Drawer keeps its width.
+    assert_eq!(drawer_window_widths(&layout), [395, 100]);
+}
+
+#[test]
+fn window_that_opens_in_the_drawer_gets_the_default_column_width() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(0.5)),
+        },
+        add_window_to_drawer(1),
+    ]);
+
+    // (640 - 3 * 16) / 2, as for a window that is moved in.
+    let widths: Vec<i32> = layout
+        .drawer()
+        .windows()
+        .map(|win| win.requested_size().unwrap().w)
+        .collect();
+    assert_eq!(widths, [296]);
+}
+
+#[test]
+fn panel_is_opaque_with_no_effect_by_default() {
+    let layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+
+    let panel = layout.drawer().panel();
+    assert_eq!(panel.color, Color::from_array_unpremul([0.2, 0.2, 0.2, 1.]));
+    assert_eq!(panel.alpha, 1.);
+    assert_eq!(panel.background_effect, None);
+}
+
+#[test]
+fn panel_color_and_opacity_come_from_config() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+
+    update_drawer_config(&mut layout, |drawer| {
+        drawer.background_color = Color::from_array_unpremul([0.1, 0.3, 0.5, 1.]);
+        drawer.opacity = 0.75;
+    });
+
+    let panel = layout.drawer().panel();
+    assert_eq!(panel.color, Color::from_array_unpremul([0.1, 0.3, 0.5, 1.]));
+    assert_eq!(panel.alpha, 0.75);
+}
+
+#[test]
+fn panel_opacity_is_limited_to_the_range_from_0_to_1() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+
+    update_drawer_config(&mut layout, |drawer| drawer.opacity = 3.);
+    assert_eq!(layout.drawer().panel().alpha, 1.);
+
+    update_drawer_config(&mut layout, |drawer| drawer.opacity = -1.);
+    assert_eq!(layout.drawer().panel().alpha, 0.);
+}
+
+#[test]
+fn translucent_panel_draws_the_configured_background_effect() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+    let effect = BackgroundEffect {
+        xray: Some(false),
+        blur: Some(true),
+        ..Default::default()
+    };
+
+    update_drawer_config(&mut layout, |drawer| {
+        drawer.opacity = 0.5;
+        drawer.background_effect = effect;
+    });
+    assert_eq!(layout.drawer().panel().background_effect, Some(effect));
+
+    // A translucent color lets the effect show as well as a lowered opacity does.
+    update_drawer_config(&mut layout, |drawer| {
+        drawer.opacity = 1.;
+        drawer.background_color = Color::from_array_unpremul([0.2, 0.2, 0.2, 0.5]);
+    });
+    assert_eq!(layout.drawer().panel().background_effect, Some(effect));
+}
+
+#[test]
+fn opaque_panel_draws_no_background_effect() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+
+    update_drawer_config(&mut layout, |drawer| {
+        drawer.background_effect = BackgroundEffect {
+            blur: Some(true),
+            ..Default::default()
+        };
+    });
+
+    assert_eq!(layout.drawer().panel().background_effect, None);
+}
+
+#[test]
+fn translucent_panel_without_effects_draws_no_background_effect() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::OpenDrawer]);
+
+    update_drawer_config(&mut layout, |drawer| drawer.opacity = 0.5);
+
+    assert_eq!(layout.drawer().panel().background_effect, None);
+}
+
+#[test]
+fn set_column_width_proportion_is_of_the_drawer_width() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(1.)),
+        },
+        add_window(1),
+        add_window(2),
+        Op::MoveWindowToDrawer { id: Some(1) },
+        Op::FocusDrawerToggle,
+        Op::SetColumnWidth(SizeChange::SetProportion(50.)),
+        Op::Communicate(1),
+    ]);
+
+    assert!(layout.drawer_has_focus());
+    // (640 - 3 * 16) / 2. Half of the 1280 px output would be 600.
+    assert_eq!(drawer_window_widths(&layout), [296]);
 }
