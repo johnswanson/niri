@@ -68,6 +68,17 @@ pub struct ScrollingSpace<W: LayoutElement> {
     /// View offset to restore after unfullscreening or unmaximizing.
     view_offset_to_restore: Option<f64>,
 
+    /// Part of the working area that view placement leaves free.
+    ///
+    /// Column sizes ignore it: they resolve against the full `working_area` and `parent_area`.
+    view_inset: ViewInset,
+
+    /// View offset to restore when the view inset is removed.
+    ///
+    /// Forgotten when the active column changes or the view is scrolled, like
+    /// `view_offset_to_restore`.
+    view_offset_before_inset: Option<ViewOffsetBeforeInset>,
+
     /// Windows in the closing animation.
     closing_windows: Vec<ClosingWindow>,
 
@@ -312,6 +323,41 @@ struct MoveAnimation {
     is_between_workspaces: bool,
 }
 
+/// Widths at the left and right edges of the working area that view placement leaves free.
+///
+/// The open Drawer covers one edge of the working area. The view keeps the active column out
+/// from under it, and columns keep the sizes that they have without it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ViewInset {
+    pub left: f64,
+    pub right: f64,
+}
+
+impl ViewInset {
+    pub fn is_zero(&self) -> bool {
+        self.left == 0. && self.right == 0.
+    }
+
+    /// Returns the area without the inset. The width does not go below zero.
+    fn apply(&self, mut area: Rectangle<f64, Logical>) -> Rectangle<f64, Logical> {
+        let left = f64::min(self.left, area.size.w);
+        area.loc.x += left;
+        area.size.w = f64::max(0., area.size.w - left - self.right);
+        area
+    }
+}
+
+/// View offset remembered when a view inset was set.
+#[derive(Debug, Clone, Copy)]
+struct ViewOffsetBeforeInset {
+    /// View offset before the inset was set.
+    offset: f64,
+    /// View offset that the inset left the view at.
+    ///
+    /// A view that is elsewhere when the inset is removed has been scrolled in between.
+    offset_with_inset: f64,
+}
+
 impl<W: LayoutElement> ScrollingSpace<W> {
     pub fn new(
         view_size: Size<f64, Logical>,
@@ -330,6 +376,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             view_offset: ViewOffset::Static(0.),
             activate_prev_column_on_removal: None,
             view_offset_to_restore: None,
+            view_inset: ViewInset::default(),
+            view_offset_before_inset: None,
             closing_windows: Vec::new(),
             view_size,
             working_area,
@@ -577,6 +625,73 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             || (self.options.layout.always_center_single_column && self.columns.len() <= 1)
     }
 
+    /// Returns the working area that the view places normal columns in.
+    fn view_working_area(&self) -> Rectangle<f64, Logical> {
+        self.view_inset.apply(self.working_area)
+    }
+
+    /// Returns the area that the view places maximized columns in.
+    fn view_parent_area(&self) -> Rectangle<f64, Logical> {
+        self.view_inset.apply(self.parent_area)
+    }
+
+    pub fn view_inset(&self) -> ViewInset {
+        self.view_inset
+    }
+
+    /// Sets the part of the working area that view placement leaves free.
+    ///
+    /// The view scrolls only as far as needed to keep the active column in the remaining area,
+    /// with the given animation, or with the horizontal view movement animation when `config`
+    /// is `None`. No column changes its size.
+    ///
+    /// Removing the inset restores the view offset from before the inset was set, unless the
+    /// active column changed or the view was scrolled in between.
+    pub fn set_view_inset(&mut self, inset: ViewInset, config: Option<niri_config::Animation>) {
+        if self.view_inset == inset {
+            return;
+        }
+
+        let had_inset = !self.view_inset.is_zero();
+        self.view_inset = inset;
+
+        let before = self.view_offset_before_inset.take();
+
+        // Leave the view alone during a gesture, as update_config() does.
+        if self.columns.is_empty() || self.view_offset.is_gesture() {
+            return;
+        }
+
+        let pixel = 1. / self.scale;
+        let current = self.view_offset.stationary();
+        let offset_to_restore = match before {
+            Some(before) if (current - before.offset_with_inset).abs() < pixel => {
+                Some(before.offset)
+            }
+            Some(_) => None,
+            None if !had_inset => Some(current),
+            None => None,
+        };
+
+        let config = config.unwrap_or(self.options.animations.horizontal_view_movement.0);
+        let idx = self.active_column_idx;
+
+        if inset.is_zero() {
+            if let Some(offset) = offset_to_restore {
+                self.animate_view_offset_with_config(idx, offset, config);
+            }
+        }
+
+        self.animate_view_offset_to_column_with_config(None, idx, None, config);
+
+        if !inset.is_zero() {
+            self.view_offset_before_inset = offset_to_restore.map(|offset| ViewOffsetBeforeInset {
+                offset,
+                offset_with_inset: self.view_offset.stationary(),
+            });
+        }
+    }
+
     fn compute_new_view_offset_fit(
         &self,
         target_x: Option<f64>,
@@ -589,9 +704,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         let (area, padding) = if mode.is_maximized() {
-            (self.parent_area, 0.)
+            (self.view_parent_area(), 0.)
         } else {
-            (self.working_area, self.options.layout.gaps)
+            (self.view_working_area(), self.options.layout.gaps)
         };
 
         let target_x = target_x.unwrap_or_else(|| self.target_view_pos());
@@ -615,9 +730,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         let area = if mode.is_maximized() {
-            self.parent_area
+            self.view_parent_area()
         } else {
-            self.working_area
+            self.view_working_area()
         };
 
         // Columns wider than the view are left-aligned (the fit code can deal with that).
@@ -700,7 +815,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 } + self.options.layout.gaps * 2.;
 
                 // If it fits together, do a normal animation, otherwise center the new column.
-                if total_width <= self.working_area.size.w {
+                if total_width <= self.view_working_area().size.w {
                     self.compute_new_view_offset_for_column_fit(target_x, idx)
                 } else {
                     self.compute_new_view_offset_for_column_centered(target_x, idx)
@@ -829,6 +944,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // A different column was activated; reset the flag.
             self.activate_prev_column_on_removal = None;
             self.view_offset_to_restore = None;
+            self.view_offset_before_inset = None;
             self.interactive_resize = None;
         }
     }
@@ -1117,6 +1233,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // unfullscreen offset.
         if column_idx == self.active_column_idx && !was_normal && column.sizing_mode().is_normal() {
             self.view_offset_to_restore = None;
+            self.view_offset_before_inset = None;
         }
 
         // If one window is left, reset its weight to 1.
@@ -1229,6 +1346,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         if column_idx == self.active_column_idx {
             self.view_offset_to_restore = None;
+            self.view_offset_before_inset = None;
         }
 
         if self.columns.is_empty() {
@@ -1381,8 +1499,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 let width = self.data[col_idx].width;
                 let offset = if centered {
                     // FIXME: when view_offset becomes fractional, this can be made additive too.
-                    let new_offset =
-                        -(self.working_area.size.w - width) / 2. - self.working_area.loc.x;
+                    let area = self.view_working_area();
+                    let new_offset = -(area.size.w - width) / 2. - area.loc.x;
                     new_offset - self.view_offset.target()
                 } else if resize.edges.contains(ResizeEdge::LEFT) {
                     -offset
@@ -1755,6 +1873,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // Clear flags since the active window changed.
             self.activate_prev_column_on_removal = None;
             self.view_offset_to_restore = None;
+            self.view_offset_before_inset = None;
         }
     }
 
@@ -2292,8 +2411,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         // Consider the end of an ongoing animation because that's what compute to fit does too.
         let view_x = self.target_view_pos();
-        let working_x = self.working_area.loc.x;
-        let working_w = self.working_area.size.w;
+        let working_area = self.view_working_area();
+        let working_x = working_area.loc.x;
+        let working_w = working_area.size.w;
 
         // Count all columns that are fully visible inside the working area.
         let mut width_taken = 0.;
@@ -3136,6 +3256,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             dnd_nonzero_start_time: None,
         };
         self.view_offset = ViewOffset::Gesture(gesture);
+
+        // The view is being scrolled by hand.
+        self.view_offset_before_inset = None;
     }
 
     pub fn dnd_scroll_gesture_begin(&mut self) {
@@ -3323,9 +3446,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 let mode = col.sizing_mode();
 
                 let area = if mode.is_maximized() {
-                    self.parent_area
+                    self.view_parent_area()
                 } else {
-                    self.working_area
+                    self.view_working_area()
                 };
 
                 let left_strut = area.loc.x;
@@ -3367,9 +3490,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 let mode = col.sizing_mode();
 
                 let area = if mode.is_maximized() {
-                    self.parent_area
+                    self.view_parent_area()
                 } else {
-                    self.working_area
+                    self.view_working_area()
                 };
 
                 let left_strut = area.loc.x;
@@ -3489,9 +3612,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     let mode = col.sizing_mode();
 
                     let area = if mode.is_maximized() {
-                        self.parent_area
+                        self.view_parent_area()
                     } else {
-                        self.working_area
+                        self.view_working_area()
                     };
 
                     let left_strut = area.loc.x;
@@ -3523,9 +3646,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     let mode = col.sizing_mode();
 
                     let area = if mode.is_maximized() {
-                        self.parent_area
+                        self.view_parent_area()
                     } else {
-                        self.working_area
+                        self.view_working_area()
                     };
 
                     let left_strut = area.loc.x;
@@ -3556,6 +3679,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         if self.active_column_idx != new_col_idx {
             self.view_offset_to_restore = None;
+            self.view_offset_before_inset = None;
         }
 
         self.active_column_idx = new_col_idx;
@@ -3860,6 +3984,13 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             }
 
             let col = &self.columns[self.active_column_idx];
+
+            if self.view_offset_before_inset.is_some() {
+                assert!(
+                    !self.view_inset.is_zero(),
+                    "view_offset_before_inset can be set only while there is a view inset"
+                );
+            }
 
             if self.view_offset_to_restore.is_some() {
                 assert!(
