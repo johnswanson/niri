@@ -801,6 +801,14 @@ enum Op {
         #[proptest(strategy = "1..=5usize")]
         window: usize,
     },
+    /// Drags the focused window to the screen edge that the Drawer slides in from, and holds it
+    /// there for the given time: the drag that opens the closed Drawer.
+    ///
+    /// The random moves above almost never hold a window at that edge across two clock steps.
+    InteractiveMoveHoldAtDrawerEdge {
+        #[proptest(strategy = "arbitrary_msec_delta()")]
+        msec: i32,
+    },
     DndUpdate {
         #[proptest(strategy = "1..=5usize")]
         output_idx: usize,
@@ -1682,6 +1690,28 @@ impl Op {
             Op::InteractiveMoveEnd { window } => {
                 layout.interactive_move_end(&window);
             }
+            Op::InteractiveMoveHoldAtDrawerEdge { msec } => {
+                let Some(window) = layout.focus().map(|win| *win.id()) else {
+                    return;
+                };
+                let Some(output) = layout.active_output().cloned() else {
+                    return;
+                };
+
+                // A point beyond the edge counts as at the edge.
+                let x = match layout.options.drawer.edge {
+                    niri_config::DrawerEdge::Left => -1.,
+                    niri_config::DrawerEdge::Right => 20000.,
+                };
+                let pos = Point::from((x, 100.));
+                layout.interactive_move_begin(window, &output, pos);
+                // Far enough to pull a tiled window out of the layout.
+                layout.interactive_move_update(&window, Point::from((1000., 0.)), output, pos);
+
+                // The hold starts at the first step and is over, or not, at the second.
+                layout.advance_animations();
+                Op::AdvanceAnimations { msec_delta: msec }.apply(layout);
+            }
             Op::DndUpdate { output_idx, px, py } => {
                 let name = format!("output{output_idx}");
                 let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
@@ -1922,6 +1952,7 @@ fn operations_dont_panic() {
     }
 
     let every_op = [
+        Op::InteractiveMoveHoldAtDrawerEdge { msec: 1000 },
         Op::AddOutput(0),
         Op::AddOutput(1),
         Op::AddOutput(2),
@@ -2126,6 +2157,7 @@ fn operations_from_starting_state_dont_panic() {
     ];
 
     let every_op = [
+        Op::InteractiveMoveHoldAtDrawerEdge { msec: 1000 },
         Op::AddOutput(0),
         Op::AddOutput(1),
         Op::AddOutput(2),

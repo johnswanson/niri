@@ -917,3 +917,27 @@ fn tiled_drag_shows_the_drawer_that_a_fullscreen_window_hid() {
     check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 4 }]);
     assert_eq!(drawer_columns(&layout), [[1], [4], [2]]);
 }
+
+#[test]
+fn hold_at_drawer_edge_op_opens_the_closed_drawer() {
+    for left in [false, true] {
+        let mut layout = check_ops([
+            Op::AddOutput(1),
+            Op::UpdateDrawerConfig {
+                left,
+                width: 0.5,
+                focus_on_open: false,
+                default_column_width: None,
+            },
+            add_window(1),
+            Op::InteractiveMoveHoldAtDrawerEdge { msec: 1000 },
+        ]);
+        assert!(layout.drawer().is_open(), "left: {left}");
+
+        // The window is still in the air beyond the Drawer, so the drop returns it to the
+        // workspace, and the Drawer that the drag opened closes.
+        check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 1 }]);
+        assert_eq!(workspace_columns(&layout), [[1]]);
+        assert!(!layout.drawer().is_open(), "left: {left}");
+    }
+}
