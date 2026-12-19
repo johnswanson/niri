@@ -20,6 +20,7 @@ use crate::render_helpers::memory::MemoryBuffer;
 mod animations;
 mod backgrounds;
 mod drawer;
+mod drawer_fullscreen;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
@@ -259,6 +260,12 @@ impl LayoutElement for TestWindow {
 
     fn request_windowed_fullscreen(&mut self, value: bool) {
         self.0.is_pending_windowed_fullscreen.set(value);
+
+        // Like a real window: a window pending windowed fullscreen is not pending true
+        // fullscreen.
+        if value && self.0.pending_sizing_mode.get().is_fullscreen() {
+            self.0.pending_sizing_mode.set(SizingMode::Normal);
+        }
     }
 
     fn is_child_of(&self, parent: &Self) -> bool {

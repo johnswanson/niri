@@ -158,6 +158,25 @@ impl<'a, W: LayoutElement> HolderMut<'a, W> {
         }
     }
 
+    /// Puts the window in or out of fullscreen.
+    ///
+    /// In the Drawer, fullscreen is windowed fullscreen: the window is told that it is
+    /// fullscreen, and it stays a tile of its column.
+    pub fn set_fullscreen(&mut self, window: &W::Id, is_fullscreen: bool) {
+        match self {
+            Self::Workspace(workspace) => workspace.set_fullscreen(window, is_fullscreen),
+            Self::Drawer(drawer) => drawer.set_fullscreen(window, is_fullscreen),
+        }
+    }
+
+    /// Toggles fullscreen on the window: windowed fullscreen in the Drawer.
+    pub fn toggle_fullscreen(&mut self, window: &W::Id) {
+        match self {
+            Self::Workspace(workspace) => workspace.toggle_fullscreen(window),
+            Self::Drawer(drawer) => drawer.toggle_fullscreen(window),
+        }
+    }
+
     forward_to_holder! {
         // Actions on the focused window or column.
         pub fn move_left(&mut self, focus: bool) -> bool;
@@ -220,8 +239,6 @@ impl<'a, W: LayoutElement> HolderMut<'a, W> {
         // Operations on a window that this holder holds.
         pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>);
         pub fn descendants_added(&mut self, id: &W::Id) -> bool;
-        pub fn set_fullscreen(&mut self, window: &W::Id, is_fullscreen: bool);
-        pub fn toggle_fullscreen(&mut self, window: &W::Id);
         pub fn set_maximized(&mut self, window: &W::Id, maximize: bool);
         pub fn toggle_maximized(&mut self, window: &W::Id);
         pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool;
