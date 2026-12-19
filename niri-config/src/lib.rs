@@ -3489,6 +3489,24 @@ mod tests {
             drawer: Drawer {
                 edge: Left,
                 width: 0.25,
+                background_color: Color {
+                    r: 0.2,
+                    g: 0.2,
+                    b: 0.2,
+                    a: 1.0,
+                },
+                opacity: 1.0,
+                background_effect: BackgroundEffect {
+                    xray: None,
+                    blur: None,
+                    noise: None,
+                    saturation: None,
+                },
+                default_column_width: Some(
+                    Proportion(
+                        1.0,
+                    ),
+                ),
             },
         }
         "#);
