@@ -872,3 +872,48 @@ fn drawer_closed_by_bind_during_the_drag_that_opened_it_stays_as_the_bind_left_i
 
     assert!(layout.drawer().is_open());
 }
+
+// One 1280 x 720 output. Workspace window 3 is fullscreen and has focus, and window 4 is the
+// column after it. The Drawer covers the right half of the output and holds windows 1 and 2. It
+// is open, and the fullscreen window hides it.
+fn open_drawer_hidden_by_a_fullscreen_window() -> Layout<TestWindow> {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            add_window(4),
+            Op::Communicate(4),
+            Op::FocusColumnLeft,
+            Op::FullscreenWindow(3),
+            Op::Communicate(3),
+            Op::CompleteAnimations,
+        ],
+    );
+
+    assert_eq!(focused_id(&layout), Some(3));
+    assert!(layout.drawer().is_open());
+    let output = layout.outputs().next().unwrap().clone();
+    assert!(!layout.is_drawer_shown(&output));
+
+    layout
+}
+
+#[test]
+fn tiled_drag_shows_the_drawer_that_a_fullscreen_window_hid() {
+    let mut layout = open_drawer_hidden_by_a_fullscreen_window();
+    let output = layout.outputs().next().unwrap().clone();
+
+    // The drag locks the view of the workspace, and a fullscreen window covers the top layer
+    // only while its view is stationary. So the Drawer is back for as long as the window is in
+    // the air, and the drop lands in a Drawer that the user sees.
+    let [begin, update] = drag(4, (100., 360.), (960., 360.));
+    check_ops_on_layout(
+        &mut layout,
+        [begin, update, Op::Refresh { is_active: true }],
+    );
+    assert!(layout.is_drawer_shown(&output));
+    assert_eq!(drawer_hint(&mut layout), Some(InsertPosition::NewColumn(1)));
+
+    check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 4 }]);
+    assert_eq!(drawer_columns(&layout), [[1], [4], [2]]);
+}

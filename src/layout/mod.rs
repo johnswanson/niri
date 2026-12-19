@@ -3713,7 +3713,7 @@ impl<W: LayoutElement> Layout<W> {
     /// Returns where a tiled window dropped at the point of the output would go among the
     /// columns of the Drawer.
     ///
-    /// Returns `None` when the Drawer takes no drop there: it is on another output, it is
+    /// Returns `None` when the Drawer takes no drop there: the output does not show it, it is
     /// closed, or the point is beside it.
     ///
     /// The Drawer is not zoomed in the overview, so the point is in output coordinates in the
@@ -3723,7 +3723,7 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<InsertPosition> {
-        if self.drawer.output() != Some(output) {
+        if !self.is_drawer_layer_shown(output) {
             return None;
         }
 
