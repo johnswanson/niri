@@ -265,6 +265,20 @@ Focus follows the column to its workspace, unless the action has `focus=false`. 
 
 A window or column that leaves the Drawer gets the default column width of its workspace.
 
+### Dragging windows
+
+You can drag a tiled window into the open Drawer with the mouse or with touch, the same way as you drag it within a workspace.
+While you hold the window over the Drawer, the insert hint shows where it will go: between two columns of the Drawer, or into one of them.
+The dropped window has focus in the Drawer, and a window that comes from a workspace gets the Drawer's [`default-column-width`](#default-column-width).
+
+You can drag a window of the Drawer out the same way, and drop it on a workspace as a new column or into a column.
+It has focus there, and gets the default column width of that workspace.
+
+All of this works in the [overview](./Overview.md) too, where the Drawer keeps its full size.
+
+A floating window that you drag stays floating on its workspace, also when you drop it over the Drawer.
+A floating [dialog](#dialogs) of a Drawer window cannot be dragged.
+
 ### Animations
 
 The Drawer slides with the [`drawer-open`](./Configuration:-Animations.md#drawer-open) and [`drawer-close`](./Configuration:-Animations.md#drawer-close) animations.
