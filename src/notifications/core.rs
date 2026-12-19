@@ -256,6 +256,61 @@ impl Notifications {
     }
 }
 
+/// A window as the matching rule sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowInfo {
+    pub id: u64,
+    /// The process id of the client that owns the window, when it is known.
+    pub pid: Option<u32>,
+    pub app_id: Option<String>,
+    pub is_focused: bool,
+    /// When the window last got focus: `None` is never.
+    pub last_focused: Option<Duration>,
+}
+
+/// Finds the window that a notification belongs to, and returns its id.
+///
+/// The windows of the sender's process match first. When there are none, the windows whose app id
+/// is the `desktop-entry` hint match, and when there are none of those either, the windows whose
+/// app id is the app name. App ids are compared without regard to ASCII case and to a `.desktop`
+/// suffix.
+///
+/// Of several windows that match, the focused one wins, then the one that had focus last.
+pub fn match_window(
+    sender_pid: Option<u32>,
+    desktop_entry: Option<&str>,
+    app_name: &str,
+    windows: &[WindowInfo],
+) -> Option<u64> {
+    let most_recent = |matches: &dyn Fn(&WindowInfo) -> bool| {
+        windows
+            .iter()
+            .filter(|window| matches(window))
+            .max_by_key(|window| (window.is_focused, window.last_focused))
+            .map(|window| window.id)
+    };
+    let by_app_id = |name: &str| {
+        let name = app_id_key(name);
+        if name.is_empty() {
+            return None;
+        }
+        most_recent(&|window| {
+            let app_id = window.app_id.as_deref().map(app_id_key);
+            app_id.is_some_and(|app_id| app_id.eq_ignore_ascii_case(name))
+        })
+    };
+
+    sender_pid
+        .and_then(|pid| most_recent(&|window| window.pid == Some(pid)))
+        .or_else(|| desktop_entry.and_then(by_app_id))
+        .or_else(|| by_app_id(app_name))
+}
+
+/// The part of an app id, or of the name of a desktop file, that is compared.
+fn app_id_key(name: &str) -> &str {
+    name.strip_suffix(".desktop").unwrap_or(name)
+}
+
 /// Places popups of the given sizes in the corner of `area`, first one nearest the corner.
 ///
 /// Returns the top-left point of each popup, in the coordinates of `area`.
@@ -747,6 +802,154 @@ mod tests {
             notifications.notify(notification("more", ""), at(6000), TIMEOUT);
         }
         assert_eq!(notifications.popups().len(), 51);
+    }
+
+    fn window(id: u64, pid: u32, app_id: &str, last_focused: u64) -> WindowInfo {
+        WindowInfo {
+            id,
+            pid: Some(pid),
+            app_id: Some(app_id.to_owned()),
+            is_focused: false,
+            last_focused: Some(at(last_focused)),
+        }
+    }
+
+    #[test]
+    fn window_of_the_sender_process_matches() {
+        let windows = [
+            window(1, 100, "org.gnome.Nautilus", 10),
+            window(2, 200, "foot", 20),
+            window(3, 300, "firefox", 30),
+        ];
+
+        assert_eq!(match_window(Some(200), None, "", &windows), Some(2));
+    }
+
+    #[test]
+    fn process_match_wins_over_the_desktop_entry_and_the_app_name() {
+        let windows = [
+            window(1, 100, "firefox", 30),
+            window(2, 200, "foot", 10),
+            window(3, 300, "notify-send", 20),
+        ];
+
+        // A script in a terminal that claims to be something else.
+        assert_eq!(
+            match_window(Some(200), Some("firefox"), "notify-send", &windows),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn desktop_entry_matches_an_app_id_when_no_process_matches() {
+        let windows = [
+            window(1, 100, "foot", 30),
+            window(2, 200, "org.telegram.desktop", 10),
+        ];
+
+        // The sender is a helper process with no window, or it is unknown.
+        for sender_pid in [Some(999), None] {
+            assert_eq!(
+                match_window(sender_pid, Some("org.telegram.desktop"), "foot", &windows),
+                Some(2)
+            );
+        }
+    }
+
+    #[test]
+    fn app_name_matches_an_app_id_when_nothing_else_matches() {
+        let windows = [window(1, 100, "foot", 30), window(2, 200, "slack", 10)];
+
+        assert_eq!(match_window(Some(999), None, "slack", &windows), Some(2));
+        // A desktop-entry hint that names no window does not stop the app name.
+        assert_eq!(
+            match_window(Some(999), Some("com.slack.Slack"), "slack", &windows),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn app_ids_are_compared_without_case_and_without_the_desktop_suffix() {
+        let windows = [window(1, 100, "firefox", 10)];
+        assert_eq!(match_window(None, None, "Firefox", &windows), Some(1));
+        assert_eq!(
+            match_window(None, Some("firefox.desktop"), "", &windows),
+            Some(1)
+        );
+
+        let windows = [window(1, 100, "Slack.desktop", 10)];
+        assert_eq!(match_window(None, Some("slack"), "", &windows), Some(1));
+
+        // Only the whole app id matches.
+        let windows = [window(1, 100, "firefox-nightly", 10)];
+        assert_eq!(match_window(None, Some("firefox"), "fire", &windows), None);
+    }
+
+    #[test]
+    fn of_several_matches_the_most_recently_focused_window_is_chosen() {
+        let mut windows = vec![
+            window(1, 100, "firefox", 10),
+            window(2, 100, "firefox", 30),
+            window(3, 100, "firefox", 20),
+            // More recent than all of them, and not a match.
+            window(4, 200, "foot", 40),
+        ];
+        // A window that never had focus is the least recent.
+        windows.push(WindowInfo {
+            last_focused: None,
+            ..window(5, 100, "firefox", 0)
+        });
+
+        assert_eq!(match_window(Some(100), None, "", &windows), Some(2));
+        assert_eq!(match_window(None, Some("firefox"), "", &windows), Some(2));
+        assert_eq!(match_window(None, None, "firefox", &windows), Some(2));
+
+        // The order of the list does not decide.
+        windows.reverse();
+        assert_eq!(match_window(Some(100), None, "", &windows), Some(2));
+    }
+
+    #[test]
+    fn focused_window_is_the_most_recently_focused_whatever_its_timestamp() {
+        // The timestamp of a window is written a moment after it gets focus.
+        let windows = [
+            window(1, 100, "firefox", 30),
+            WindowInfo {
+                is_focused: true,
+                ..window(2, 100, "firefox", 10)
+            },
+        ];
+
+        assert_eq!(match_window(Some(100), None, "", &windows), Some(2));
+    }
+
+    #[test]
+    fn nothing_matches_when_no_window_fits() {
+        let windows = [window(1, 100, "foot", 10)];
+
+        assert_eq!(match_window(Some(999), Some("slack"), "Slack", &windows), None);
+        assert_eq!(match_window(None, None, "", &[]), None);
+    }
+
+    #[test]
+    fn missing_values_match_nothing() {
+        // A window with no known process and no app id, and a notification with an empty app
+        // name: nothing here is a name to match by.
+        let windows = [
+            WindowInfo {
+                id: 1,
+                ..Default::default()
+            },
+            WindowInfo {
+                id: 2,
+                app_id: Some(String::new()),
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(match_window(None, None, "", &windows), None);
+        assert_eq!(match_window(None, Some(""), "", &windows), None);
+        assert_eq!(match_window(None, Some(".desktop"), "", &windows), None);
     }
 
     #[test]
