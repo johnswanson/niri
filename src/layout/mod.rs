@@ -52,7 +52,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size, Transform};
 use tile::{Tile, TileRenderElement};
 use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
 
-use self::drawer::{Drawer, DrawerHit, DrawerRenderElement};
+use self::drawer::{Drawer, DrawerHit, DrawerInsertHint, DrawerRenderElement};
 use self::holder::{FocusTarget, HolderLocation, HolderMut, HolderRef};
 pub use self::monitor::MonitorRenderElement;
 use self::monitor::{Monitor, WorkspaceSwitch};
@@ -472,6 +472,25 @@ struct InteractiveMoveData<W: LayoutElement> {
     /// config overrides for the workspace where the move originated from. As soon as the window
     /// moves over some different workspace though, this override will reset.
     pub(self) workspace_config: Option<(WorkspaceId, niri_config::LayoutPart)>,
+    /// Whether the window was in the Drawer when the move started.
+    ///
+    /// A window that changes between the Drawer and a workspace gets the default column width
+    /// of the place it is dropped in.
+    pub(self) from_drawer: bool,
+}
+
+/// Where an interactively moved window lands when it is dropped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MoveDropTarget {
+    /// Among the columns of the open Drawer.
+    Drawer(InsertPosition),
+    /// On a workspace of the output that the window is dragged over.
+    Workspace {
+        workspace: InsertWorkspace,
+        /// Where the workspace is drawn on the output. Unset for a new workspace.
+        geo: Rectangle<f64, Logical>,
+        position: InsertPosition,
+    },
 }
 
 #[derive(Debug)]
@@ -1265,9 +1284,7 @@ impl<W: LayoutElement> Layout<W> {
                         }
 
                         // Unlock the view on the workspaces.
-                        for ws in self.workspaces_mut() {
-                            ws.dnd_scroll_gesture_end();
-                        }
+                        self.dnd_scroll_gesture_end_on_spaces();
 
                         return Some(RemovedTile {
                             tile: move_.tile,
@@ -3056,7 +3073,8 @@ impl<W: LayoutElement> Layout<W> {
                 "a Drawer window must not be pending true fullscreen"
             );
         }
-        self.drawer.verify_invariants(&self.clock, &self.options);
+        self.drawer
+            .verify_invariants(&self.clock, &self.options, move_win_id.as_ref());
         if self.focus_target == FocusTarget::Drawer {
             assert!(
                 self.drawer.is_open(),
@@ -3094,10 +3112,6 @@ impl<W: LayoutElement> Layout<W> {
             assert!(
                 !self.workspaces().any(|(_, _, ws)| ws.has_window(id)),
                 "a Drawer window must be on no workspace"
-            );
-            assert!(
-                move_win_id.as_ref() != Some(id),
-                "a Drawer window cannot be interactively moved"
             );
             if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
                 assert!(
@@ -3260,13 +3274,19 @@ impl<W: LayoutElement> Layout<W> {
             // The Drawer hides the workspace windows below it from the DnD hold.
             let is_over_drawer = self.drawer_under(&output, pos_within_output).is_some();
 
+            // Over the Drawer, a held window scrolls the Drawer's columns, not the workspace
+            // below.
+            let drawer_scrolled = is_scrolling
+                && is_over_drawer
+                && self.drawer.dnd_scroll_gesture_scroll(pos_within_output);
+
             if let Some(mon) = self.monitor_for_output_mut(&output) {
-                let mut scrolled = false;
+                let mut scrolled = drawer_scrolled;
 
                 let zoom = mon.overview_zoom();
                 scrolled |= mon.dnd_scroll_gesture_scroll(pos_within_output, 1. / zoom);
 
-                if is_scrolling {
+                if is_scrolling && !is_over_drawer {
                     if let Some((ws, geo)) = mon.workspace_under(pos_within_output) {
                         let idx = mon.idx_of_ws(ws.id()).unwrap();
                         let ws = &mut mon.workspaces[idx];
@@ -3505,63 +3525,141 @@ impl<W: LayoutElement> Layout<W> {
         for mon in self.monitors_mut() {
             mon.insert_hint = None;
         }
+        self.drawer.insert_hint = None;
 
-        if !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_))) {
+        let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move else {
             return;
-        }
-        let Some(InteractiveMoveState::Moving(move_)) = self.interactive_move.take() else {
-            unreachable!()
         };
         if output.is_some_and(|out| &move_.output != out) {
-            self.interactive_move = Some(InteractiveMoveState::Moving(move_));
             return;
         }
 
         let _span = tracy_client::span!("Layout::update_insert_hint::update");
 
-        if let Some(mon) = self.monitor_for_output_mut(&move_.output) {
-            let zoom = mon.overview_zoom();
-            let (insert_ws, geo) = mon.insert_position(move_.pointer_pos_within_output);
-            match insert_ws {
-                InsertWorkspace::Existing(ws_id) => {
-                    let idx = mon.idx_of_ws(ws_id).unwrap();
-                    let ws = &mut mon.workspaces[idx];
-                    let pos_within_workspace =
-                        (move_.pointer_pos_within_output - geo.loc).downscale(zoom);
-                    let position = if move_.is_floating {
-                        InsertPosition::Floating
-                    } else {
-                        ws.scrolling_insert_position(pos_within_workspace)
-                    };
+        let Some(target) = self.interactive_move_drop_target(move_) else {
+            return;
+        };
 
-                    let border_width = move_.tile.effective_border_width().unwrap_or(0.);
-                    let corner_radius = move_
-                        .tile
-                        .window()
-                        .geometry_corner_radius()
-                        .expanded_by(border_width as f32);
+        // A new workspace has no columns for the hint to round its corners to.
+        let corner_radius = if matches!(
+            target,
+            MoveDropTarget::Workspace {
+                workspace: InsertWorkspace::NewAt(_),
+                ..
+            }
+        ) {
+            CornerRadius::default()
+        } else {
+            let border_width = move_.tile.effective_border_width().unwrap_or(0.);
+            move_
+                .tile
+                .window()
+                .geometry_corner_radius()
+                .expanded_by(border_width as f32)
+        };
+
+        match target {
+            MoveDropTarget::Drawer(position) => {
+                self.drawer.insert_hint = Some(DrawerInsertHint {
+                    position,
+                    corner_radius,
+                });
+            }
+            MoveDropTarget::Workspace {
+                workspace,
+                position,
+                ..
+            } => {
+                let output = move_.output.clone();
+                if let Some(mon) = self.monitor_for_output_mut(&output) {
                     mon.insert_hint = Some(InsertHint {
-                        workspace: insert_ws,
+                        workspace,
                         position,
                         corner_radius,
                     });
                 }
-                InsertWorkspace::NewAt(_) => {
-                    let position = if move_.is_floating {
-                        InsertPosition::Floating
-                    } else {
-                        InsertPosition::NewColumn(0)
-                    };
-                    mon.insert_hint = Some(InsertHint {
-                        workspace: insert_ws,
-                        position,
-                        corner_radius: CornerRadius::default(),
-                    });
-                }
+            }
+        }
+    }
+
+    /// Returns where a tiled window dropped at the point of the output would go among the
+    /// columns of the Drawer.
+    ///
+    /// Returns `None` when the Drawer takes no drop there: it is on another output, it is
+    /// closed, or the point is beside it.
+    ///
+    /// The Drawer is not zoomed in the overview, so the point is in output coordinates in the
+    /// normal view and in the overview alike.
+    fn drawer_insert_position(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<InsertPosition> {
+        if self.drawer.output() != Some(output) {
+            return None;
+        }
+
+        self.drawer.insert_position(pos_within_output)
+    }
+
+    /// Returns where the interactively moved window lands if it is dropped now.
+    ///
+    /// The insert hint and the drop both use this, so the hint shows where the window goes.
+    ///
+    /// Returns `None` when the output that the window is dragged over is gone.
+    fn interactive_move_drop_target(
+        &self,
+        move_: &InteractiveMoveData<W>,
+    ) -> Option<MoveDropTarget> {
+        let pos = move_.pointer_pos_within_output;
+
+        // The Drawer is above the workspaces, so it comes first. A floating window stays
+        // floating on a workspace: the Drawer takes tiled windows only.
+        if !move_.is_floating {
+            if let Some(position) = self.drawer_insert_position(&move_.output, pos) {
+                return Some(MoveDropTarget::Drawer(position));
             }
         }
 
-        self.interactive_move = Some(InteractiveMoveState::Moving(move_));
+        let mon = self.monitor_for_output(&move_.output)?;
+        let zoom = mon.overview_zoom();
+
+        let (workspace, geo) = mon.insert_position(pos);
+        let position = if move_.is_floating {
+            InsertPosition::Floating
+        } else {
+            match workspace {
+                InsertWorkspace::Existing(ws_id) => {
+                    let ws_idx = mon.idx_of_ws(ws_id).unwrap();
+                    let pos_within_workspace = (pos - geo.loc).downscale(zoom);
+                    mon.workspaces[ws_idx].scrolling_insert_position(pos_within_workspace)
+                }
+                InsertWorkspace::NewAt(_) => InsertPosition::NewColumn(0),
+            }
+        };
+
+        Some(MoveDropTarget::Workspace {
+            workspace,
+            geo,
+            position,
+        })
+    }
+
+    /// Locks the view of every workspace and of the Drawer for a drag-and-drop or a tiled
+    /// interactive move, so that the view scrolls only when the pointer is held at its edge.
+    fn dnd_scroll_gesture_begin_on_spaces(&mut self) {
+        for ws in self.workspaces_mut() {
+            ws.dnd_scroll_gesture_begin();
+        }
+        self.drawer.space_mut().dnd_scroll_gesture_begin();
+    }
+
+    /// Unlocks the view of every workspace and of the Drawer.
+    fn dnd_scroll_gesture_end_on_spaces(&mut self) {
+        for ws in self.workspaces_mut() {
+            ws.dnd_scroll_gesture_end();
+        }
+        self.drawer.space_mut().dnd_scroll_gesture_end();
     }
 
     pub fn ensure_named_workspace(&mut self, ws_config: &WorkspaceConfig) {
@@ -3817,9 +3915,7 @@ impl<W: LayoutElement> Layout<W> {
                     );
 
                     // Unlock the view on the workspaces.
-                    for ws in self.workspaces_mut() {
-                        ws.dnd_scroll_gesture_end();
-                    }
+                    self.dnd_scroll_gesture_end_on_spaces();
                 } else {
                     // Animate the tile back to semitransparent.
                     move_.tile.animate_alpha(
@@ -4483,26 +4579,48 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        let Some(VisibleWorkspace { mon, ws, ws_geo }) =
-            self.visible_workspace_of_window(&window_id)
-        else {
-            return false;
+        // Find the tile, where it is drawn on the output, and the zoom it is drawn with.
+        let (space, tile_pos, zoom) = if self.drawer.has_window(&window_id) {
+            if self.drawer.visible_output() != Some(output) {
+                return false;
+            }
+            // The Drawer's floating windows are the dialogs of its windows. A dragged floating
+            // window lands on a workspace, so these stay where they are.
+            if self.drawer.space().is_floating(&window_id) {
+                return false;
+            }
+            let Some(tile_pos) = self.drawer.tile_render_location(&window_id) else {
+                return false;
+            };
+
+            // The Drawer is not zoomed in the overview.
+            (self.drawer.space(), tile_pos, 1.)
+        } else {
+            let Some(VisibleWorkspace { mon, ws, ws_geo }) =
+                self.visible_workspace_of_window(&window_id)
+            else {
+                return false;
+            };
+
+            if mon.output() != output {
+                return false;
+            }
+
+            let zoom = mon.overview_zoom();
+            let (_, tile_offset, _visible) = ws
+                .tiles_with_render_positions()
+                .find(|(tile, _, _)| tile.window().id() == &window_id)
+                .unwrap();
+
+            (ws, ws_geo.loc + tile_offset.upscale(zoom), zoom)
         };
 
-        if mon.output() != output {
-            return false;
-        }
-
-        let zoom = mon.overview_zoom();
-
-        let is_floating = ws.is_floating(&window_id);
-        let (tile, tile_offset, _visible) = ws
-            .tiles_with_render_positions()
-            .find(|(tile, _, _)| tile.window().id() == &window_id)
+        let is_floating = space.is_floating(&window_id);
+        let tile = space
+            .tiles()
+            .find(|tile| tile.window().id() == &window_id)
             .unwrap();
         let window_offset = tile.window_loc();
-
-        let tile_pos = ws_geo.loc + tile_offset.upscale(zoom);
 
         let pointer_offset_within_window =
             start_pos_within_output - tile_pos - window_offset.upscale(zoom);
@@ -4524,9 +4642,7 @@ impl<W: LayoutElement> Layout<W> {
 
         // Lock the view for scrolling interactive move.
         if !is_floating {
-            for ws in self.workspaces_mut() {
-                ws.dnd_scroll_gesture_begin();
-            }
+            self.dnd_scroll_gesture_begin_on_spaces();
         }
 
         true
@@ -4572,12 +4688,20 @@ impl<W: LayoutElement> Layout<W> {
                 }
                 .band(sq_dist / INTERACTIVE_MOVE_START_THRESHOLD);
 
-                // Only a window on a workspace can be pulled out of the layout. If the window
-                // is gone from there, the move is over.
-                let Some(HolderMut::Workspace(ws)) = self.window_holder_mut(&window_id) else {
+                // If the window is gone from the layout, the move is over.
+                let Some(holder) = self.window_holder_mut(&window_id) else {
                     return false;
                 };
-                let workspace_config = ws.layout_config().cloned().map(|c| (ws.id(), c));
+                let (ws, from_drawer) = match holder {
+                    HolderMut::Workspace(ws) => (ws, false),
+                    HolderMut::Drawer(drawer) => (drawer.space_mut(), true),
+                };
+                // The Drawer's own layout overrides stay with the Drawer.
+                let workspace_config = if from_drawer {
+                    None
+                } else {
+                    ws.layout_config().cloned().map(|c| (ws.id(), c))
+                };
                 let is_floating = ws.is_floating(&window_id);
                 let tile = ws
                     .tiles_mut()
@@ -4609,7 +4733,17 @@ impl<W: LayoutElement> Layout<W> {
                 // FIXME: when and if the layout code knows about monitor positions, this will be
                 // potentially animatable.
                 let mut tile_pos = None;
-                if let Some(VisibleWorkspace { mon, ws, ws_geo }) =
+                if from_drawer {
+                    if self.drawer.visible_output() == Some(&output) {
+                        // The Drawer draws the tile at full size, and the move draws it with
+                        // the zoom of the overview.
+                        let zoom = self.overview_zoom();
+                        tile_pos = self
+                            .drawer
+                            .tile_render_location(window)
+                            .map(|pos| (pos, zoom));
+                    }
+                } else if let Some(VisibleWorkspace { mon, ws, ws_geo }) =
                     self.visible_workspace_of_window(window)
                 {
                     if mon.output() == &output {
@@ -4660,9 +4794,7 @@ impl<W: LayoutElement> Layout<W> {
                 if is_floating {
                     // Unlock the view in case we locked it moving a fullscreen window that is
                     // going to unfullscreen to floating.
-                    for ws in self.workspaces_mut() {
-                        ws.dnd_scroll_gesture_end();
-                    }
+                    self.dnd_scroll_gesture_end_on_spaces();
                 } else {
                     // Animate to semitransparent.
                     tile.animate_alpha(
@@ -4683,6 +4815,7 @@ impl<W: LayoutElement> Layout<W> {
                     pointer_ratio_within_window,
                     output_config,
                     workspace_config,
+                    from_drawer,
                 };
 
                 if let Some((tile_pos, zoom)) = tile_pos {
@@ -4700,11 +4833,12 @@ impl<W: LayoutElement> Layout<W> {
                 }
 
                 let mut ws_id = None;
-                if let Some(mon) = self.monitor_for_output(&output) {
-                    let (insert_ws, _) = mon.insert_position(move_.pointer_pos_within_output);
-                    if let InsertWorkspace::Existing(id) = insert_ws {
-                        ws_id = Some(id);
-                    }
+                if let Some(MoveDropTarget::Workspace {
+                    workspace: InsertWorkspace::Existing(id),
+                    ..
+                }) = self.interactive_move_drop_target(&move_)
+                {
+                    ws_id = Some(id);
                 }
 
                 // If moved over a different workspace, reset the config override.
@@ -4773,7 +4907,7 @@ impl<W: LayoutElement> Layout<W> {
                     mon.dnd_scroll_gesture_end();
                 }
 
-                for ws in self.workspaces_mut() {
+                let release = |ws: &mut Workspace<W>| {
                     if let Some(tile) = ws.tiles_mut().find(|tile| *tile.window().id() == window_id)
                     {
                         let offset = tile.interactive_move_offset;
@@ -4791,7 +4925,12 @@ impl<W: LayoutElement> Layout<W> {
                     if moved_tile_was_active {
                         ws.activate_window(&window_id);
                     }
+                };
+
+                for ws in self.workspaces_mut() {
+                    release(ws);
                 }
+                release(self.drawer.space_mut());
 
                 return;
             }
@@ -4806,8 +4945,8 @@ impl<W: LayoutElement> Layout<W> {
             unreachable!()
         };
 
-        // The dropped window lands on a workspace and is focused there.
-        self.focus_target = FocusTarget::Workspace;
+        // Decide where the window lands before anything below changes the layout.
+        let target = self.interactive_move_drop_target(&move_);
 
         for mon in self.monitors_mut() {
             mon.dnd_scroll_gesture_end();
@@ -4815,9 +4954,7 @@ impl<W: LayoutElement> Layout<W> {
 
         // Unlock the view on the workspaces.
         if !move_.is_floating {
-            for ws in self.workspaces_mut() {
-                ws.dnd_scroll_gesture_end();
-            }
+            self.dnd_scroll_gesture_end_on_spaces();
 
             // Also animate the tile back to opaque.
             move_.tile.animate_alpha(
@@ -4826,6 +4963,28 @@ impl<W: LayoutElement> Layout<W> {
                 self.options.animations.window_movement.0,
             );
         }
+
+        if let Some(MoveDropTarget::Drawer(position)) = target {
+            let win_id = move_.tile.window().id().clone();
+            let tile_render_loc = move_.tile_render_location(self.overview_zoom());
+
+            // A window that comes from a workspace gets the Drawer's default column width.
+            let (width, is_full_width) = if move_.from_drawer {
+                (Some(move_.width), move_.is_full_width)
+            } else {
+                (None, false)
+            };
+            self.drawer
+                .insert_tile(move_.tile, position, width, is_full_width);
+            self.drawer.animate_tile_move_from(&win_id, tile_render_loc);
+
+            // The dropped window has focus in the Drawer.
+            self.focus_drawer_window(&win_id);
+            return;
+        }
+
+        // The dropped window lands on a workspace and is focused there.
+        self.focus_target = FocusTarget::Workspace;
 
         // Dragging in the overview shouldn't switch the workspace and so on.
         let allow_to_activate_workspace = !self.overview_open;
@@ -4837,37 +4996,24 @@ impl<W: LayoutElement> Layout<W> {
                 ..
             } => {
                 let (mon, insert_ws, position, offset, zoom) =
-                    if let Some(mon) = monitors.iter_mut().find(|mon| mon.output == move_.output) {
+                    if let Some(MoveDropTarget::Workspace {
+                        workspace,
+                        geo,
+                        position,
+                    }) = target
+                    {
+                        // The target is on the monitor of the output that the window is over.
+                        let mon = monitors
+                            .iter_mut()
+                            .find(|mon| mon.output == move_.output)
+                            .unwrap();
                         let zoom = mon.overview_zoom();
-
-                        let (insert_ws, geo) = mon.insert_position(move_.pointer_pos_within_output);
-                        let (position, offset) = match insert_ws {
-                            InsertWorkspace::Existing(ws_id) => {
-                                let ws_idx = mon.idx_of_ws(ws_id).unwrap();
-
-                                let position = if move_.is_floating {
-                                    InsertPosition::Floating
-                                } else {
-                                    let pos_within_workspace =
-                                        (move_.pointer_pos_within_output - geo.loc).downscale(zoom);
-                                    let ws = &mut mon.workspaces[ws_idx];
-                                    ws.scrolling_insert_position(pos_within_workspace)
-                                };
-
-                                (position, Some(geo.loc))
-                            }
-                            InsertWorkspace::NewAt(_) => {
-                                let position = if move_.is_floating {
-                                    InsertPosition::Floating
-                                } else {
-                                    InsertPosition::NewColumn(0)
-                                };
-
-                                (position, None)
-                            }
+                        let offset = match workspace {
+                            InsertWorkspace::Existing(_) => Some(geo.loc),
+                            InsertWorkspace::NewAt(_) => None,
                         };
 
-                        (mon, insert_ws, position, offset, zoom)
+                        (mon, workspace, position, offset, zoom)
                     } else {
                         let mon = &mut monitors[*active_monitor_idx];
                         let zoom = mon.overview_zoom();
@@ -4892,6 +5038,17 @@ impl<W: LayoutElement> Layout<W> {
                     InsertWorkspace::Existing(ws_id) => mon.idx_of_ws(ws_id).unwrap(),
                     InsertWorkspace::NewAt(ws_idx) => mon.add_or_reuse_empty_workspace_at(ws_idx),
                 };
+
+                // A window that comes from the Drawer gets the default column width of the
+                // workspace, as a window moved out of the Drawer does.
+                if move_.from_drawer && !move_.is_floating {
+                    let ws = &mon.workspaces[ws_idx];
+                    move_.width = ws.resolve_scrolling_width(
+                        move_.tile.window(),
+                        ws.resolve_default_width(None, false),
+                    );
+                    move_.is_full_width = false;
+                }
 
                 match position {
                     InsertPosition::NewColumn(column_idx) => {
@@ -5039,9 +5196,7 @@ impl<W: LayoutElement> Layout<W> {
                 mon.dnd_scroll_gesture_begin();
             }
 
-            for ws in self.workspaces_mut() {
-                ws.dnd_scroll_gesture_begin();
-            }
+            self.dnd_scroll_gesture_begin_on_spaces();
         }
     }
 
@@ -5056,9 +5211,7 @@ impl<W: LayoutElement> Layout<W> {
             mon.dnd_scroll_gesture_end();
         }
 
-        for ws in self.workspaces_mut() {
-            ws.dnd_scroll_gesture_end();
-        }
+        self.dnd_scroll_gesture_end_on_spaces();
     }
 
     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
@@ -5894,6 +6047,15 @@ impl<W: LayoutElement> Layout<W> {
         // Like the workspaces, the Drawer has no active window while there are no outputs.
         let drawer_is_active = drawer_is_active && self.drawer.output().is_some();
         self.drawer.refresh(drawer_is_active, drawer_is_active);
+
+        // Lock or unlock the Drawer's view for scrolling interactive move, as on the workspaces.
+        if let Some(is_scrolling) = ongoing_scrolling_dnd {
+            if is_scrolling {
+                self.drawer.space_mut().dnd_scroll_gesture_begin();
+            } else {
+                self.drawer.space_mut().dnd_scroll_gesture_end();
+            }
+        }
     }
 
     pub fn workspaces(

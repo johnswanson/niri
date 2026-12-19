@@ -21,7 +21,9 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 
-use super::scrolling::{Column, ViewInset};
+use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
+use super::monitor::InsertPosition;
+use super::scrolling::{Column, ColumnWidth, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceRenderElement,
@@ -77,10 +79,23 @@ pub struct Drawer<W: LayoutElement> {
     ///
     /// In a `RefCell` because drawing it updates its damage tracking.
     background_effect: RefCell<BackgroundEffect>,
+    /// Where the interactively moved window would land in the Drawer if it were dropped now.
+    ///
+    /// The layout sets this before each `update_render_elements()`.
+    pub(super) insert_hint: Option<DrawerInsertHint>,
+    insert_hint_element: InsertHintElement,
+    /// Location of the insert hint, relative to the top-left corner of the Drawer.
+    insert_hint_render_loc: Option<Point<f64, Logical>>,
     /// Clock for driving animations.
     clock: Clock,
     /// Configurable properties of the layout as received from the layout.
     options: Rc<Options>,
+}
+
+#[derive(Debug)]
+pub(super) struct DrawerInsertHint {
+    pub position: InsertPosition,
+    pub corner_radius: CornerRadius,
 }
 
 /// How the Drawer's panel is drawn.
@@ -99,6 +114,7 @@ pub struct Panel {
 niri_render_elements! {
     DrawerInnerRenderElement<R> => {
         Window = CropRenderElement<WorkspaceRenderElement<R>>,
+        InsertHint = CropRenderElement<InsertHintRenderElement>,
         Panel = CropRenderElement<SolidColorRenderElement>,
         BackgroundEffect = CropRenderElement<BackgroundEffectElement>,
     }
@@ -135,6 +151,9 @@ impl<W: LayoutElement> Drawer<W> {
             urgent_line_buffer: SolidColorBuffer::default(),
             panel_buffer: SolidColorBuffer::new(output_size, Self::panel_color(&options.drawer)),
             background_effect: RefCell::new(BackgroundEffect::new()),
+            insert_hint: None,
+            insert_hint_element: InsertHintElement::new(options.layout.insert_hint),
+            insert_hint_render_loc: None,
             clock,
             options,
         };
@@ -414,6 +433,8 @@ impl<W: LayoutElement> Drawer<W> {
             .update_layout_config(Some(Self::layout_config(&self.options.drawer)));
         self.panel_buffer
             .set_color(Self::panel_color(&self.options.drawer));
+        self.insert_hint_element
+            .update_config(self.options.layout.insert_hint);
         self.update_background_effect();
         self.update_space_geometry();
     }
@@ -439,24 +460,75 @@ impl<W: LayoutElement> Drawer<W> {
     /// A tile that arrives truly fullscreen leaves fullscreen here, whoever the caller is: no
     /// Drawer window covers the output.
     pub(super) fn add_tile(&mut self, tile: Tile<W>) {
-        self.enter_output_for_window(tile.window());
+        let width = self.default_width_for(tile.window());
+        self.add_tile_with(tile, |space, tile| {
+            space.add_tile(
+                tile,
+                WorkspaceAddWindowTarget::Auto,
+                ActivateWindow::Yes,
+                width,
+                false,
+                false,
+                None,
+            );
+        });
+    }
 
-        let width = self
-            .space
-            .resolve_scrolling_width(tile.window(), self.space.resolve_default_width(None, false));
+    /// Adds a tile at the given position among the Drawer's columns, and makes it the Drawer's
+    /// active window.
+    ///
+    /// `position` comes from `insert_position()`, with no change to the Drawer's columns in
+    /// between. A new column gets `width`, or the Drawer's default column width when `width` is
+    /// `None`.
+    ///
+    /// Like `add_tile()`, takes a truly fullscreen tile out of fullscreen.
+    pub(super) fn insert_tile(
+        &mut self,
+        tile: Tile<W>,
+        position: InsertPosition,
+        width: Option<ColumnWidth>,
+        is_full_width: bool,
+    ) {
+        let width = width.unwrap_or_else(|| self.default_width_for(tile.window()));
+        self.add_tile_with(tile, |space, tile| match position {
+            InsertPosition::InColumn(column_idx, tile_idx) => {
+                space.add_tile_to_column(column_idx, Some(tile_idx), tile, true);
+            }
+            InsertPosition::NewColumn(_) | InsertPosition::Floating => {
+                // Every window that is put into the Drawer is tiled.
+                let target = match position {
+                    InsertPosition::NewColumn(column_idx) => {
+                        WorkspaceAddWindowTarget::NewColumnAt(column_idx)
+                    }
+                    _ => WorkspaceAddWindowTarget::Auto,
+                };
+                space.add_tile(
+                    tile,
+                    target,
+                    ActivateWindow::Yes,
+                    width,
+                    is_full_width,
+                    false,
+                    None,
+                );
+            }
+        });
+    }
+
+    /// Returns the width of a new column that holds the window: the Drawer's default column
+    /// width.
+    fn default_width_for(&self, window: &W) -> ColumnWidth {
+        self.space
+            .resolve_scrolling_width(window, self.space.resolve_default_width(None, false))
+    }
+
+    fn add_tile_with(&mut self, tile: Tile<W>, add: impl FnOnce(&mut Workspace<W>, Tile<W>)) {
+        self.enter_output_for_window(tile.window());
 
         let id = tile.window().id().clone();
         let is_fullscreen = tile.window().pending_sizing_mode().is_fullscreen();
 
-        self.space.add_tile(
-            tile,
-            WorkspaceAddWindowTarget::Auto,
-            ActivateWindow::Yes,
-            width,
-            false,
-            false,
-            None,
-        );
+        add(&mut self.space, tile);
 
         if is_fullscreen {
             self.space.set_fullscreen(&id, false);
@@ -663,10 +735,37 @@ impl<W: LayoutElement> Drawer<W> {
             .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
         self.space
             .update_render_elements(is_active, RenderLayer::Normal);
+
+        self.insert_hint_render_loc = None;
+        if let Some(hint) = &self.insert_hint {
+            if let Some(mut area) = self.space.insert_hint_area(hint.position) {
+                let scale = self.scale.fractional_scale();
+                let view_size = self.space.view_size();
+
+                // Make sure the hint is at least partially visible.
+                if matches!(hint.position, InsertPosition::NewColumn(_)) {
+                    area.loc.x = area.loc.x.max(-area.size.w / 2.);
+                    area.loc.x = area.loc.x.min(view_size.w - area.size.w / 2.);
+                }
+
+                // Round to physical pixels.
+                area = area.to_physical_precise_round(scale).to_logical(scale);
+
+                let view_rect = Rectangle::new(area.loc.upscale(-1.), view_size);
+                self.insert_hint_element.update_render_elements(
+                    area.size,
+                    view_rect,
+                    hint.corner_radius,
+                    scale,
+                );
+                self.insert_hint_render_loc = Some(area.loc);
+            }
+        }
     }
 
     pub(super) fn update_shaders(&mut self) {
         self.space.update_shaders();
+        self.insert_hint_element.update_shaders();
     }
 
     pub(super) fn refresh(&mut self, is_active: bool, is_focused: bool) {
@@ -724,6 +823,13 @@ impl<W: LayoutElement> Drawer<W> {
             self.space
                 .render_floating(ctx.r(), xray_pos, focus_ring, layer, push!());
         }
+        // As on a workspace, the insert hint goes between the floating and the tiled windows.
+        if let Some(loc) = self.insert_hint_render_loc {
+            if !self.options.layout.insert_hint.off {
+                self.insert_hint_element.render(ctx.renderer, loc, push!());
+            }
+        }
+
         for layer in [RenderLayer::MovingBetweenWorkspaces, RenderLayer::Normal] {
             self.space
                 .render_scrolling(ctx.r(), xray_pos, focus_ring, layer, push!());
@@ -771,6 +877,70 @@ impl<W: LayoutElement> Drawer<W> {
         Some(hit)
     }
 
+    /// Returns where a tiled window dropped at the point, given in output coordinates, would
+    /// go among the Drawer's columns.
+    ///
+    /// Returns `None` when the Drawer takes no drop at the point: it is closed or closing, or
+    /// the part of it that is on screen does not cover the point.
+    pub(super) fn insert_position(
+        &self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<InsertPosition> {
+        if !self.is_open || !self.visible_area()?.contains(pos_within_output) {
+            return None;
+        }
+
+        let pos = pos_within_output - self.render_loc();
+        Some(self.space.scrolling_insert_position(pos))
+    }
+
+    /// Returns the rectangle of the insert hint as of the last `update_render_elements()`, in
+    /// output coordinates.
+    pub fn insert_hint_area(&self) -> Option<Rectangle<f64, Logical>> {
+        let loc = self.insert_hint_render_loc?;
+        let hint = self.insert_hint.as_ref()?;
+        let area = self.space.insert_hint_area(hint.position)?;
+        Some(Rectangle::new(self.render_loc() + loc, area.size))
+    }
+
+    /// Returns where the tile of a Drawer window is drawn now, in output coordinates.
+    pub(super) fn tile_render_location(&self, window: &W::Id) -> Option<Point<f64, Logical>> {
+        let loc = self.render_loc();
+        self.space
+            .tiles_with_render_positions()
+            .find(|(tile, _, _)| tile.window().id() == window)
+            .map(|(_, tile_offset, _)| loc + tile_offset)
+    }
+
+    /// Starts the move animation of a Drawer window's tile from the given location, in output
+    /// coordinates, to the tile's place in the Drawer.
+    pub(super) fn animate_tile_move_from(
+        &mut self,
+        window: &W::Id,
+        from_within_output: Point<f64, Logical>,
+    ) {
+        let loc = self.render_loc();
+        let tile = self
+            .space
+            .tiles_with_render_positions_mut(false)
+            .find(|(tile, _)| tile.window().id() == window);
+        if let Some((tile, tile_offset)) = tile {
+            tile.animate_move_from(from_within_output - (loc + tile_offset));
+        }
+    }
+
+    /// Scrolls the Drawer's columns while a dragged window is held near the left or the right
+    /// edge of the Drawer. `pos_within_output` is the pointer position.
+    ///
+    /// Returns whether the columns scrolled.
+    pub(super) fn dnd_scroll_gesture_scroll(
+        &mut self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> bool {
+        let pos = pos_within_output - self.render_loc();
+        self.space.dnd_scroll_gesture_scroll(pos, 1.)
+    }
+
     /// Sets the working area of the Drawer's output, for a Drawer that is on no output.
     #[cfg(test)]
     pub(super) fn set_output_working_area(&mut self, working_area: Rectangle<f64, Logical>) {
@@ -780,7 +950,12 @@ impl<W: LayoutElement> Drawer<W> {
     }
 
     #[cfg(test)]
-    pub(super) fn verify_invariants(&self, layout_clock: &Clock, layout_options: &Rc<Options>) {
+    pub(super) fn verify_invariants(
+        &self,
+        layout_clock: &Clock,
+        layout_options: &Rc<Options>,
+        move_win_id: Option<&W::Id>,
+    ) {
         assert_eq!(&self.clock, layout_clock);
         assert!(
             Rc::ptr_eq(&self.options, layout_options),
@@ -860,6 +1035,6 @@ impl<W: LayoutElement> Drawer<W> {
         assert!(self.space.name().is_none());
         assert!(self.space.current_output().is_none());
 
-        self.space.verify_invariants(None);
+        self.space.verify_invariants(move_win_id);
     }
 }

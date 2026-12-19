@@ -20,6 +20,7 @@ use crate::render_helpers::memory::MemoryBuffer;
 mod animations;
 mod backgrounds;
 mod drawer;
+mod drawer_drag;
 mod drawer_fullscreen;
 mod fullscreen;
 
