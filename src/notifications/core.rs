@@ -1,6 +1,7 @@
 //! The notification core: plain values in, popups out.
 
 use std::collections::VecDeque;
+use std::iter::zip;
 use std::time::Duration;
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
@@ -30,6 +31,8 @@ pub struct Notification {
     pub desktop_entry: Option<String>,
     /// The process id of the sender, when it is known.
     pub sender_pid: Option<u32>,
+    /// Whether the app offered an action with the key `default`.
+    pub has_default_action: bool,
 }
 
 /// Why a notification was closed, for the app that sent it.
@@ -102,6 +105,17 @@ pub struct Popup {
     pub body: String,
     /// The id of the window that the notification was matched to, if any.
     pub window: Option<u64>,
+    /// Whether the app offered an action with the key `default`.
+    pub has_default_action: bool,
+}
+
+/// What a click on a popup leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clicked {
+    /// The id of the window to focus, if any.
+    pub window: Option<u64>,
+    /// Whether to tell the app that its default action was invoked.
+    pub invoke_default_action: bool,
 }
 
 /// What became of a notification that arrived.
@@ -201,6 +215,7 @@ impl Notifications {
                 summary: notification.summary,
                 body: notification.body,
                 window,
+                has_default_action: notification.has_default_action,
             },
             timeout,
         };
@@ -232,6 +247,27 @@ impl Notifications {
         self.queue.retain(|queued| queued.popup.id != id);
         self.fill(now);
         self.shown.len() + self.queue.len() != len
+    }
+
+    /// Takes a click on the popup with this id: removes the popup and returns what the click
+    /// leads to. Returns `None` when no popup with this id is on screen.
+    pub fn click(&mut self, id: u32, now: Duration) -> Option<Clicked> {
+        let idx = self.shown.iter().position(|shown| shown.popup.id == id)?;
+        let popup = self.shown.remove(idx).popup;
+        self.fill(now);
+
+        Some(Clicked {
+            window: popup.window,
+            invoke_default_action: popup.has_default_action,
+        })
+    }
+
+    /// Removes every notification, on screen and in the queue, and returns their ids, oldest
+    /// first.
+    pub fn dismiss_all(&mut self) -> Vec<u32> {
+        let shown = self.shown.drain(..).map(|shown| shown.popup.id);
+        let queued = self.queue.drain(..).map(|queued| queued.popup.id);
+        shown.chain(queued).collect()
     }
 
     /// Removes the popups whose time is up at `now` and returns their ids.
@@ -357,6 +393,18 @@ pub fn place_popups(
             point
         })
         .collect()
+}
+
+/// Finds the popup that holds `pos`, among popups of the given sizes placed as [`place_popups`]
+/// places them. Returns its index in `sizes`.
+pub fn popup_at(
+    area: Rectangle<f64, Logical>,
+    sizes: &[Size<f64, Logical>],
+    pos: Point<f64, Logical>,
+) -> Option<usize> {
+    let locations = place_popups(area, sizes);
+    let mut rects = zip(locations, sizes).map(|(loc, &size)| Rectangle::new(loc, size));
+    rects.position(|rect| rect.contains(pos))
 }
 
 #[cfg(test)]
@@ -1127,6 +1175,148 @@ mod tests {
         assert_eq!(texts(&notifications), [("Download", "10%")]);
         // Its time did not start again.
         assert_eq!(notifications.expire(at(5000)), [id]);
+    }
+
+    fn with_default_action(pid: u32, summary: &str) -> Notification {
+        Notification {
+            has_default_action: true,
+            ..from_process(pid, summary)
+        }
+    }
+
+    #[test]
+    fn click_removes_the_popup_and_yields_its_window_and_default_action() {
+        let mut notifications = Notifications::new();
+        let windows = [window(7, 100, "chat", 1)];
+        let received = notifications.receive(
+            with_default_action(100, "message"),
+            &windows,
+            false,
+            Duration::ZERO,
+            TIMEOUT,
+        );
+
+        let clicked = notifications.click(received.id, at(10));
+
+        assert_eq!(
+            clicked,
+            Some(Clicked {
+                window: Some(7),
+                invoke_default_action: true,
+            })
+        );
+        assert_eq!(ids(&notifications), [0; 0]);
+        // A second click finds nothing.
+        assert_eq!(notifications.click(received.id, at(20)), None);
+    }
+
+    #[test]
+    fn click_without_a_window_or_a_default_action_only_removes_the_popup() {
+        let mut notifications = Notifications::new();
+        let id = notifications.notify(notification("a", ""), Duration::ZERO, TIMEOUT);
+        let other = notifications.notify(notification("b", ""), Duration::ZERO, TIMEOUT);
+
+        let clicked = notifications.click(id, at(10));
+
+        assert_eq!(
+            clicked,
+            Some(Clicked {
+                window: None,
+                invoke_default_action: false,
+            })
+        );
+        assert_eq!(ids(&notifications), [other]);
+    }
+
+    #[test]
+    fn click_makes_room_for_a_queued_notification_whose_time_starts_then() {
+        let mut notifications = limited(1);
+        let first = notifications.notify(notification("a", ""), Duration::ZERO, None);
+        let second = notifications.notify(notification("b", ""), Duration::ZERO, TIMEOUT);
+
+        notifications.click(first, at(1000));
+
+        assert_eq!(ids(&notifications), [second]);
+        assert_eq!(notifications.next_deadline(), Some(at(6000)));
+    }
+
+    #[test]
+    fn click_does_not_reach_a_queued_notification() {
+        let mut notifications = limited(1);
+        let first = notifications.notify(notification("a", ""), Duration::ZERO, TIMEOUT);
+        let queued = notifications.notify(notification("b", ""), Duration::ZERO, TIMEOUT);
+
+        assert_eq!(notifications.click(queued, at(10)), None);
+        assert_eq!(ids(&notifications), [first]);
+        notifications.close(first, at(20));
+        assert_eq!(ids(&notifications), [queued]);
+    }
+
+    #[test]
+    fn replacement_decides_whether_a_click_invokes_the_default_action() {
+        let mut notifications = Notifications::new();
+        let id = notifications.notify(with_default_action(1, "a"), Duration::ZERO, TIMEOUT);
+        let replacement = Notification {
+            replaces_id: id,
+            ..notification("b", "")
+        };
+        notifications.notify(replacement, at(10), TIMEOUT);
+
+        let clicked = notifications.click(id, at(20)).unwrap();
+        assert!(!clicked.invoke_default_action);
+    }
+
+    #[test]
+    fn dismiss_all_removes_the_popups_and_the_queue_and_yields_their_ids() {
+        let mut notifications = limited(2);
+        let a = notifications.notify(notification("a", ""), Duration::ZERO, TIMEOUT);
+        let b = notifications.notify(notification("b", ""), Duration::ZERO, None);
+        let c = notifications.notify(notification("c", ""), Duration::ZERO, TIMEOUT);
+
+        assert_eq!(notifications.dismiss_all(), [a, b, c]);
+
+        assert_eq!(ids(&notifications), [0; 0]);
+        assert_eq!(notifications.next_deadline(), None);
+        // Nothing waited in the queue to show later.
+        assert_eq!(notifications.expire(at(60_000)), [0; 0]);
+        assert_eq!(ids(&notifications), [0; 0]);
+        assert_eq!(notifications.dismiss_all(), [0; 0]);
+
+        // New notifications show as before.
+        let d = notifications.notify(notification("d", ""), at(10), TIMEOUT);
+        assert_eq!(ids(&notifications), [d]);
+    }
+
+    fn sizes(heights: &[f64]) -> Vec<Size<f64, Logical>> {
+        heights.iter().map(|&h| Size::from((300., h))).collect()
+    }
+
+    #[test]
+    fn popup_at_finds_the_popup_that_holds_the_point() {
+        let area = Rectangle::new(Point::from((0., 30.)), Size::from((1000., 800.)));
+        // Popups at x 692 to 992: the first at y 38 to 88, the second at y 96 to 196.
+        let sizes = sizes(&[50., 100.]);
+        let at = |x, y| popup_at(area, &sizes, Point::from((x, y)));
+
+        assert_eq!(at(700., 40.), Some(0));
+        assert_eq!(at(990., 87.), Some(0));
+        assert_eq!(at(700., 100.), Some(1));
+        assert_eq!(at(990., 195.), Some(1));
+    }
+
+    #[test]
+    fn popup_at_finds_nothing_outside_the_popups() {
+        let area = Rectangle::new(Point::from((0., 30.)), Size::from((1000., 800.)));
+        let sizes = sizes(&[50., 100.]);
+        let at = |x, y| popup_at(area, &sizes, Point::from((x, y)));
+
+        // Left of the popups, in the margins, in the gap between two, and below the last.
+        assert_eq!(at(691., 50.), None);
+        assert_eq!(at(995., 50.), None);
+        assert_eq!(at(700., 35.), None);
+        assert_eq!(at(700., 92.), None);
+        assert_eq!(at(700., 197.), None);
+        assert_eq!(popup_at(area, &[], Point::from((700., 50.))), None);
     }
 
     #[test]

@@ -21,6 +21,8 @@ const NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
 /// The version of the Desktop Notifications Specification that the interface follows.
 const SPEC_VERSION: &str = "1.2";
+/// The key of the action that a click on a notification invokes.
+const DEFAULT_ACTION: &str = "default";
 
 pub struct Notifications {
     to_niri: calloop::channel::Sender<NotificationsToNiri>,
@@ -49,7 +51,7 @@ impl Notifications {
         _app_icon: String,
         summary: String,
         body: String,
-        _actions: Vec<String>,
+        actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> fdo::Result<u32> {
@@ -63,6 +65,7 @@ impl Notifications {
             app_name,
             desktop_entry,
             sender_pid: sender_pid(conn, &hdr).await,
+            has_default_action: has_default_action(&actions),
         };
 
         let (tx, rx) = async_channel::bounded(1);
@@ -98,6 +101,20 @@ impl Notifications {
         reason: u32,
     ) -> zbus::Result<()>;
 
+    #[zbus(signal)]
+    async fn activation_token(
+        ctxt: &SignalEmitter<'_>,
+        id: u32,
+        activation_token: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        ctxt: &SignalEmitter<'_>,
+        id: u32,
+        action_key: &str,
+    ) -> zbus::Result<()>;
+
     async fn get_capabilities(&self) -> Vec<String> {
         CAPABILITIES.iter().map(|&cap| cap.to_owned()).collect()
     }
@@ -126,6 +143,32 @@ pub fn emit_closed(iface: &InterfaceRef<Notifications>, id: u32, reason: CloseRe
             warn!("error emitting NotificationClosed: {err:?}");
         }
     });
+}
+
+/// Tells every app on the bus that the user invoked the default action of a notification.
+///
+/// The token lets the app that sent the notification activate its window.
+pub fn emit_default_action_invoked(
+    iface: &InterfaceRef<Notifications>,
+    id: u32,
+    activation_token: &str,
+) {
+    let ctxt = iface.signal_emitter();
+    async_io::block_on(async {
+        // The token goes first: an app reads it when the action arrives.
+        if let Err(err) = Notifications::activation_token(ctxt, id, activation_token).await {
+            warn!("error emitting ActivationToken: {err:?}");
+        }
+        if let Err(err) = Notifications::action_invoked(ctxt, id, DEFAULT_ACTION).await {
+            warn!("error emitting ActionInvoked: {err:?}");
+        }
+    });
+}
+
+/// Whether the `actions` argument of `Notify` has the default action: the argument is a list of
+/// pairs, each the key of an action and then its label.
+fn has_default_action(actions: &[String]) -> bool {
+    actions.chunks(2).any(|pair| pair[0] == DEFAULT_ACTION)
 }
 
 /// Reads the hints that niri uses: the urgency and the desktop entry.
@@ -208,6 +251,21 @@ mod tests {
             read_hints(&self::hints(vec![("urgency", Value::U8(0))])).0,
             Urgency::Low
         );
+    }
+
+    #[test]
+    fn default_action_is_found_among_the_keys_and_not_among_the_labels() {
+        let actions = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+
+        assert!(has_default_action(&actions(&["default", "Open"])));
+        assert!(has_default_action(&actions(&[
+            "reply", "Reply", "default", ""
+        ])));
+        assert!(!has_default_action(&actions(&[])));
+        assert!(!has_default_action(&actions(&["reply", "default"])));
+        assert!(!has_default_action(&actions(&["Default", "Open"])));
+        // A list with a key and no label.
+        assert!(has_default_action(&actions(&["reply", "Reply", "default"])));
     }
 
     #[test]
