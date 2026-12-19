@@ -188,8 +188,7 @@ fn workspace_titles(f: &mut Fixture) -> Vec<String> {
 fn titles<'a>(windows: impl Iterator<Item = &'a crate::window::Mapped>) -> Vec<String> {
     windows
         .map(|mapped| {
-            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone())
-                .unwrap()
+            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone()).unwrap()
         })
         .collect()
 }
@@ -350,4 +349,40 @@ fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_as_a_drawer
     size: 608 × 1048, bounds: 608 × 1048, states: []
     "
     );
+}
+
+#[test]
+fn rule_matched_window_takes_its_default_width_from_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("default-column-width { proportion 0.5; }");
+
+    let window = open_window(&mut f, id, "drawer", |_| ());
+
+    // Half of the 640 px wide Drawer, less the gaps.
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 296 × 1048, bounds: 608 × 1048, states: []"
+    );
+}
+
+#[test]
+fn open_focused_false_keeps_the_active_window_of_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule(
+        r#"
+        }
+        window-rule {
+            match title="background"
+            open-in-drawer true
+            open-focused false
+        "#,
+    );
+
+    open_window(&mut f, id, "drawer", |_| ());
+    open_window(&mut f, id, "background", |_| ());
+    assert_eq!(drawer_titles(&mut f), ["drawer", "background"]);
+
+    // The action moves out the active window of the Drawer.
+    do_action(&mut f, Action::MoveWindowOutOfDrawer);
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), ["background"]);
 }

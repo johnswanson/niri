@@ -47,6 +47,7 @@ window-rule {
     open-maximized-to-edges true
     open-fullscreen true
     open-floating true
+    open-in-drawer true
     open-focused false
 
     // Properties that apply continuously.
@@ -517,6 +518,36 @@ window-rule {
     open-floating false
 }
 ```
+
+#### `open-in-drawer`
+
+<sup>Since: next release</sup>
+
+Make the window open in the [Drawer](./Configuration:-Drawer.md), as a new column.
+
+```kdl
+// Open Slack in the Drawer.
+window-rule {
+    match app-id="^Slack$"
+
+    open-in-drawer true
+}
+```
+
+The window opens in the Drawer whether the Drawer is open or closed.
+Opening it does not open the Drawer and does not move keyboard focus.
+
+This rule only decides where the window opens.
+You can move the window out afterwards with the `move-window-out-of-drawer` action.
+
+A window that does not match this rule always opens on a workspace.
+
+For a window that opens in the Drawer:
+
+- `open-on-output` and `open-on-workspace` have no effect.
+- `open-floating`, `open-fullscreen` and `open-maximized-to-edges` have no effect, and so does a request from the window itself to open fullscreen or maximized: the window opens as an ordinary column.
+- `default-column-width` and `default-window-height` apply, with proportions taken of the Drawer's size. Without `default-column-width`, the column is as wide as the Drawer.
+- `open-focused false` keeps the window from becoming the Drawer's active window.
 
 #### `open-focused`
 
