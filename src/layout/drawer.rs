@@ -995,6 +995,7 @@ impl<W: LayoutElement> Drawer<W> {
 
     /// Returns the rectangle of the insert hint as of the last `update_render_elements()`, in
     /// output coordinates.
+    #[cfg(test)]
     pub fn insert_hint_area(&self) -> Option<Rectangle<f64, Logical>> {
         let loc = self.insert_hint_render_loc?;
         let hint = self.insert_hint.as_ref()?;

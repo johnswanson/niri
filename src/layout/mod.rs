@@ -2989,6 +2989,7 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Returns whether the given output shows the Drawer now.
+    #[cfg(test)]
     pub fn is_drawer_shown(&self, output: &Output) -> bool {
         self.drawer_place(output).is_some()
     }

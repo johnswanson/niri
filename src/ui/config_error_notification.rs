@@ -108,6 +108,7 @@ impl ConfigErrorNotification {
     }
 
     /// The text of the notification without markup, or `None` when no notification is shown.
+    #[cfg(test)]
     pub fn shown_text(&self) -> Option<String> {
         if matches!(self.state, State::Hidden) {
             return None;
