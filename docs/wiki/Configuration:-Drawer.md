@@ -4,7 +4,8 @@
 
 The Drawer is one global area at the left or right screen edge that holds windows kept out of every workspace, such as a chat app or a notes window.
 It slides in over the edge of the focused output and slides out again, and it stays open or closed when you switch workspaces.
-While it is open, it is drawn above the windows of the workspace.
+While it is open, it is drawn above the tiled windows of the workspace and below its floating windows.
+See [Stacking](#stacking) for the details.
 
 Windows in the Drawer are laid out as a scrolling strip of columns, each as wide as the Drawer.
 An open Drawer with no windows shows as an empty panel.
@@ -94,6 +95,25 @@ Focus moves from one to the other in these ways:
 - Closing or moving out the last window of the Drawer while it has focus returns focus to the workspace.
 - `move-window-out-of-drawer` without `--id` takes focus to the workspace together with the window.
 - Opening the Drawer gives it focus if `focus-on-open` is set.
+
+### Stacking
+
+In the normal view the order, from bottom to top, is: the tiled windows of the workspace, the Drawer with its columns, the floating windows of the workspace.
+A floating window that overlaps the Drawer stays where it is and gets the clicks there.
+During a workspace switch, the floating windows of both workspaces pass above the Drawer and the tiled windows pass under it.
+A click goes to whatever is drawn on top at that point.
+
+A fullscreen workspace window that has focus hides the Drawer, as it hides your bar.
+The hidden Drawer is still open: it shows again when that window loses focus or leaves fullscreen.
+The `open-drawer` and `toggle-drawer` actions over such a window open the Drawer without showing it, unless `focus-on-open` is set.
+
+While the Drawer has focus, it is drawn over the fullscreen window at its usual place and size, and the window stays fullscreen.
+So `focus-drawer-toggle` brings the Drawer up over a fullscreen window, and a second press hides it again.
+
+In the [overview](./Overview.md), the Drawer is not zoomed out.
+It is drawn at full size on its edge, above the workspaces and their floating windows, also when the focused workspace window is fullscreen.
+A click on a Drawer window goes to that window and focuses the Drawer, and the overview stays open.
+While the Drawer has focus in the overview, its focused window gets the keys you type.
 
 ### Actions
 
