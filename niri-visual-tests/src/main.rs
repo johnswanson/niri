@@ -102,6 +102,10 @@ fn build_ui(app: &adw::Application) {
         "Fixed Size Tile - CSD Shadow - Open",
     );
 
+    s.add(
+        Layout::background_crossfade,
+        "Layout - Background Crossfade",
+    );
     s.add(Layout::open_in_between, "Layout - Open In-Between");
     s.add(
         Layout::open_multiple_quickly,
