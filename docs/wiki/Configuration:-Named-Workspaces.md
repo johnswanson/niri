@@ -108,3 +108,27 @@ workspace "uncentered" {
     }
 }
 ```
+
+### Background image
+
+<sup>Since: next release</sup>
+
+A named workspace can set its own background image with `background-image`:
+
+```kdl
+workspace "chat" {
+    background-image "~/Pictures/Backgrounds/chat.png"
+}
+```
+
+The workspace shows this image at every position and on every output that it moves to, in place of the image that [`workspace-backgrounds`](./Configuration:-Miscellaneous.md#workspace-backgrounds) gives for its position.
+A named workspace without `background-image` shows the image for its position, like an unnamed workspace.
+
+A named workspace with its own image still counts as a position.
+With two images in `workspace-backgrounds` and a named workspace with its own image at the top of an output, the workspace below it is the second workspace and shows the second image.
+
+The image is drawn in the same way as the images of `workspace-backgrounds`: it must be a PNG or JPEG file, it covers the whole output, and niri reads it at startup and when it reloads the config.
+If the image cannot be loaded, the workspace shows the [background color](./Configuration:-Layout.md#background-color), not the image for its position, and niri shows the same notice that names the image.
+
+The image belongs to the name.
+A workspace that you give the name `chat` with the `set-workspace-name` action shows the image of the `workspace "chat"` block, and stops showing it when it loses the name.
