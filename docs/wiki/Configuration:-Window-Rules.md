@@ -545,7 +545,8 @@ A window that does not match this rule always opens on a workspace.
 For a window that opens in the Drawer:
 
 - `open-on-output` and `open-on-workspace` have no effect.
-- `open-floating`, `open-fullscreen` and `open-maximized-to-edges` have no effect, and so does a request from the window itself to open fullscreen or maximized: the window opens as an ordinary column.
+- `open-floating` and `open-maximized-to-edges` have no effect, and so does a request from the window itself to open maximized: the window opens as a column.
+- `open-fullscreen true`, or a request from the window itself to open fullscreen, opens the window in [windowed fullscreen](./Fullscreen-and-Maximize.md#windowed-fullscreen) inside its column. `open-fullscreen false` overrides the window's request, as on a workspace.
 - `default-column-width` and `default-window-height` apply, with proportions taken of the Drawer's size. Without `default-column-width`, the column is as wide as the Drawer.
 - `open-focused false` keeps the window from becoming the Drawer's active window.
 

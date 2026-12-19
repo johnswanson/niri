@@ -13,6 +13,11 @@ A window gets into the Drawer in two ways: you move it there with an [action](#a
 
 Keyboard focus stays on the workspace: a window in the Drawer takes pointer input, and it does not take keyboard input.
 
+A window in the Drawer never covers the output.
+When it asks for fullscreen, or you use a fullscreen action on it, it gets [windowed fullscreen](./Fullscreen-and-Maximize.md#windowed-fullscreen): the app is told that it is fullscreen and draws its fullscreen interface, and it stays inside its column.
+A fullscreen workspace window that you move into the Drawer leaves fullscreen first.
+A Drawer window in windowed fullscreen that you move out to a workspace stays in windowed fullscreen.
+
 Here is the `drawer {}` section with its default values:
 
 ```kdl
