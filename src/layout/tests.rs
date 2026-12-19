@@ -4904,6 +4904,58 @@ prop_compose! {
     }
 }
 
+#[test]
+fn window_actions_ignore_window_not_in_layout() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+    ]);
+
+    let missing = 2;
+    layout.consume_or_expel_window_left(Some(&missing));
+    layout.consume_or_expel_window_right(Some(&missing));
+    layout.center_window(Some(&missing));
+    layout.toggle_window_width(Some(&missing), true);
+    layout.toggle_window_height(Some(&missing), true);
+    layout.set_window_width(Some(&missing), SizeChange::AdjustFixed(10));
+    layout.set_window_height(Some(&missing), SizeChange::AdjustFixed(10));
+    layout.reset_window_height(Some(&missing));
+    layout.toggle_window_floating(Some(&missing));
+    layout.set_window_floating(Some(&missing), true);
+    layout.move_floating_window(
+        Some(&missing),
+        PositionChange::AdjustFixed(10.),
+        PositionChange::AdjustFixed(10.),
+        false,
+    );
+
+    let output = layout.active_output().unwrap().clone();
+    layout.move_to_workspace(Some(&missing), 1, ActivateWindow::Smart);
+    layout.move_to_output(Some(&missing), &output, None, ActivateWindow::Smart);
+    layout.set_windowed_fullscreen(&missing, true);
+    layout.toggle_windowed_fullscreen(&missing);
+    assert!(!layout.should_trigger_focus_follows_mouse_on(&missing));
+    assert_eq!(layout.popup_target_rect(&missing, false), None);
+
+    // A window that asks to open next to a missing window opens as if it asked for nothing.
+    layout.add_window(
+        TestWindow::new(TestWindowParams::new(3)),
+        AddWindowTarget::NextTo(&missing),
+        None,
+        None,
+        false,
+        false,
+        ActivateWindow::default(),
+    );
+    assert!(layout.has_window(&3));
+
+    layout.verify_invariants();
+    assert!(layout.has_window(&1));
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(3));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: if std::env::var_os("RUN_SLOW_TESTS").is_none() {

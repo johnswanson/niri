@@ -983,6 +983,11 @@ impl<W: LayoutElement> Layout<W> {
         let scrolling_height = height.map(SizeChange::from);
         let id = window.id().clone();
 
+        let next_to_location = match target {
+            AddWindowTarget::NextTo(next_to) => self.window_location(next_to),
+            _ => None,
+        };
+
         match &mut self.monitor_set {
             MonitorSet::Normal {
                 monitors,
@@ -1031,14 +1036,15 @@ impl<W: LayoutElement> Layout<W> {
                                 .unwrap_or(*active_monitor_idx);
 
                             (mon_idx, MonitorAddWindowTarget::Auto)
-                        } else {
-                            let mon_idx = monitors
-                                .iter()
-                                .position(|mon| {
-                                    mon.workspaces.iter().any(|ws| ws.has_window(next_to))
-                                })
-                                .unwrap();
+                        } else if let Some(HolderLocation::Workspace {
+                            monitor_idx: Some(mon_idx),
+                            ..
+                        }) = next_to_location
+                        {
                             (mon_idx, MonitorAddWindowTarget::NextTo(next_to))
+                        } else {
+                            // The next_to window is on no workspace.
+                            (*active_monitor_idx, MonitorAddWindowTarget::Auto)
                         }
                     }
                 };
@@ -1093,21 +1099,16 @@ impl<W: LayoutElement> Layout<W> {
                         (ws_idx, WorkspaceAddWindowTarget::Auto)
                     }
                     AddWindowTarget::NextTo(next_to) => {
-                        if self
-                            .interactive_move
-                            .as_ref()
-                            .and_then(|move_| {
-                                if let InteractiveMoveState::Moving(move_) = move_ {
-                                    Some(move_)
-                                } else {
-                                    None
-                                }
-                            })
-                            .filter(|move_| next_to == move_.tile.window().id())
-                            .is_some()
+                        if let Some(HolderLocation::Workspace {
+                            monitor_idx: None,
+                            workspace_idx,
+                        }) = next_to_location
                         {
-                            // The next_to window is being interactively moved. If there are no
-                            // other windows, we may have no workspaces at all.
+                            (workspace_idx, WorkspaceAddWindowTarget::NextTo(next_to))
+                        } else {
+                            // The next_to window is on no workspace: for example, it is being
+                            // interactively moved. If there are no other windows, we may have no
+                            // workspaces at all.
                             if workspaces.is_empty() {
                                 workspaces.push(Workspace::new_no_outputs(
                                     self.clock.clone(),
@@ -1116,12 +1117,6 @@ impl<W: LayoutElement> Layout<W> {
                             }
 
                             (0, WorkspaceAddWindowTarget::Auto)
-                        } else {
-                            let ws_idx = workspaces
-                                .iter()
-                                .position(|ws| ws.has_window(next_to))
-                                .unwrap();
-                            (ws_idx, WorkspaceAddWindowTarget::NextTo(next_to))
                         }
                     }
                 };
@@ -1192,69 +1187,69 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for (idx, ws) in mon.workspaces.iter_mut().enumerate() {
-                        if ws.has_window(window) {
-                            let removed = ws.remove_tile(window, transaction);
+        match (self.window_location(window)?, &mut self.monitor_set) {
+            (
+                HolderLocation::Workspace {
+                    monitor_idx: Some(mon_idx),
+                    workspace_idx: idx,
+                },
+                MonitorSet::Normal { monitors, .. },
+            ) => {
+                let mon = &mut monitors[mon_idx];
+                let ws = &mut mon.workspaces[idx];
+                let removed = ws.remove_tile(window, transaction);
 
-                            // Clean up empty workspaces that are not active and not last.
-                            if !ws.has_windows_or_name()
-                                && idx != mon.active_workspace_idx
-                                && idx != mon.workspaces.len() - 1
-                                && mon.workspace_switch.is_none()
-                            {
-                                mon.workspaces.remove(idx);
+                // Clean up empty workspaces that are not active and not last.
+                if !ws.has_windows_or_name()
+                    && idx != mon.active_workspace_idx
+                    && idx != mon.workspaces.len() - 1
+                    && mon.workspace_switch.is_none()
+                {
+                    mon.workspaces.remove(idx);
 
-                                if idx < mon.active_workspace_idx {
-                                    mon.active_workspace_idx -= 1;
-                                }
-                            }
-
-                            // Special case handling when empty_workspace_above_first is set and all
-                            // workspaces are empty.
-                            if mon.options.layout.empty_workspace_above_first
-                                && mon.workspaces.len() == 2
-                                && mon.workspace_switch.is_none()
-                            {
-                                assert!(!mon.workspaces[0].has_windows_or_name());
-                                assert!(!mon.workspaces[1].has_windows_or_name());
-                                mon.workspaces.remove(1);
-                                mon.active_workspace_idx = 0;
-                            }
-                            return Some(removed);
-                        }
+                    if idx < mon.active_workspace_idx {
+                        mon.active_workspace_idx -= 1;
                     }
                 }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for (idx, ws) in workspaces.iter_mut().enumerate() {
-                    if ws.has_window(window) {
-                        let removed = ws.remove_tile(window, transaction);
 
-                        // Clean up empty workspaces.
-                        if !ws.has_windows_or_name() {
-                            workspaces.remove(idx);
-                        }
-
-                        return Some(removed);
-                    }
+                // Special case handling when empty_workspace_above_first is set and all
+                // workspaces are empty.
+                if mon.options.layout.empty_workspace_above_first
+                    && mon.workspaces.len() == 2
+                    && mon.workspace_switch.is_none()
+                {
+                    assert!(!mon.workspaces[0].has_windows_or_name());
+                    assert!(!mon.workspaces[1].has_windows_or_name());
+                    mon.workspaces.remove(1);
+                    mon.active_workspace_idx = 0;
                 }
+
+                Some(removed)
             }
+            (
+                HolderLocation::Workspace {
+                    monitor_idx: None,
+                    workspace_idx: idx,
+                },
+                MonitorSet::NoOutputs { workspaces },
+            ) => {
+                let ws = &mut workspaces[idx];
+                let removed = ws.remove_tile(window, transaction);
+
+                // Clean up empty workspaces.
+                if !ws.has_windows_or_name() {
+                    workspaces.remove(idx);
+                }
+
+                Some(removed)
+            }
+            _ => None,
         }
-
-        None
     }
 
     pub fn descendants_added(&mut self, id: &W::Id) -> bool {
-        for ws in self.workspaces_mut() {
-            if ws.descendants_added(id) {
-                return true;
-            }
-        }
-
-        false
+        self.window_holder_mut(id)
+            .is_some_and(|mut holder| holder.descendants_added(id))
     }
 
     pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>) {
@@ -1270,25 +1265,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            ws.update_window(window, serial);
-                            return;
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.update_window(window, serial);
-                        return;
-                    }
-                }
-            }
+        if let Some(mut holder) = self.window_holder_mut(window) {
+            holder.update_window(window, serial);
         }
     }
 
@@ -1469,7 +1447,13 @@ impl<W: LayoutElement> Layout<W> {
     /// If `overflow` is true, prefer to return the working area region even for the scrolling
     /// layout where popups are normally kept constrained to the column width. This is used for
     /// IME popups where this is a more expected behavior.
-    pub fn popup_target_rect(&self, window: &W::Id, overflow: bool) -> Rectangle<f64, Logical> {
+    ///
+    /// Returns `None` when the window is not in the layout.
+    pub fn popup_target_rect(
+        &self,
+        window: &W::Id,
+        overflow: bool,
+    ) -> Option<Rectangle<f64, Logical>> {
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 // Follow the scrolling layout logic.
@@ -1492,13 +1476,12 @@ impl<W: LayoutElement> Layout<W> {
                     target
                 };
 
-                return target;
+                return Some(target);
             }
         }
 
-        self.workspaces()
-            .find_map(|(_, _, ws)| ws.popup_target_rect(window, overflow))
-            .unwrap()
+        self.window_holder(window)?
+            .popup_target_rect(window, overflow)
     }
 
     pub fn update_output_size(&mut self, output: &Output) {
@@ -1519,15 +1502,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for mon in self.monitors() {
-            for ws in &mon.workspaces {
-                if ws.has_window(window) {
-                    return ws.scroll_amount_to_activate(window);
-                }
-            }
-        }
-
-        0.
+        self.window_holder(window)
+            .map_or(0., |holder| holder.scroll_amount_to_activate(window))
     }
 
     pub fn should_trigger_focus_follows_mouse_on(&self, window: &W::Id) -> bool {
@@ -1547,15 +1523,14 @@ impl<W: LayoutElement> Layout<W> {
             return true;
         };
 
-        let (mon, ws_idx) = monitors
-            .iter()
-            .find_map(|mon| {
-                mon.workspaces
-                    .iter()
-                    .position(|ws| ws.has_window(window))
-                    .map(|ws_idx| (mon, ws_idx))
-            })
-            .unwrap();
+        let Some(HolderLocation::Workspace {
+            monitor_idx: Some(mon_idx),
+            workspace_idx: ws_idx,
+        }) = self.window_location(window)
+        else {
+            return false;
+        };
+        let mon = &monitors[mon_idx];
 
         // During a gesture, focus-follows-mouse does not cause any unintended workspace switches.
         if let Some(WorkspaceSwitch::Gesture(_)) = mon.workspace_switch {
@@ -1572,6 +1547,14 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        let Some(HolderLocation::Workspace {
+            monitor_idx: Some(monitor_idx),
+            workspace_idx,
+        }) = self.window_location(window)
+        else {
+            return;
+        };
+
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -1581,23 +1564,20 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
 
-        for (monitor_idx, mon) in monitors.iter_mut().enumerate() {
-            for (workspace_idx, ws) in mon.workspaces.iter_mut().enumerate() {
-                if ws.activate_window(window) {
-                    *active_monitor_idx = monitor_idx;
+        let mon = &mut monitors[monitor_idx];
+        if !mon.workspaces[workspace_idx].activate_window(window) {
+            return;
+        }
 
-                    // If currently in the middle of a vertical swipe between the target workspace
-                    // and some other, don't switch the workspace.
-                    match &mon.workspace_switch {
-                        Some(WorkspaceSwitch::Gesture(gesture))
-                            if gesture.current_idx.floor() == workspace_idx as f64
-                                || gesture.current_idx.ceil() == workspace_idx as f64 => {}
-                        _ => mon.switch_workspace(workspace_idx, true),
-                    }
+        *active_monitor_idx = monitor_idx;
 
-                    return;
-                }
-            }
+        // If currently in the middle of a vertical swipe between the target workspace and some
+        // other, don't switch the workspace.
+        match &mon.workspace_switch {
+            Some(WorkspaceSwitch::Gesture(gesture))
+                if gesture.current_idx.floor() == workspace_idx as f64
+                    || gesture.current_idx.ceil() == workspace_idx as f64 => {}
+            _ => mon.switch_workspace(workspace_idx, true),
         }
     }
 
@@ -1608,6 +1588,14 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        let Some(HolderLocation::Workspace {
+            monitor_idx: Some(monitor_idx),
+            workspace_idx,
+        }) = self.window_location(window)
+        else {
+            return;
+        };
+
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -1617,23 +1605,20 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
 
-        for (monitor_idx, mon) in monitors.iter_mut().enumerate() {
-            for (workspace_idx, ws) in mon.workspaces.iter_mut().enumerate() {
-                if ws.activate_window_without_raising(window) {
-                    *active_monitor_idx = monitor_idx;
+        let mon = &mut monitors[monitor_idx];
+        if !mon.workspaces[workspace_idx].activate_window_without_raising(window) {
+            return;
+        }
 
-                    // If currently in the middle of a vertical swipe between the target workspace
-                    // and some other, don't switch the workspace.
-                    match &mon.workspace_switch {
-                        Some(WorkspaceSwitch::Gesture(gesture))
-                            if gesture.current_idx.floor() == workspace_idx as f64
-                                || gesture.current_idx.ceil() == workspace_idx as f64 => {}
-                        _ => mon.switch_workspace(workspace_idx, true),
-                    }
+        *active_monitor_idx = monitor_idx;
 
-                    return;
-                }
-            }
+        // If currently in the middle of a vertical swipe between the target workspace and some
+        // other, don't switch the workspace.
+        match &mon.workspace_switch {
+            Some(WorkspaceSwitch::Gesture(gesture))
+                if gesture.current_idx.floor() == workspace_idx as f64
+                    || gesture.current_idx.ceil() == workspace_idx as f64 => {}
+            _ => mon.switch_workspace(workspace_idx, true),
         }
     }
 
@@ -1706,6 +1691,30 @@ impl<W: LayoutElement> Layout<W> {
         })
     }
 
+    /// Returns the location of the holder of the given window.
+    ///
+    /// An interactively moved window has no holder.
+    fn window_location(&self, window: &W::Id) -> Option<HolderLocation> {
+        match &self.monitor_set {
+            MonitorSet::Normal { monitors, .. } => {
+                monitors.iter().enumerate().find_map(|(monitor_idx, mon)| {
+                    let workspace_idx = mon.workspaces.iter().position(|ws| ws.has_window(window));
+                    workspace_idx.map(|workspace_idx| HolderLocation::Workspace {
+                        monitor_idx: Some(monitor_idx),
+                        workspace_idx,
+                    })
+                })
+            }
+            MonitorSet::NoOutputs { workspaces } => {
+                let workspace_idx = workspaces.iter().position(|ws| ws.has_window(window));
+                workspace_idx.map(|workspace_idx| HolderLocation::Workspace {
+                    monitor_idx: None,
+                    workspace_idx,
+                })
+            }
+        }
+    }
+
     fn holder_at(&self, location: HolderLocation) -> HolderRef<'_, W> {
         match (location, &self.monitor_set) {
             (
@@ -1769,6 +1778,33 @@ impl<W: LayoutElement> Layout<W> {
     pub fn focus_target_mut(&mut self) -> Option<HolderMut<'_, W>> {
         let location = self.focus_target_location()?;
         Some(self.holder_at_mut(location))
+    }
+
+    /// Returns the holder of the given window.
+    ///
+    /// Returns `None` when the window is not in the layout or is being interactively moved.
+    pub fn window_holder(&self, window: &W::Id) -> Option<HolderRef<'_, W>> {
+        let location = self.window_location(window)?;
+        Some(self.holder_at(location))
+    }
+
+    /// Returns the holder of the given window.
+    ///
+    /// Returns `None` when the window is not in the layout or is being interactively moved.
+    pub fn window_holder_mut(&mut self, window: &W::Id) -> Option<HolderMut<'_, W>> {
+        let location = self.window_location(window)?;
+        Some(self.holder_at_mut(location))
+    }
+
+    /// Returns the holder of the given window, or the focus target when the window is `None`.
+    fn window_holder_or_focus_target_mut(
+        &mut self,
+        window: Option<&W::Id>,
+    ) -> Option<HolderMut<'_, W>> {
+        match window {
+            Some(window) => self.window_holder_mut(window),
+            None => self.focus_target_mut(),
+        }
     }
 
     /// Returns the monitor that the focused window or column is on, for the actions that move
@@ -2047,20 +2083,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.consume_or_expel_window_left(window);
+        holder.consume_or_expel_window_left(window);
     }
 
     pub fn consume_or_expel_window_right(&mut self, window: Option<&W::Id>) {
@@ -2070,20 +2096,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.consume_or_expel_window_right(window);
+        holder.consume_or_expel_window_right(window);
     }
 
     pub fn focus_left(&mut self) {
@@ -2307,15 +2323,17 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let monitor = if let Some(window) = window {
-            match &mut self.monitor_set {
-                MonitorSet::Normal { monitors, .. } => monitors
-                    .iter_mut()
-                    .find(|mon| mon.has_window(window))
-                    .unwrap(),
-                MonitorSet::NoOutputs { .. } => {
-                    return;
-                }
-            }
+            let Some(HolderLocation::Workspace {
+                monitor_idx: Some(mon_idx),
+                ..
+            }) = self.window_location(window)
+            else {
+                return;
+            };
+            let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+                return;
+            };
+            &mut monitors[mon_idx]
         } else {
             let Some(monitor) = self.focus_target_monitor() else {
                 return;
@@ -2533,16 +2551,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(id) = id {
-            Some(self.workspaces_mut().find(|ws| ws.has_window(id)).unwrap())
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(id) else {
             return;
         };
-        workspace.center_window(id);
+        holder.center_window(id);
     }
 
     pub fn center_visible_columns(&mut self) {
@@ -3253,20 +3265,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.toggle_window_width(window, forwards);
+        holder.toggle_window_width(window, forwards);
     }
 
     pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
@@ -3276,20 +3278,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.toggle_window_height(window, forwards);
+        holder.toggle_window_height(window, forwards);
     }
 
     pub fn toggle_full_width(&mut self) {
@@ -3313,20 +3305,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.set_window_width(window, change);
+        holder.set_window_width(window, change);
     }
 
     pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
@@ -3336,20 +3318,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.set_window_height(window, change);
+        holder.set_window_height(window, change);
     }
 
     pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
@@ -3359,20 +3331,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.reset_window_height(window);
+        holder.reset_window_height(window);
     }
 
     pub fn expand_column_to_available_width(&mut self) {
@@ -3429,20 +3391,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.toggle_window_floating(window);
+        holder.toggle_window_floating(window);
     }
 
     pub fn set_window_floating(&mut self, window: Option<&W::Id>, floating: bool) {
@@ -3455,20 +3407,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(window) else {
             return;
         };
-        workspace.set_window_floating(window, floating);
+        holder.set_window_floating(window, floating);
     }
 
     pub fn focus_floating(&mut self) {
@@ -3505,16 +3447,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let workspace = if let Some(id) = id {
-            Some(self.workspaces_mut().find(|ws| ws.has_window(id)).unwrap())
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
+        let Some(mut holder) = self.window_holder_or_focus_target_mut(id) else {
             return;
         };
-        workspace.move_floating_window(id, x, y, animate);
+        holder.move_floating_window(id, x, y, animate);
     }
 
     pub fn focus_output(&mut self, output: &Output) {
@@ -3546,6 +3482,19 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        // The window to move comes from its holder, or from the focus target.
+        let source = match window {
+            Some(window) => self.window_location(window),
+            None => self.focus_target_location(),
+        };
+        let Some(HolderLocation::Workspace {
+            monitor_idx: Some(mon_idx),
+            workspace_idx: ws_idx,
+        }) = source
+        else {
+            return;
+        };
+
         if let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -3556,23 +3505,6 @@ impl<W: LayoutElement> Layout<W> {
                 .iter()
                 .position(|mon| &mon.output == output)
                 .unwrap();
-
-            let (mon_idx, ws_idx) = if let Some(window) = window {
-                monitors
-                    .iter()
-                    .enumerate()
-                    .find_map(|(mon_idx, mon)| {
-                        mon.workspaces
-                            .iter()
-                            .position(|ws| ws.has_window(window))
-                            .map(|ws_idx| (mon_idx, ws_idx))
-                    })
-                    .unwrap()
-            } else {
-                let mon_idx = *active_monitor_idx;
-                let mon = &monitors[mon_idx];
-                (mon_idx, mon.active_workspace_idx)
-            };
 
             let workspace_idx = target_ws_idx.unwrap_or(monitors[new_idx].active_workspace_idx);
             if mon_idx == new_idx && ws_idx == workspace_idx {
@@ -3775,11 +3707,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for ws in self.workspaces_mut() {
-            if ws.has_window(id) {
-                ws.set_fullscreen(id, is_fullscreen);
-                return;
-            }
+        if let Some(mut holder) = self.window_holder_mut(id) {
+            holder.set_fullscreen(id, is_fullscreen);
         }
     }
 
@@ -3790,16 +3719,15 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for ws in self.workspaces_mut() {
-            if ws.has_window(id) {
-                ws.toggle_fullscreen(id);
-                return;
-            }
+        if let Some(mut holder) = self.window_holder_mut(id) {
+            holder.toggle_fullscreen(id);
         }
     }
 
     pub fn set_windowed_fullscreen(&mut self, id: &W::Id, fullscreen: bool) {
-        let (_, window) = self.windows().find(|(_, win)| win.id() == id).unwrap();
+        let Some((_, window)) = self.windows().find(|(_, win)| win.id() == id) else {
+            return;
+        };
 
         if window.is_pending_windowed_fullscreen() == fullscreen {
             return;
@@ -3807,11 +3735,8 @@ impl<W: LayoutElement> Layout<W> {
 
         if window.pending_sizing_mode().is_fullscreen() {
             // Remove the real fullscreen.
-            for ws in self.workspaces_mut() {
-                if ws.has_window(id) {
-                    ws.set_fullscreen(id, false);
-                    break;
-                }
+            if let Some(mut holder) = self.window_holder_mut(id) {
+                holder.set_fullscreen(id, false);
             }
         }
 
@@ -3824,14 +3749,13 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_windowed_fullscreen(&mut self, id: &W::Id) {
-        let (_, window) = self.windows().find(|(_, win)| win.id() == id).unwrap();
+        let Some((_, window)) = self.windows().find(|(_, win)| win.id() == id) else {
+            return;
+        };
         if window.pending_sizing_mode().is_fullscreen() {
             // Remove the real fullscreen.
-            for ws in self.workspaces_mut() {
-                if ws.has_window(id) {
-                    ws.set_fullscreen(id, false);
-                    break;
-                }
+            if let Some(mut holder) = self.window_holder_mut(id) {
+                holder.set_fullscreen(id, false);
             }
         }
 
@@ -3850,11 +3774,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for ws in self.workspaces_mut() {
-            if ws.has_window(id) {
-                ws.set_maximized(id, maximize);
-                return;
-            }
+        if let Some(mut holder) = self.window_holder_mut(id) {
+            holder.set_maximized(id, maximize);
         }
     }
 
@@ -3865,11 +3786,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for ws in self.workspaces_mut() {
-            if ws.has_window(id) {
-                ws.toggle_maximized(id);
-                return;
-            }
+        if let Some(mut holder) = self.window_holder_mut(id) {
+            holder.toggle_maximized(id);
         }
     }
 
@@ -4076,6 +3994,27 @@ impl<W: LayoutElement> Layout<W> {
         true
     }
 
+    /// Returns the workspace that holds the window, with its monitor and its render geometry.
+    ///
+    /// Returns `None` when the window is on no workspace, or when its workspace is not visible
+    /// on a monitor.
+    fn visible_workspace_of_window(&self, window: &W::Id) -> Option<VisibleWorkspace<'_, W>> {
+        let HolderRef::Workspace {
+            monitor,
+            workspace_idx,
+            workspace,
+        } = self.window_holder(window)?;
+        let mon = monitor?;
+        let (_, geo) = mon
+            .workspaces_with_render_geo_idx()
+            .find(|((idx, _), _)| *idx == workspace_idx)?;
+        Some(VisibleWorkspace {
+            mon,
+            ws: workspace,
+            ws_geo: geo,
+        })
+    }
+
     pub fn interactive_move_begin(
         &mut self,
         window_id: W::Id,
@@ -4086,11 +4025,9 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        let Some((mon, (ws, ws_geo))) = self.monitors().find_map(|mon| {
-            mon.workspaces_with_render_geo()
-                .find(|(ws, _)| ws.has_window(&window_id))
-                .map(|rv| (mon, rv))
-        }) else {
+        let Some(VisibleWorkspace { mon, ws, ws_geo }) =
+            self.visible_workspace_of_window(&window_id)
+        else {
             return false;
         };
 
@@ -4177,19 +4114,16 @@ impl<W: LayoutElement> Layout<W> {
                 }
                 .band(sq_dist / INTERACTIVE_MOVE_START_THRESHOLD);
 
-                let (is_floating, tile, workspace_config) = self
-                    .workspaces_mut()
-                    .find(|ws| ws.has_window(&window_id))
-                    .map(|ws| {
-                        let workspace_config = ws.layout_config().cloned().map(|c| (ws.id(), c));
-                        (
-                            ws.is_floating(&window_id),
-                            ws.tiles_mut()
-                                .find(|tile| *tile.window().id() == window_id)
-                                .unwrap(),
-                            workspace_config,
-                        )
-                    })
+                // Only a window on a workspace can be pulled out of the layout. If the window
+                // is gone from there, the move is over.
+                let Some(HolderMut::Workspace(ws)) = self.window_holder_mut(&window_id) else {
+                    return false;
+                };
+                let workspace_config = ws.layout_config().cloned().map(|c| (ws.id(), c));
+                let is_floating = ws.is_floating(&window_id);
+                let tile = ws
+                    .tiles_mut()
+                    .find(|tile| *tile.window().id() == window_id)
                     .unwrap();
                 tile.interactive_move_offset = pointer_delta.upscale(factor);
 
@@ -4217,11 +4151,9 @@ impl<W: LayoutElement> Layout<W> {
                 // FIXME: when and if the layout code knows about monitor positions, this will be
                 // potentially animatable.
                 let mut tile_pos = None;
-                if let Some((mon, (ws, ws_geo))) = self.monitors().find_map(|mon| {
-                    mon.workspaces_with_render_geo()
-                        .find(|(ws, _)| ws.has_window(window))
-                        .map(|rv| (mon, rv))
-                }) {
+                if let Some(VisibleWorkspace { mon, ws, ws_geo }) =
+                    self.visible_workspace_of_window(window)
+                {
                     if mon.output() == &output {
                         let (_, tile_offset, _) = ws
                             .tiles_with_render_positions()
@@ -4239,12 +4171,10 @@ impl<W: LayoutElement> Layout<W> {
 
                 // Unset fullscreen before removing the tile. This will restore its size properly,
                 // and move it to floating if needed, so we don't have to deal with that here.
-                let ws = self
-                    .workspaces_mut()
-                    .find(|ws| ws.has_window(&window_id))
-                    .unwrap();
-                ws.set_fullscreen(window, false);
-                ws.set_maximized(window, false);
+                if let Some(mut holder) = self.window_holder_mut(&window_id) {
+                    holder.set_fullscreen(window, false);
+                    holder.set_maximized(window, false);
+                }
 
                 let RemovedTile {
                     mut tile,
@@ -4671,26 +4601,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(&window) {
-                            return ws.interactive_resize_begin(window, edges);
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(&window) {
-                        return ws.interactive_resize_begin(window, edges);
-                    }
-                }
-            }
-        }
-
-        false
+        let Some(mut holder) = self.window_holder_mut(&window) else {
+            return false;
+        };
+        holder.interactive_resize_begin(window, edges)
     }
 
     pub fn interactive_resize_update(
@@ -4704,26 +4618,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            return ws.interactive_resize_update(window, delta);
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        return ws.interactive_resize_update(window, delta);
-                    }
-                }
-            }
-        }
-
-        false
+        let Some(mut holder) = self.window_holder_mut(window) else {
+            return false;
+        };
+        holder.interactive_resize_update(window, delta)
     }
 
     pub fn interactive_resize_end(&mut self, window: &W::Id) {
@@ -4733,25 +4631,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            ws.interactive_resize_end(Some(window));
-                            return;
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.interactive_resize_end(Some(window));
-                        return;
-                    }
-                }
-            }
+        if let Some(mut holder) = self.window_holder_mut(window) {
+            holder.interactive_resize_end(Some(window));
         }
     }
 
@@ -4925,10 +4806,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        for ws in self.workspaces_mut() {
-            if ws.start_open_animation(window) {
-                return;
-            }
+        if let Some(mut holder) = self.window_holder_mut(window) {
+            holder.start_open_animation(window);
         }
     }
 
@@ -4963,37 +4842,47 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for (ws, geo) in mon.workspaces_with_render_geo_mut(false) {
-                        if ws.has_window(window) {
-                            ws.store_unmap_snapshot_if_empty(
-                                renderer,
-                                xray,
-                                xray_has_blocked_out_layers,
-                                XrayPos::new(geo.loc, zoom),
-                                window,
-                            );
-                            return;
-                        }
-                    }
+        let Some(location) = self.window_location(window) else {
+            return;
+        };
+
+        match (location, &mut self.monitor_set) {
+            (
+                HolderLocation::Workspace {
+                    monitor_idx: Some(mon_idx),
+                    workspace_idx,
+                },
+                MonitorSet::Normal { monitors, .. },
+            ) => {
+                let mon = &mut monitors[mon_idx];
+                if let Some((ws, geo)) =
+                    mon.workspaces_with_render_geo_mut(false).nth(workspace_idx)
+                {
+                    ws.store_unmap_snapshot_if_empty(
+                        renderer,
+                        xray,
+                        xray_has_blocked_out_layers,
+                        XrayPos::new(geo.loc, zoom),
+                        window,
+                    );
                 }
             }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.store_unmap_snapshot_if_empty(
-                            renderer,
-                            xray,
-                            xray_has_blocked_out_layers,
-                            XrayPos::default(),
-                            window,
-                        );
-                        return;
-                    }
-                }
+            (
+                HolderLocation::Workspace {
+                    monitor_idx: None,
+                    workspace_idx,
+                },
+                MonitorSet::NoOutputs { workspaces },
+            ) => {
+                workspaces[workspace_idx].store_unmap_snapshot_if_empty(
+                    renderer,
+                    xray,
+                    xray_has_blocked_out_layers,
+                    XrayPos::default(),
+                    window,
+                );
             }
+            _ => (),
         }
     }
 
@@ -5005,25 +4894,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            ws.clear_unmap_snapshot(window);
-                            return;
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.clear_unmap_snapshot(window);
-                        return;
-                    }
-                }
-            }
+        if let Some(mut holder) = self.window_holder_mut(window) {
+            holder.clear_unmap_snapshot(window);
         }
     }
 
@@ -5062,25 +4934,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            ws.start_close_animation_for_window(renderer, window, blocker);
-                            return;
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.start_close_animation_for_window(renderer, window, blocker);
-                        return;
-                    }
-                }
-            }
+        if let Some(mut holder) = self.window_holder_mut(window) {
+            holder.start_close_animation_for_window(renderer, window, blocker);
         }
     }
 
@@ -5144,11 +4999,8 @@ impl<W: LayoutElement> Layout<W> {
             &self.interactive_move
         {
             ongoing_scrolling_dnd.get_or_insert_with(|| {
-                let (_, _, ws) = self
-                    .workspaces()
-                    .find(|(_, _, ws)| ws.has_window(window_id))
-                    .unwrap();
-                !ws.is_floating(window_id)
+                self.window_holder(window_id)
+                    .is_some_and(|holder| !holder.is_floating(window_id))
             });
         }
 
@@ -5271,6 +5123,13 @@ impl<W: LayoutElement> Layout<W> {
     pub fn is_overview_open(&self) -> bool {
         self.overview_open
     }
+}
+
+/// A workspace that is visible on its monitor, with its render geometry.
+struct VisibleWorkspace<'a, W: LayoutElement> {
+    mon: &'a Monitor<W>,
+    ws: &'a Workspace<W>,
+    ws_geo: Rectangle<f64, Logical>,
 }
 
 impl<W: LayoutElement> Default for MonitorSet<W> {

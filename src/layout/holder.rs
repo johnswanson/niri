@@ -180,8 +180,6 @@ impl<'a, W: LayoutElement> HolderMut<'a, W> {
         // Operations on a window that this holder holds.
         pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>);
         pub fn descendants_added(&mut self, id: &W::Id) -> bool;
-        pub fn activate_window(&mut self, window: &W::Id) -> bool;
-        pub fn activate_window_without_raising(&mut self, window: &W::Id) -> bool;
         pub fn set_fullscreen(&mut self, window: &W::Id, is_fullscreen: bool);
         pub fn toggle_fullscreen(&mut self, window: &W::Id);
         pub fn set_maximized(&mut self, window: &W::Id, maximize: bool);
