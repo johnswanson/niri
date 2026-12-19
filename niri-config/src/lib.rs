@@ -32,6 +32,7 @@ pub mod animations;
 pub mod appearance;
 pub mod binds;
 pub mod debug;
+pub mod drawer;
 pub mod error;
 pub mod gestures;
 pub mod input;
@@ -49,6 +50,7 @@ pub use crate::animations::{Animation, Animations};
 pub use crate::appearance::*;
 pub use crate::binds::*;
 pub use crate::debug::Debug;
+pub use crate::drawer::{Drawer, DrawerEdge};
 pub use crate::error::{ConfigIncludeError, ConfigParseResult};
 pub use crate::gestures::Gestures;
 pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
@@ -95,6 +97,7 @@ pub struct Config {
     pub workspaces: Vec<Workspace>,
     pub recent_windows: RecentWindows,
     pub notifications: Notifications,
+    pub drawer: Drawer,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +214,7 @@ where
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
                 "switch-events" => m_merge!(switch_events),
                 "debug" => m_merge!(debug),
+                "drawer" => m_merge!(drawer),
 
                 // Multipart sections.
                 "output" => {
@@ -1359,6 +1363,13 @@ mod tests {
                 recent-windows-close {
                     off
                 }
+
+                drawer-open {
+                    duration-ms 150
+                    curve "linear"
+                }
+
+                drawer-close { off; }
             }
 
             gestures {
@@ -1455,6 +1466,11 @@ mod tests {
 
             notifications {
                 default-timeout-ms 7000
+            }
+
+            drawer {
+                edge "left"
+                width 0.25
             }
 
             recent-windows {
@@ -2166,6 +2182,29 @@ mod tests {
                                 damping_ratio: 1.0,
                                 stiffness: 800,
                                 epsilon: 0.001,
+                            },
+                        ),
+                    },
+                ),
+                drawer_open: DrawerOpenAnim(
+                    Animation {
+                        off: false,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 150,
+                                curve: Linear,
+                            },
+                        ),
+                    },
+                ),
+                drawer_close: DrawerCloseAnim(
+                    Animation {
+                        off: true,
+                        kind: Spring(
+                            SpringParams {
+                                damping_ratio: 1.0,
+                                stiffness: 800,
+                                epsilon: 0.0001,
                             },
                         ),
                     },
@@ -3032,6 +3071,10 @@ mod tests {
             notifications: Notifications {
                 off: false,
                 default_timeout_ms: 7000,
+            },
+            drawer: Drawer {
+                edge: Left,
+                width: 0.25,
             },
         }
         "#);
