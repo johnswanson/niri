@@ -22,6 +22,7 @@ mod backgrounds;
 mod drawer;
 mod drawer_fullscreen;
 mod fullscreen;
+mod urgent;
 
 impl<W: LayoutElement> Default for Layout<W> {
     fn default() -> Self {
@@ -47,7 +48,7 @@ struct TestWindowInner {
     is_pending_windowed_fullscreen: Cell<bool>,
     animate_next_configure: Cell<bool>,
     animation_snapshot: RefCell<Option<LayoutElementRenderSnapshot>>,
-    is_urgent: Cell<bool>,
+    urgency: Cell<Urgency>,
     rules: ResolvedWindowRules,
 }
 
@@ -100,9 +101,15 @@ impl TestWindow {
             is_pending_windowed_fullscreen: Cell::new(false),
             animate_next_configure: Cell::new(false),
             animation_snapshot: RefCell::new(None),
-            is_urgent: Cell::new(false),
+            urgency: Cell::new(Urgency::default()),
             rules: params.rules.unwrap_or_default(),
         }))
+    }
+
+    fn set_urgent(&self, urgent: bool) {
+        let mut urgency = self.0.urgency.get();
+        urgency.set(urgent);
+        self.0.urgency.set(urgency);
     }
 
     fn communicate(&self) -> bool {
@@ -294,8 +301,8 @@ impl LayoutElement for TestWindow {
         None
     }
 
-    fn is_urgent(&self) -> bool {
-        self.0.is_urgent.get()
+    fn urgency(&self) -> Urgency {
+        self.0.urgency.get()
     }
 }
 
@@ -715,6 +722,7 @@ enum Op {
         id: usize,
         urgent: bool,
     },
+    FocusUrgentWindow,
     Refresh {
         is_active: bool,
     },
@@ -1534,10 +1542,18 @@ impl Op {
             Op::SetWindowUrgent { id, urgent } => {
                 for (_mon, win) in layout.windows() {
                     if win.0.id == id {
-                        win.0.is_urgent.set(urgent);
+                        win.set_urgent(urgent);
                         return;
                     }
                 }
+            }
+            Op::FocusUrgentWindow => {
+                let Some(win) = layout.most_recent_urgent_window().cloned() else {
+                    return;
+                };
+                layout.activate_window(win.id());
+                // The compositor removes the mark when the keyboard focus changes.
+                win.set_urgent(false);
             }
             Op::Communicate(id) => {
                 let update = layout
@@ -2030,6 +2046,7 @@ fn operations_dont_panic() {
             id: 8,
             urgent: true,
         },
+        Op::FocusUrgentWindow,
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
@@ -2261,6 +2278,7 @@ fn operations_from_starting_state_dont_panic() {
             id: 8,
             urgent: true,
         },
+        Op::FocusUrgentWindow,
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];

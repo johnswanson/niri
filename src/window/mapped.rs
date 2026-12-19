@@ -26,6 +26,7 @@ use wayland_backend::server::Credentials;
 
 use super::{ResolvedWindowRules, WindowRef};
 use crate::handlers::KdeDecorationsModeState;
+use crate::layout::urgency::Urgency;
 use crate::layout::{
     ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
     LayoutElementRenderSnapshot, SizingMode,
@@ -92,7 +93,7 @@ pub struct Mapped {
     offscreen_data: RefCell<Option<OffscreenData>>,
 
     /// Whether this has an urgent indicator.
-    is_urgent: bool,
+    urgency: Urgency,
 
     /// Whether this window has the keyboard focus.
     is_focused: bool,
@@ -309,7 +310,7 @@ impl Mapped {
             needs_configure: false,
             needs_frame_callback: false,
             offscreen_data: RefCell::new(None),
-            is_urgent: false,
+            urgency: Urgency::default(),
             is_focused: false,
             is_active_in_column: true,
             is_floating: false,
@@ -418,7 +419,7 @@ impl Mapped {
         }
 
         self.is_focused = is_focused;
-        self.is_urgent = false;
+        self.urgency.set(false);
         self.need_to_recompute_rules = true;
     }
 
@@ -629,13 +630,13 @@ impl Mapped {
             return;
         }
 
-        let changed = self.is_urgent != urgent;
-        self.is_urgent = urgent;
+        let changed = self.urgency.is_urgent() != urgent;
+        self.urgency.set(urgent);
         self.need_to_recompute_rules |= changed;
     }
 
     pub fn is_urgent(&self) -> bool {
-        self.is_urgent
+        self.urgency.is_urgent()
     }
 
     /// Returns the physical bbox needed to fit a screenshot of this window.
@@ -1095,8 +1096,8 @@ impl LayoutElement for Mapped {
         }
     }
 
-    fn is_urgent(&self) -> bool {
-        self.is_urgent
+    fn urgency(&self) -> Urgency {
+        self.urgency
     }
 
     fn set_activated(&mut self, active: bool) {
