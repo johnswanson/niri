@@ -8022,8 +8022,7 @@ impl Niri {
 
         if let Some(window) = self
             .layout
-            .workspaces_mut()
-            .flat_map(|ws| ws.windows_mut())
+            .held_windows_mut()
             .find(|w| w.id() == pending.id)
         {
             window.set_focus_timestamp(pending.stamp);

@@ -5,6 +5,7 @@ use niri_config::Config;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use super::*;
+use crate::layout::holder::HolderRef;
 use crate::layout::LayoutElement as _;
 use crate::utils::spawning::store_and_increase_nofile_rlimit;
 use crate::utils::with_toplevel_role;
@@ -379,21 +380,20 @@ window-rule {{
     }
 
     let niri = f.niri();
-    let (mon, ws_idx, ws, mapped) = niri
+    let (holder, mapped) = niri
         .layout
-        .workspaces()
-        .find_map(|(mon, ws_idx, ws)| {
-            ws.windows().find_map(|win| {
-                if with_toplevel_role(win.toplevel(), |role| {
-                    role.title.as_deref() != Some("parent")
-                }) {
-                    Some((mon, ws_idx, ws, win))
-                } else {
-                    None
-                }
+        .held_windows()
+        .find(|(_, win)| {
+            with_toplevel_role(win.toplevel(), |role| {
+                role.title.as_deref() != Some("parent")
             })
         })
         .unwrap();
+    let HolderRef::Workspace {
+        monitor: mon,
+        workspace_idx: ws_idx,
+        workspace: ws,
+    } = holder;
     let is_fullscreen = mapped.sizing_mode().is_fullscreen();
     let win = mapped.window.clone();
     let mon = mon.unwrap().output_name().clone();
