@@ -44,6 +44,9 @@ pub struct EventStreamState {
     /// State of the overview.
     pub overview: OverviewState,
 
+    /// State of the Drawer.
+    pub drawer: DrawerState,
+
     /// State of the config.
     pub config: ConfigState,
 
@@ -82,6 +85,13 @@ pub struct OverviewState {
     pub is_open: bool,
 }
 
+/// The Drawer state communicated over the event stream.
+#[derive(Debug, Default)]
+pub struct DrawerState {
+    /// Whether the Drawer is currently open.
+    pub is_open: bool,
+}
+
 /// The config state communicated over the event stream.
 #[derive(Debug, Default)]
 pub struct ConfigState {
@@ -115,6 +125,7 @@ impl EventStreamStatePart for EventStreamState {
         events.extend(self.windows.replicate());
         events.extend(self.keyboard_layouts.replicate());
         events.extend(self.overview.replicate());
+        events.extend(self.drawer.replicate());
         events.extend(self.config.replicate());
         events.extend(self.casts.replicate());
         events.extend(self.touchpad.replicate());
@@ -126,6 +137,7 @@ impl EventStreamStatePart for EventStreamState {
         let event = self.windows.apply(event)?;
         let event = self.keyboard_layouts.apply(event)?;
         let event = self.overview.apply(event)?;
+        let event = self.drawer.apply(event)?;
         let event = self.config.apply(event)?;
         let event = self.casts.apply(event)?;
         let event = self.touchpad.apply(event)?;
@@ -289,6 +301,24 @@ impl EventStreamStatePart for OverviewState {
     fn apply(&mut self, event: Event) -> Option<Event> {
         match event {
             Event::OverviewOpenedOrClosed { is_open } => {
+                self.is_open = is_open;
+            }
+            event => return Some(event),
+        }
+        None
+    }
+}
+
+impl EventStreamStatePart for DrawerState {
+    fn replicate(&self) -> Vec<Event> {
+        vec![Event::DrawerOpenedOrClosed {
+            is_open: self.is_open,
+        }]
+    }
+
+    fn apply(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::DrawerOpenedOrClosed { is_open } => {
                 self.is_open = is_open;
             }
             event => return Some(event),

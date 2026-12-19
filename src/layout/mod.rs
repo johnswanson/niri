@@ -42,7 +42,7 @@ use niri_config::{
     Config, CornerRadius, LayoutPart, PresetSize, Workspace as WorkspaceConfig, WorkspaceReference,
 };
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
-use scrolling::{Column, ColumnWidth};
+use scrolling::{Column, ColumnWidth, ViewInset};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -550,6 +550,8 @@ pub enum AddWindowTarget<'a, W: LayoutElement> {
     Workspace(WorkspaceId),
     /// Next to this existing window.
     NextTo(&'a W::Id),
+    /// In the Drawer, as a new column.
+    Drawer,
 }
 
 /// Type of the window hit from `window_under()`.
@@ -1048,6 +1050,12 @@ impl<W: LayoutElement> Layout<W> {
         let scrolling_height = height.map(SizeChange::from);
         let id = window.id().clone();
 
+        if let AddWindowTarget::Drawer = target {
+            self.drawer
+                .add_window(window, activate, width, scrolling_height, is_full_width);
+            return self.drawer.output();
+        }
+
         let next_to_location = match target {
             AddWindowTarget::NextTo(next_to) => self.window_location(next_to),
             _ => None,
@@ -1069,6 +1077,7 @@ impl<W: LayoutElement> Layout<W> {
 
                         (mon_idx, MonitorAddWindowTarget::Auto)
                     }
+                    AddWindowTarget::Drawer => unreachable!(),
                     AddWindowTarget::Workspace(ws_id) => {
                         let mon_idx = monitors.iter().position(|mon| mon.has_ws(ws_id)).unwrap();
 
@@ -1159,6 +1168,7 @@ impl<W: LayoutElement> Layout<W> {
                         (0, WorkspaceAddWindowTarget::Auto)
                     }
                     AddWindowTarget::Output(_) => panic!(),
+                    AddWindowTarget::Drawer => unreachable!(),
                     AddWindowTarget::Workspace(ws_id) => {
                         let ws_idx = workspaces.iter().position(|ws| ws.id() == ws_id).unwrap();
                         (ws_idx, WorkspaceAddWindowTarget::Auto)
@@ -1592,6 +1602,7 @@ impl<W: LayoutElement> Layout<W> {
 
         if self.drawer.output() == Some(output) {
             self.drawer.update_output_size();
+            self.update_drawer_view_inset(None);
         }
     }
 
@@ -2995,11 +3006,6 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.drawer.verify_invariants(&self.clock, &self.options);
-        assert_eq!(
-            self.drawer.output(),
-            self.active_output(),
-            "the Drawer must be on the active output"
-        );
         if self.focus_target == FocusTarget::Drawer {
             assert!(
                 self.drawer.is_open(),
@@ -3014,6 +3020,23 @@ impl<W: LayoutElement> Layout<W> {
             matches!(self.focus_target(), Some(HolderRef::Drawer { .. })),
             self.drawer_has_focus(),
             "actions on the focused window must act on the Drawer exactly while it has focus"
+        );
+        for mon in self.monitors() {
+            let inset = if self.drawer.output() == Some(mon.output()) {
+                self.drawer.view_inset()
+            } else {
+                ViewInset::default()
+            };
+            assert_eq!(
+                mon.view_inset(),
+                inset,
+                "only the open Drawer's output must have a view inset, of the Drawer's width"
+            );
+        }
+        assert_eq!(
+            self.drawer.output(),
+            self.active_output(),
+            "the Drawer must be on the active output"
         );
         for win in self.drawer.windows() {
             let id = win.id();
@@ -3615,6 +3638,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.drawer.update_config(options.clone());
+        self.update_drawer_view_inset(None);
 
         self.options = options;
     }
@@ -5141,6 +5165,40 @@ impl<W: LayoutElement> Layout<W> {
     fn update_drawer_output(&mut self) {
         let output = self.active_output().cloned();
         self.drawer.set_output(output);
+        self.update_drawer_view_inset(None);
+    }
+
+    /// Narrows the view of every workspace on the open Drawer's output by the Drawer's width,
+    /// and gives the full view back to all other workspaces.
+    ///
+    /// Everything that can change the Drawer's open state, output, width or edge calls this
+    /// afterwards. The views scroll with `config`, or with the horizontal view movement
+    /// animation when it is `None`.
+    fn update_drawer_view_inset(&mut self, config: Option<niri_config::Animation>) {
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+
+        for mon in monitors {
+            let inset = if self.drawer.output() == Some(&mon.output) {
+                self.drawer.view_inset()
+            } else {
+                ViewInset::default()
+            };
+            mon.set_view_inset(inset, config);
+        }
+    }
+
+    /// Opens or closes the Drawer, and scrolls the workspace views together with its slide.
+    fn toggle_drawer_and_view(&mut self) {
+        self.drawer.toggle();
+
+        let config = if self.drawer.is_open() {
+            self.options.animations.drawer_open.0
+        } else {
+            self.options.animations.drawer_close.0
+        };
+        self.update_drawer_view_inset(Some(config));
     }
 
     /// Opens the Drawer if it is closed, and closes it if it is open.
@@ -5161,7 +5219,7 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        self.drawer.toggle();
+        self.toggle_drawer_and_view();
         if self.options.drawer.focus_on_open {
             self.focus_drawer();
         }
@@ -5176,7 +5234,7 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        self.drawer.toggle();
+        self.toggle_drawer_and_view();
         self.update_focus_target();
         true
     }
@@ -5229,7 +5287,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         if !self.drawer.is_open() {
-            self.drawer.toggle();
+            self.toggle_drawer_and_view();
         }
         self.focus_drawer();
     }

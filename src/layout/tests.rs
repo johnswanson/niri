@@ -466,6 +466,9 @@ enum Op {
         #[proptest(strategy = "1..=5usize")]
         ws_name: usize,
     },
+    AddWindowToDrawer {
+        params: TestWindowParams,
+    },
     CloseWindow(#[proptest(strategy = "1..=5usize")] usize),
     FullscreenWindow(#[proptest(strategy = "1..=5usize")] usize),
     SetFullscreenWindow {
@@ -1033,6 +1036,30 @@ impl Op {
                 layout.add_window(
                     win,
                     AddWindowTarget::Auto,
+                    width,
+                    None,
+                    false,
+                    is_floating,
+                    ActivateWindow::default(),
+                );
+            }
+            Op::AddWindowToDrawer { mut params } => {
+                if layout.has_window(&params.id) {
+                    return;
+                }
+                if let Some(parent_id) = params.parent_id {
+                    if parent_id_causes_loop(layout, params.id, parent_id) {
+                        params.parent_id = None;
+                    }
+                }
+
+                let is_floating = params.is_floating;
+                let width = layout.drawer().resolve_default_width(None);
+
+                let win = TestWindow::new(params);
+                layout.add_window(
+                    win,
+                    AddWindowTarget::Drawer,
                     width,
                     None,
                     false,
@@ -1960,6 +1987,9 @@ fn operations_dont_panic() {
         Op::ToggleColumnTabbedDisplay,
         Op::ToggleDrawer,
         Op::FocusDrawerToggle,
+        Op::AddWindowToDrawer {
+            params: TestWindowParams::new(8),
+        },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
         Op::SetBackgroundImages { count: 2 },
@@ -2184,6 +2214,9 @@ fn operations_from_starting_state_dont_panic() {
         Op::ToggleColumnTabbedDisplay,
         Op::ToggleDrawer,
         Op::FocusDrawerToggle,
+        Op::AddWindowToDrawer {
+            params: TestWindowParams::new(8),
+        },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
         Op::SetBackgroundImages { count: 2 },

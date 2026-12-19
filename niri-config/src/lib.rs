@@ -1653,6 +1653,7 @@ mod tests {
                 open-maximized true
                 open-fullscreen false
                 open-floating false
+                open-in-drawer true
                 open-focused true
                 default-window-height { fixed 500; }
                 default-column-display "tabbed"
@@ -2657,6 +2658,9 @@ mod tests {
                     ),
                     open_floating: Some(
                         false,
+                    ),
+                    open_in_drawer: Some(
+                        true,
                     ),
                     open_focused: Some(
                         true,

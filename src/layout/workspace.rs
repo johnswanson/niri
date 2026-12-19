@@ -21,7 +21,7 @@ use smithay::wayland::shell::xdg::SurfaceCachedState;
 
 use super::floating::{FloatingSpace, FloatingSpaceRenderElement};
 use super::scrolling::{
-    Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement,
+    Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement, ViewInset,
 };
 use super::shadow::Shadow;
 use super::tile::{Tile, TileRenderSnapshot};
@@ -622,6 +622,10 @@ impl<W: LayoutElement> Workspace<W> {
 
         self.output = output;
 
+        // The Drawer narrows the view of the workspaces on its output. The monitor that takes
+        // this workspace sets the inset again.
+        self.scrolling.set_view_inset(ViewInset::default(), None);
+
         // A background image belongs to a position on an output. The monitor that takes this
         // workspace sets the image for its new position.
         self.background_image_placed_at = None;
@@ -665,6 +669,17 @@ impl<W: LayoutElement> Workspace<W> {
             window.set_preferred_scale_transform(self.scale, self.transform);
             window.output_enter(output);
         }
+    }
+
+    /// Sets the part of the working area that the view of the scrolling layout leaves free.
+    ///
+    /// Floating windows and window sizes keep the full working area.
+    pub(super) fn set_view_inset(
+        &mut self,
+        inset: ViewInset,
+        config: Option<niri_config::Animation>,
+    ) {
+        self.scrolling.set_view_inset(inset, config);
     }
 
     pub fn update_output_size(&mut self) {
@@ -2240,6 +2255,12 @@ impl<W: LayoutElement> Workspace<W> {
         assert_eq!(&self.clock, self.scrolling.clock());
         assert!(Rc::ptr_eq(&self.options, self.scrolling.options()));
         self.scrolling.verify_invariants();
+        if self.output.is_none() {
+            assert!(
+                self.scrolling.view_inset().is_zero(),
+                "a workspace on no output must have no view inset"
+            );
+        }
 
         assert_eq!(self.view_size, self.floating.view_size());
         assert_eq!(self.working_area, self.floating.working_area());

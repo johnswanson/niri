@@ -9,6 +9,8 @@ While it is open, it is drawn above the windows of the workspace.
 Windows in the Drawer are laid out as a scrolling strip of columns, each as wide as the Drawer.
 An open Drawer with no windows shows as an empty panel.
 
+A window gets into the Drawer in two ways: you move it there with an [action](#actions), or it opens there because of the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) window rule.
+
 Keyboard focus is either on the workspace or in the Drawer.
 See [Focus](#focus) for how it moves between the two.
 
@@ -74,7 +76,7 @@ While the Drawer has focus:
 - The focus ring is on the Drawer's focused window, and that window gets the keys you type.
 - Binds that act on the focused window or column act on the Drawer's columns: the focus binds such as `focus-column-left` and `focus-window-down`, the move binds such as `move-column-right`, the resize binds such as `set-column-width`, `consume-window-into-column`, `expel-window-from-column`, `toggle-column-tabbed-display`, and the others of these families.
 - Binds that switch the workspace or the focused output change what is behind the Drawer, and focus stays in the Drawer.
-- A new window opens on the workspace, and focus stays in the Drawer.
+- A new window opens on the workspace, and focus stays in the Drawer. A window with the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule opens in the Drawer and becomes its focused window.
 - Binds that move the focused window or column to another workspace or output do nothing.
 
 The Drawer and the workspace each remember their own focused window while the other has focus.
@@ -99,7 +101,7 @@ These actions work in binds and through `niri msg action`.
 | `close-drawer` | Closes the Drawer. |
 | `focus-drawer-toggle` | Moves keyboard focus from the workspace to the Drawer, or from the Drawer back to the workspace window that had focus before. Opens the Drawer first if it is closed. Does nothing if the Drawer has no windows. |
 | `move-window-to-drawer` | Moves the focused workspace window into the Drawer. Focus stays on the workspace, and the Drawer stays open or closed as it was. |
-| `move-window-out-of-drawer` | Moves the Drawer's active window to a new column on the focused workspace, and focuses it. The Drawer's active window is the one that was moved in last, unless you have removed it since. |
+| `move-window-out-of-drawer` | Moves the Drawer's active window to a new column on the focused workspace, and focuses it. The Drawer's active window is the one that was moved in or that opened there last, unless you have removed it since. |
 
 ```kdl
 binds {
@@ -123,3 +125,30 @@ A window that leaves the Drawer gets the default column width of its workspace.
 ### Animations
 
 The Drawer slides with the [`drawer-open`](./Configuration:-Animations.md#drawer-open) and [`drawer-close`](./Configuration:-Animations.md#drawer-close) animations.
+
+### IPC
+
+The Drawer is visible over [IPC](./IPC.md).
+
+`niri msg drawer-state` prints whether the Drawer is open.
+The Drawer counts as closed from the moment it starts to slide out.
+
+```sh
+$ niri msg --json drawer-state
+{"is_open":true}
+```
+
+The [event stream](./IPC.md#event-stream) sends a `DrawerOpenedOrClosed` event with the current state when you connect, and again each time the Drawer opens or closes.
+
+```sh
+$ niri msg --json event-stream
+{"DrawerOpenedOrClosed":{"is_open":false}}
+```
+
+Every window has an `is_in_drawer` field, in `niri msg windows` and in the `WindowOpenedOrChanged` event.
+A window in the Drawer is on no workspace, so its `workspace_id` is `null`.
+A window that moves into or out of the Drawer sends a `WindowOpenedOrChanged` event.
+
+> [!NOTE]
+> A `null` `workspace_id` alone does not mean that a window is in the Drawer: a window that you are dragging with the mouse also has none.
+> Check `is_in_drawer`.

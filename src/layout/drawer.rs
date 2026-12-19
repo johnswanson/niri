@@ -9,16 +9,17 @@ use std::rc::Rc;
 
 use niri_config::layout::DefaultPresetSize;
 use niri_config::{DrawerEdge, LayoutPart, PresetSize, Struts};
-use niri_ipc::WindowLayout;
+use niri_ipc::{SizeChange, WindowLayout};
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement,
 };
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 
-use super::scrolling::ColumnWidth;
+use super::scrolling::{ColumnWidth, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceBackgroundRenderElement,
@@ -32,6 +33,7 @@ use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
 use crate::utils::{output_size, round_logical_in_physical};
+use crate::window::ResolvedWindowRules;
 
 #[derive(Debug)]
 pub struct Drawer<W: LayoutElement> {
@@ -191,6 +193,28 @@ impl<W: LayoutElement> Drawer<W> {
         self.render_area()?.intersection(self.area())
     }
 
+    /// Returns the part of the working area of the Drawer's output that the open Drawer covers.
+    ///
+    /// The view of each workspace on that output keeps its focused column out of this part.
+    /// Follows `is_open()`, so it changes when a slide starts, not when it ends.
+    pub(super) fn view_inset(&self) -> ViewInset {
+        if !self.is_open {
+            return ViewInset::default();
+        }
+
+        let width = self.area().size.w;
+        match self.options.drawer.edge {
+            DrawerEdge::Left => ViewInset {
+                left: width,
+                right: 0.,
+            },
+            DrawerEdge::Right => ViewInset {
+                left: 0.,
+                right: width,
+            },
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.is_open
     }
@@ -296,6 +320,72 @@ impl<W: LayoutElement> Drawer<W> {
             false,
             None,
         );
+    }
+
+    /// Adds a newly opened window as a new column of the Drawer.
+    ///
+    /// The window is tiled even when it would open floating on a workspace. `activate` decides
+    /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    pub(super) fn add_window(
+        &mut self,
+        window: W,
+        activate: ActivateWindow,
+        width: Option<PresetSize>,
+        height: Option<SizeChange>,
+        is_full_width: bool,
+    ) {
+        let id = window.id().clone();
+        let width = self.space.resolve_scrolling_width(&window, width);
+
+        let tile = self.space.make_tile(window);
+        self.enter_output_for_window(tile.window());
+
+        self.space.add_tile(
+            tile,
+            WorkspaceAddWindowTarget::Auto,
+            activate,
+            width,
+            is_full_width,
+            false,
+            None,
+        );
+
+        if let Some(change) = height {
+            self.space.set_window_height(Some(&id), change);
+        }
+    }
+
+    /// Returns the width that a new Drawer window opens with.
+    ///
+    /// `default_width` is the window's `default-column-width` rule, if any.
+    pub fn resolve_default_width(
+        &self,
+        default_width: Option<Option<PresetSize>>,
+    ) -> Option<PresetSize> {
+        self.space.resolve_default_width(default_width, false)
+    }
+
+    /// Returns the height that a new Drawer window opens with.
+    ///
+    /// `default_height` is the window's `default-window-height` rule, if any.
+    pub fn resolve_default_height(
+        &self,
+        default_height: Option<Option<PresetSize>>,
+    ) -> Option<PresetSize> {
+        self.space.resolve_default_height(default_height, false)
+    }
+
+    /// Sets the size, the bounds and the scale for the initial configure of a window that will
+    /// open in the Drawer.
+    pub fn configure_new_window(
+        &self,
+        window: &Window,
+        width: Option<PresetSize>,
+        height: Option<PresetSize>,
+        rules: &ResolvedWindowRules,
+    ) {
+        self.space
+            .configure_new_window(window, width, height, false, rules);
     }
 
     pub(super) fn remove_tile(&mut self, id: &W::Id, transaction: Transaction) -> RemovedTile<W> {
@@ -475,6 +565,14 @@ impl<W: LayoutElement> Drawer<W> {
         Some(hit)
     }
 
+    /// Sets the working area of the Drawer's output, for a Drawer that is on no output.
+    #[cfg(test)]
+    pub(super) fn set_output_working_area(&mut self, working_area: Rectangle<f64, Logical>) {
+        assert!(self.output.is_none());
+        self.output_working_area = working_area;
+        self.update_space_geometry();
+    }
+
     #[cfg(test)]
     pub(super) fn verify_invariants(&self, layout_clock: &Clock, layout_options: &Rc<Options>) {
         assert_eq!(&self.clock, layout_clock);
@@ -531,6 +629,11 @@ impl<W: LayoutElement> Drawer<W> {
             let to = if self.is_open { 1. } else { 0. };
             assert_eq!(anim.to(), to, "the slide must end at the Drawer's state");
         }
+
+        assert!(
+            self.space.scrolling().view_inset().is_zero(),
+            "the Drawer does not narrow the view of its own spaces"
+        );
 
         assert!(self.space.name().is_none());
         assert!(self.space.current_output().is_none());
