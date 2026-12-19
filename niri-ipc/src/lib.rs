@@ -117,6 +117,8 @@ pub enum Request {
     ReturnError,
     /// Request information about the overview.
     OverviewState,
+    /// Request information about the Drawer.
+    DrawerState,
     /// Request information about screencasts.
     Casts,
 }
@@ -163,6 +165,8 @@ pub enum Response {
     OutputConfigChanged(OutputConfigChanged),
     /// Information about the overview.
     OverviewState(Overview),
+    /// Information about the Drawer.
+    DrawerState(Drawer),
     /// Information about screencasts.
     Casts(Vec<Cast>),
 }
@@ -172,6 +176,16 @@ pub enum Response {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct Overview {
     /// Whether the overview is currently open.
+    pub is_open: bool,
+}
+
+/// Drawer information.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct Drawer {
+    /// Whether the Drawer is currently open.
+    ///
+    /// This becomes `false` as soon as the Drawer starts to close, while it still slides out.
     pub is_open: bool,
 }
 
@@ -1697,6 +1711,10 @@ pub struct Window {
     ///
     /// If the window isn't floating then it is in the tiling layout.
     pub is_floating: bool,
+    /// Whether this window is in the Drawer.
+    ///
+    /// A window in the Drawer is on no workspace, so its `workspace_id` is `None`.
+    pub is_in_drawer: bool,
     /// Whether this window requests your attention.
     pub is_urgent: bool,
     /// Position- and size-related properties of the window.
@@ -2060,6 +2078,14 @@ pub enum Event {
     /// The overview was opened or closed.
     OverviewOpenedOrClosed {
         /// The new state of the overview.
+        is_open: bool,
+    },
+    /// The Drawer was opened or closed.
+    ///
+    /// You will always receive this event when connecting to the event stream, indicating the
+    /// current state of the Drawer.
+    DrawerOpenedOrClosed {
+        /// The new state of the Drawer.
         is_open: bool,
     },
     /// The configuration was reloaded.
