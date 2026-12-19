@@ -672,3 +672,30 @@ fn rule_matched_window_opening_in_the_focused_drawer_gets_keyboard_focus() {
     assert!(f.niri().layout.drawer_has_focus());
     assert_eq!(focused_title(&mut f).as_deref(), Some("second drawer"));
 }
+
+#[test]
+fn fullscreen_window_with_the_drawer_in_focus_gives_its_window_windowed_fullscreen() {
+    let (mut f, id, first, second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.drawer_has_focus());
+    let _ = f.client(id).window(&first).recent_configures();
+    let _ = f.client(id).window(&second).recent_configures();
+
+    do_action(&mut f, Action::FullscreenWindow);
+    f.double_roundtrip(id);
+
+    assert_snapshot!(
+        f.client(id).window(&second).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Activated, Fullscreen]"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs true, fs false, pending fs false"
+    );
+    // The workspace window got no new configure.
+    assert_snapshot!(f.client(id).window(&first).format_recent_configures(), @"");
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+}
