@@ -2620,7 +2620,11 @@ impl<W: LayoutElement> Layout<W> {
             return None;
         }
 
-        // Check this before adding a workspace so that we don't leave a stray empty one.
+        // Check this before adding a workspace so that we don't leave a stray empty one. Only a
+        // window on a workspace moves: the focused window of the Drawer stays there.
+        let Some(HolderLocation::Workspace { .. }) = self.focus_target_location() else {
+            return None;
+        };
         self.focus_target()?.active_window()?;
 
         let MonitorSet::Normal {

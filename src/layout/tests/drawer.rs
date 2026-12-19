@@ -1741,3 +1741,39 @@ fn drawer_is_inside_the_working_area() {
         Rectangle::new(Point::from((0., 32.)), Size::from((427., 688.)))
     );
 }
+
+#[test]
+fn move_to_new_workspace_from_the_drawer_adds_no_workspace() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        Op::FocusWorkspaceDown,
+        add_window(2),
+        add_window_to_drawer(3),
+        Op::ToggleDrawer,
+        Op::FocusDrawerToggle,
+    ]);
+    assert_eq!(layout.workspaces().count(), 3);
+
+    // The reference is the first workspace: a new workspace would go above it.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::MoveWindowToNewWorkspace {
+                ws_name: None,
+                ws_idx: Some(0),
+                below: false,
+                focus: false,
+            },
+            Op::MoveColumnToNewWorkspace {
+                ws_name: None,
+                ws_idx: Some(0),
+                below: false,
+                focus: false,
+            },
+        ],
+    );
+
+    assert_eq!(layout.workspaces().count(), 3);
+    assert_eq!(drawer_window_ids(&layout), [3]);
+}
