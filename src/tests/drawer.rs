@@ -186,6 +186,21 @@ fn workspace_titles(f: &mut Fixture) -> Vec<String> {
     titles(ws.windows())
 }
 
+// Describes the fullscreen state of the only Drawer window: windowed fullscreen (wfs) and true
+// fullscreen (fs), as committed and as pending.
+fn drawer_fullscreen_state(f: &mut Fixture) -> String {
+    use crate::layout::LayoutElement as _;
+
+    let mapped = f.niri().layout.drawer().windows().next().unwrap();
+    format!(
+        "wfs {}, pending wfs {}, fs {}, pending fs {}",
+        mapped.is_windowed_fullscreen(),
+        mapped.is_pending_windowed_fullscreen(),
+        mapped.sizing_mode().is_fullscreen(),
+        mapped.pending_sizing_mode().is_fullscreen(),
+    )
+}
+
 fn titles<'a>(windows: impl Iterator<Item = &'a crate::window::Mapped>) -> Vec<String> {
     windows
         .map(|mapped| {
@@ -293,16 +308,54 @@ fn unmatched_window_opens_on_the_workspace_while_the_drawer_is_open() {
 }
 
 #[test]
-fn rule_matched_window_that_wants_fullscreen_opens_as_a_drawer_column() {
+fn rule_matched_window_under_the_open_fullscreen_rule_opens_in_windowed_fullscreen() {
     let (mut f, id, _first) = set_up_with_drawer_rule("open-fullscreen true");
+
+    let window = open_window(&mut f, id, "drawer", |_| ());
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    // The window is told that it is fullscreen, at the size of a Drawer tile.
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs true, pending wfs true, fs false, pending fs false"
+    );
+}
+
+#[test]
+fn rule_matched_window_that_maps_fullscreen_opens_in_windowed_fullscreen() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
 
     let window = open_window(&mut f, id, "drawer", |window| window.set_fullscreen(None));
 
     assert_eq!(drawer_titles(&mut f), ["drawer"]);
-    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs true, pending wfs true, fs false, pending fs false"
+    );
+}
+
+#[test]
+fn open_fullscreen_false_keeps_a_drawer_window_that_wants_fullscreen_an_ordinary_tile() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("open-fullscreen false");
+
+    let window = open_window(&mut f, id, "drawer", |window| window.set_fullscreen(None));
+
     assert_snapshot!(
         f.client(id).window(&window).format_recent_configures(),
         @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs false, fs false, pending fs false"
     );
 }
 
@@ -324,7 +377,7 @@ fn drawer_rule_wins_over_open_on_workspace_and_open_floating() {
 }
 
 #[test]
-fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_as_a_drawer_column() {
+fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_in_windowed_fullscreen() {
     let (mut f, id, _first) = set_up_with_drawer_rule("");
 
     let window = f.client(id).create_window();
@@ -336,6 +389,10 @@ fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_as_a_drawer
     // The request arrives after the initial configure.
     let window = f.client(id).window(&surface);
     window.set_fullscreen(None);
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
     window.attach_new_buffer();
     window.set_size(100, 100);
     window.ack_last_and_commit();
@@ -347,8 +404,138 @@ fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_as_a_drawer
         f.client(id).window(&surface).format_recent_configures(),
         @"
     size: 608 × 1048, bounds: 608 × 1048, states: []
+    size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]
+    "
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs true, pending wfs true, fs false, pending fs false"
+    );
+}
+
+#[test]
+fn rule_matched_window_that_takes_back_its_fullscreen_request_before_mapping_opens_as_a_tile() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title("drawer");
+    window.set_fullscreen(None);
+    window.commit();
+    f.roundtrip(id);
+
+    // The request arrives after the initial configure.
+    let window = f.client(id).window(&surface);
+    window.unset_fullscreen();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    assert_snapshot!(
+        f.client(id).window(&surface).format_recent_configures(),
+        @"
+    size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]
     size: 608 × 1048, bounds: 608 × 1048, states: []
     "
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs false, fs false, pending fs false"
+    );
+}
+
+#[test]
+fn fullscreen_request_from_a_drawer_window_gives_windowed_fullscreen() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let surface = open_window(&mut f, id, "drawer", |_| ());
+    let _ = f.client(id).window(&surface).recent_configures();
+
+    let window = f.client(id).window(&surface);
+    window.set_fullscreen(None);
+    window.commit();
+    f.double_roundtrip(id);
+
+    // The window is told that it is fullscreen, and keeps the size of its tile.
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_snapshot!(
+        f.client(id).window(&surface).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs true, fs false, pending fs false"
+    );
+
+    f.client(id).window(&surface).ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs true, pending wfs true, fs false, pending fs false"
+    );
+
+    // An unfullscreen request returns it to an ordinary tile.
+    let window = f.client(id).window(&surface);
+    window.unset_fullscreen();
+    window.commit();
+    f.double_roundtrip(id);
+
+    assert_snapshot!(
+        f.client(id).window(&surface).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+
+    f.client(id).window(&surface).ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs false, fs false, pending fs false"
+    );
+}
+
+#[test]
+fn fullscreen_actions_on_a_drawer_window_give_windowed_fullscreen() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let surface = open_window(&mut f, id, "drawer", |_| ());
+    let _ = f.client(id).window(&surface).recent_configures();
+    let window_id = f
+        .niri()
+        .layout
+        .drawer()
+        .windows()
+        .next()
+        .unwrap()
+        .id()
+        .get();
+
+    do_action(&mut f, Action::FullscreenWindowById(window_id));
+    f.double_roundtrip(id);
+
+    assert_snapshot!(
+        f.client(id).window(&surface).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Fullscreen]"
+    );
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs true, fs false, pending fs false"
+    );
+
+    do_action(&mut f, Action::UnsetWindowFullscreenById(window_id));
+    f.double_roundtrip(id);
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs false, fs false, pending fs false"
+    );
+
+    do_action(&mut f, Action::SetWindowFullscreenById(window_id));
+    f.double_roundtrip(id);
+    assert_snapshot!(
+        drawer_fullscreen_state(&mut f),
+        @"wfs false, pending wfs true, fs false, pending fs false"
     );
 }
 

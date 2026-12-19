@@ -3005,6 +3005,17 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        // Checked before the Drawer's own invariants, which assume it.
+        //
+        // Windowed fullscreen is committed only when the client acks it, and a window moved into
+        // the Drawer while fullscreen stays committed fullscreen until its client commits, so
+        // only the pending state is certain.
+        for win in self.drawer.windows() {
+            assert!(
+                !win.pending_sizing_mode().is_fullscreen(),
+                "a Drawer window must not be pending true fullscreen"
+            );
+        }
         self.drawer.verify_invariants(&self.clock, &self.options);
         if self.focus_target == FocusTarget::Drawer {
             assert!(

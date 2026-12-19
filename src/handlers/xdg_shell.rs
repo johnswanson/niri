@@ -732,7 +732,11 @@ impl XdgShellHandler for State {
                     ..
                 } => {
                     if *in_drawer {
-                        // A window that opens in the Drawer opens as an ordinary column.
+                        // A window that opens in the Drawer opens in windowed fullscreen: it is
+                        // told that it is fullscreen, and it keeps the size of its tile.
+                        toplevel.with_pending_state(|state| {
+                            state.states.set(xdg_toplevel::State::Fullscreen);
+                        });
                         toplevel.send_configure();
                         return;
                     }
@@ -823,8 +827,11 @@ impl XdgShellHandler for State {
                     is_pending_maximized,
                 } => {
                     if *in_drawer {
-                        // Nothing to undo: these states are not applied to a window that opens
-                        // in the Drawer.
+                        // The window was configured with the size of its tile, so only the
+                        // state of the windowed fullscreen is there to undo.
+                        toplevel.with_pending_state(|state| {
+                            state.states.unset(xdg_toplevel::State::Fullscreen);
+                        });
                         toplevel.send_configure();
                         return;
                     }
@@ -1227,8 +1234,8 @@ impl State {
 
         let mut is_pending_maximized = false;
         if in_drawer {
-            // A Drawer window opens as an ordinary column: fullscreen and maximized requests and
-            // rules, and the open-floating rule, are not applied.
+            // A Drawer window opens as a column: maximized requests and rules, and the
+            // open-floating rule, are not applied.
             let drawer = self.niri.layout.drawer();
             width = drawer.resolve_default_width(rules.default_width);
             height = drawer.resolve_default_height(rules.default_height);
@@ -1239,6 +1246,17 @@ impl State {
                 width
             };
             drawer.configure_new_window(window, configure_width, height, &rules);
+
+            // A Drawer window never covers the output. Where a workspace window would open
+            // fullscreen, it opens in windowed fullscreen: it is told that it is fullscreen, and
+            // it keeps the size of its tile, which is why the state is set after the size.
+            if (wants_fullscreen.is_some() && rules.open_fullscreen.is_none())
+                || rules.open_fullscreen == Some(true)
+            {
+                toplevel.with_pending_state(|state| {
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                });
+            }
         } else if let Some(ws) = ws {
             // Set a fullscreen and maximized state based on window request and window rule.
             is_pending_maximized = (*wants_maximized && rules.open_maximized_to_edges.is_none())
