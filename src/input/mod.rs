@@ -3613,7 +3613,10 @@ impl State {
                 }
             }
 
-            let is_overview_open = self.niri.layout.is_overview_open();
+            // The Drawer is not zoomed out in the overview: a press on it is handled as in the
+            // normal view, so that it reaches the Drawer window.
+            let is_overview_open =
+                self.niri.layout.is_overview_open() && !self.niri.is_drawer_under_cursor();
 
             if is_overview_open && !pointer.is_grabbed() && button == Some(MouseButton::Right) {
                 if let Some((output, ws)) = self.niri.workspace_under_cursor(true) {

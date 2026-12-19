@@ -159,7 +159,8 @@ use crate::layout::drawer::{DrawerHit, DrawerRenderElement};
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceBackgroundRenderElement, WorkspaceId};
 use crate::layout::{
-    HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
+    DrawerPlace, HitType, Layout, LayoutElement as _, LayoutElementRenderElement, LayoutHit,
+    MonitorRenderElement,
 };
 use crate::niri_render_elements;
 use crate::notifications::popups::PopupRenderElement;
@@ -1462,7 +1463,9 @@ impl State {
                 surface = surface.or_else(|| focus_on_layer(Layer::Overlay));
                 surface = surface.or_else(|| focus_on_layer(Layer::Top));
 
-                if is_overview_open {
+                // The Drawer stays usable in the overview: while it has focus, its window
+                // gets the keys.
+                if is_overview_open && !self.niri.layout.drawer_has_focus() {
                     surface = Some(surface.unwrap_or(KeyboardFocus::Overview));
                 }
 
@@ -3851,6 +3854,17 @@ impl Niri {
     ) -> Option<(Output, &Workspace<Mapped>)> {
         let pos = self.seat.get_pointer().unwrap().current_location();
         self.workspace_under(extended_bounds, pos)
+    }
+
+    /// Returns whether the Drawer is the topmost part of the layout under the cursor.
+    pub fn is_drawer_under_cursor(&self) -> bool {
+        let pos = self.seat.get_pointer().unwrap().current_location();
+        let Some((output, pos_within_output)) = self.output_under(pos) else {
+            return false;
+        };
+        self.layout
+            .drawer_under(output, pos_within_output)
+            .is_some()
     }
 
     /// Returns the window under the position to be activated.
