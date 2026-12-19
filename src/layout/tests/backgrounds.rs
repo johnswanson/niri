@@ -357,3 +357,19 @@ fn layout_config_update_keeps_the_own_images() {
 
     assert_eq!(backgrounds(&layout), names(["ws1.png", "1.png"]));
 }
+
+#[test]
+fn removing_the_output_ends_a_crossfade_to_no_image() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        Op::AdvanceAnimations { msec_delta: 10 },
+        // The image of the named workspace starts to fade out.
+        Op::SetBackgroundImages { count: 0 },
+        // The named workspace stays in the layout, on no output.
+        Op::RemoveOutput(1),
+    ];
+
+    let layout = check_ops_with_options(options_with_images(1), ops);
+    assert_eq!(background_of(&layout, 1), None);
+}
