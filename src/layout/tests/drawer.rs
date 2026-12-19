@@ -2269,7 +2269,7 @@ fn drawer_is_inside_the_working_area() {
 }
 
 #[test]
-fn move_to_new_workspace_from_the_drawer_adds_no_workspace() {
+fn move_to_new_workspace_from_the_drawer_adds_a_workspace_only_for_a_column() {
     let mut layout = check_ops([
         Op::AddOutput(1),
         add_window(1),
@@ -2284,24 +2284,31 @@ fn move_to_new_workspace_from_the_drawer_adds_no_workspace() {
     // The reference is the first workspace: a new workspace would go above it.
     check_ops_on_layout(
         &mut layout,
-        [
-            Op::MoveWindowToNewWorkspace {
-                ws_name: None,
-                ws_idx: Some(0),
-                below: false,
-                focus: false,
-            },
-            Op::MoveColumnToNewWorkspace {
-                ws_name: None,
-                ws_idx: Some(0),
-                below: false,
-                focus: false,
-            },
-        ],
+        [Op::MoveWindowToNewWorkspace {
+            ws_name: None,
+            ws_idx: Some(0),
+            below: false,
+            focus: false,
+        }],
     );
 
     assert_eq!(layout.workspaces().count(), 3);
     assert_eq!(drawer_window_ids(&layout), [3]);
+
+    // The column form takes the Drawer's column out, so it does add the workspace.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveColumnToNewWorkspace {
+            ws_name: None,
+            ws_idx: Some(0),
+            below: false,
+            focus: false,
+        }],
+    );
+
+    assert_eq!(layout.workspaces().count(), 4);
+    assert!(drawer_window_ids(&layout).is_empty());
+    assert_eq!(workspace_of(&layout, 3), Some(("output1".to_owned(), 0)));
 }
 
 fn drawer_window_widths(layout: &Layout<TestWindow>) -> Vec<i32> {
