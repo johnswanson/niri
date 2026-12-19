@@ -19,7 +19,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 
-use super::scrolling::ColumnWidth;
+use super::scrolling::{ColumnWidth, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceBackgroundRenderElement,
@@ -191,6 +191,28 @@ impl<W: LayoutElement> Drawer<W> {
     /// Returns the part of the Drawer that is on screen now, in output coordinates.
     fn visible_area(&self) -> Option<Rectangle<f64, Logical>> {
         self.render_area()?.intersection(self.area())
+    }
+
+    /// Returns the part of the working area of the Drawer's output that the open Drawer covers.
+    ///
+    /// The view of each workspace on that output keeps its focused column out of this part.
+    /// Follows `is_open()`, so it changes when a slide starts, not when it ends.
+    pub(super) fn view_inset(&self) -> ViewInset {
+        if !self.is_open {
+            return ViewInset::default();
+        }
+
+        let width = self.area().size.w;
+        match self.options.drawer.edge {
+            DrawerEdge::Left => ViewInset {
+                left: width,
+                right: 0.,
+            },
+            DrawerEdge::Right => ViewInset {
+                left: 0.,
+                right: width,
+            },
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -572,6 +594,14 @@ impl<W: LayoutElement> Drawer<W> {
         Some(hit)
     }
 
+    /// Sets the working area of the Drawer's output, for a Drawer that is on no output.
+    #[cfg(test)]
+    pub(super) fn set_output_working_area(&mut self, working_area: Rectangle<f64, Logical>) {
+        assert!(self.output.is_none());
+        self.output_working_area = working_area;
+        self.update_space_geometry();
+    }
+
     #[cfg(test)]
     pub(super) fn verify_invariants(&self, layout_clock: &Clock, layout_options: &Rc<Options>) {
         assert_eq!(&self.clock, layout_clock);
@@ -628,6 +658,11 @@ impl<W: LayoutElement> Drawer<W> {
             let to = if self.is_open { 1. } else { 0. };
             assert_eq!(anim.to(), to, "the slide must end at the Drawer's state");
         }
+
+        assert!(
+            self.space.scrolling().view_inset().is_zero(),
+            "the Drawer does not narrow the view of its own spaces"
+        );
 
         assert!(self.space.name().is_none());
         assert!(self.space.current_output().is_none());

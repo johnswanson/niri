@@ -11,7 +11,7 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
-use super::scrolling::{Column, ColumnWidth};
+use super::scrolling::{Column, ColumnWidth, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, OutputId, Workspace, WorkspaceAddWindowTarget, WorkspaceId,
@@ -63,6 +63,10 @@ pub struct Monitor<W: LayoutElement> {
     // should only consider overlay and top layer-shell surfaces. However, Smithay doesn't easily
     // let you do this at the moment.
     working_area: Rectangle<f64, Logical>,
+    /// Part of the working area that the view of every workspace leaves free.
+    ///
+    /// The layout sets it for the open Drawer.
+    view_inset: ViewInset,
     // Must always contain at least one.
     pub(super) workspaces: Vec<Workspace<W>>,
     /// Index of the currently active workspace.
@@ -334,6 +338,7 @@ impl<W: LayoutElement> Monitor<W> {
             scale,
             view_size,
             working_area,
+            view_inset: ViewInset::default(),
             workspaces,
             active_workspace_idx,
             previous_workspace_id: None,
@@ -427,12 +432,30 @@ impl<W: LayoutElement> Monitor<W> {
         self.windows().any(|win| win.id() == window)
     }
 
+    /// Sets the part of the working area that the view of every workspace leaves free.
+    pub(super) fn set_view_inset(
+        &mut self,
+        inset: ViewInset,
+        config: Option<niri_config::Animation>,
+    ) {
+        self.view_inset = inset;
+        for ws in &mut self.workspaces {
+            ws.set_view_inset(inset, config);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn view_inset(&self) -> ViewInset {
+        self.view_inset
+    }
+
     pub fn add_workspace_at(&mut self, idx: usize) {
-        let ws = Workspace::new(
+        let mut ws = Workspace::new(
             self.output.clone(),
             self.clock.clone(),
             self.options.clone(),
         );
+        ws.set_view_inset(self.view_inset, None);
 
         self.workspaces.insert(idx, ws);
         if idx <= self.active_workspace_idx {
@@ -756,6 +779,7 @@ impl<W: LayoutElement> Monitor<W> {
     pub fn insert_workspace(&mut self, mut ws: Workspace<W>, mut idx: usize, activate: bool) {
         ws.set_output(Some(self.output.clone()));
         ws.update_config(self.options.clone());
+        ws.set_view_inset(self.view_inset, None);
 
         // Don't insert past the last empty workspace.
         if idx == self.workspaces.len() {
@@ -790,6 +814,7 @@ impl<W: LayoutElement> Monitor<W> {
         for ws in &mut workspaces {
             ws.set_output(Some(self.output.clone()));
             ws.update_config(self.options.clone());
+            ws.set_view_inset(self.view_inset, None);
         }
 
         let empty_was_focused = self.active_workspace_idx == self.workspaces.len() - 1;
@@ -2205,6 +2230,14 @@ impl<W: LayoutElement> Monitor<W> {
             self.workspaces.last().unwrap().name.is_none(),
             "monitor must have an unnamed workspace in the end"
         );
+
+        for workspace in &self.workspaces {
+            assert_eq!(
+                workspace.scrolling().view_inset(),
+                self.view_inset,
+                "every workspace must have the view inset of its monitor"
+            );
+        }
         if self.options.layout.empty_workspace_above_first {
             assert!(
                 self.workspaces.first().unwrap().name.is_none(),

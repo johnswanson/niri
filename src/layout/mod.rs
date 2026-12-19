@@ -42,7 +42,7 @@ use niri_config::{
     Config, CornerRadius, LayoutPart, PresetSize, Workspace as WorkspaceConfig, WorkspaceReference,
 };
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
-use scrolling::{Column, ColumnWidth};
+use scrolling::{Column, ColumnWidth, ViewInset};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -1590,6 +1590,7 @@ impl<W: LayoutElement> Layout<W> {
 
         if self.drawer.output() == Some(output) {
             self.drawer.update_output_size();
+            self.update_drawer_view_inset(None);
         }
     }
 
@@ -2936,6 +2937,18 @@ impl<W: LayoutElement> Layout<W> {
             );
         }
         self.drawer.verify_invariants(&self.clock, &self.options);
+        for mon in self.monitors() {
+            let inset = if self.drawer.output() == Some(mon.output()) {
+                self.drawer.view_inset()
+            } else {
+                ViewInset::default()
+            };
+            assert_eq!(
+                mon.view_inset(),
+                inset,
+                "only the open Drawer's output must have a view inset, of the Drawer's width"
+            );
+        }
         assert_eq!(
             self.drawer.output(),
             self.active_output(),
@@ -3541,6 +3554,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.drawer.update_config(options.clone());
+        self.update_drawer_view_inset(None);
 
         self.options = options;
     }
@@ -5064,10 +5078,44 @@ impl<W: LayoutElement> Layout<W> {
     fn update_drawer_output(&mut self) {
         let output = self.active_output().cloned();
         self.drawer.set_output(output);
+        self.update_drawer_view_inset(None);
+    }
+
+    /// Narrows the view of every workspace on the open Drawer's output by the Drawer's width,
+    /// and gives the full view back to all other workspaces.
+    ///
+    /// Everything that can change the Drawer's open state, output, width or edge calls this
+    /// afterwards. The views scroll with `config`, or with the horizontal view movement
+    /// animation when it is `None`.
+    fn update_drawer_view_inset(&mut self, config: Option<niri_config::Animation>) {
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+
+        for mon in monitors {
+            let inset = if self.drawer.output() == Some(&mon.output) {
+                self.drawer.view_inset()
+            } else {
+                ViewInset::default()
+            };
+            mon.set_view_inset(inset, config);
+        }
+    }
+
+    /// Opens or closes the Drawer, and scrolls the workspace views together with its slide.
+    fn toggle_drawer_and_view(&mut self) {
+        self.drawer.toggle();
+
+        let config = if self.drawer.is_open() {
+            self.options.animations.drawer_open.0
+        } else {
+            self.options.animations.drawer_close.0
+        };
+        self.update_drawer_view_inset(Some(config));
     }
 
     pub fn toggle_drawer(&mut self) {
-        self.drawer.toggle();
+        self.toggle_drawer_and_view();
     }
 
     pub fn open_drawer(&mut self) -> bool {
@@ -5075,7 +5123,7 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        self.drawer.toggle();
+        self.toggle_drawer_and_view();
         true
     }
 
@@ -5084,7 +5132,7 @@ impl<W: LayoutElement> Layout<W> {
             return false;
         }
 
-        self.drawer.toggle();
+        self.toggle_drawer_and_view();
         true
     }
 
