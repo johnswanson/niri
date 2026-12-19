@@ -3782,6 +3782,33 @@ impl Niri {
         false
     }
 
+    /// Returns the id of the notification whose popup is under the position.
+    ///
+    /// A popup takes pointer input wherever it is drawn: see `render()` for the conditions.
+    pub fn notification_popup_under(&self, pos: Point<f64, Logical>) -> Option<u32> {
+        if self.exit_confirm_dialog.is_open()
+            || self.is_locked()
+            || self.screenshot_ui.is_open()
+            || self.window_mru_ui.is_open()
+        {
+            return None;
+        }
+
+        let (output, pos_within_output) = self.output_under(pos)?;
+        if self.layout.active_output() != Some(output) {
+            return None;
+        }
+
+        let mon = self.layout.monitor_for_output(output)?;
+        self.notifications.popups.popup_under(
+            output.current_scale().fractional_scale(),
+            mon.working_area(),
+            self.config.borrow().notifications.position,
+            self.notifications.core.popups(),
+            pos_within_output,
+        )
+    }
+
     /// Returns the workspace under the position to be activated.
     ///
     /// The return value is an output and a workspace index on it.
@@ -3791,6 +3818,10 @@ impl Niri {
         pos: Point<f64, Logical>,
     ) -> Option<(Output, &Workspace<Mapped>)> {
         if self.exit_confirm_dialog.is_open() || self.is_locked() || self.screenshot_ui.is_open() {
+            return None;
+        }
+
+        if self.notification_popup_under(pos).is_some() {
             return None;
         }
 
@@ -3827,6 +3858,7 @@ impl Niri {
             || self.is_locked()
             || self.screenshot_ui.is_open()
             || self.window_mru_ui.is_open()
+            || self.notification_popup_under(pos).is_some()
         {
             return None;
         }
@@ -3965,6 +3997,11 @@ impl Niri {
         }
 
         if self.screenshot_ui.is_open() || self.window_mru_ui.is_open() {
+            return rv;
+        }
+
+        // A notification popup is above everything that follows.
+        if self.notification_popup_under(pos).is_some() {
             return rv;
         }
 

@@ -14,6 +14,7 @@ use self::core::{CloseReason, Notification, Notifications, WindowInfo};
 use self::popups::PopupRenderer;
 use crate::niri::{LockState, State};
 use crate::utils::{get_monotonic_time, with_toplevel_role};
+use crate::window::mapped::MappedId;
 use crate::window::Mapped;
 
 pub mod core;
@@ -27,7 +28,12 @@ pub struct NotificationState {
     expiry_timer: Option<RegistrationToken>,
     /// Tells the apps that a notification was closed.
     on_closed: Option<Box<dyn Fn(u32, CloseReason)>>,
+    /// Tells the apps that the default action of a notification was invoked.
+    on_default_action: Option<Box<OnDefaultAction>>,
 }
+
+/// Takes the id of a notification and an activation token for its app.
+type OnDefaultAction = dyn Fn(u32, &str);
 
 impl NotificationState {
     pub fn new(config: &niri_config::Notifications) -> Self {
@@ -39,12 +45,19 @@ impl NotificationState {
             popups: PopupRenderer::new(),
             expiry_timer: None,
             on_closed: None,
+            on_default_action: None,
         }
     }
 
     /// Sets what to call with the id of each notification that gets closed, and with the reason.
     pub fn set_on_closed(&mut self, on_closed: impl Fn(u32, CloseReason) + 'static) {
         self.on_closed = Some(Box::new(on_closed));
+    }
+
+    /// Sets what to call when the user invokes the default action of a notification: with the id
+    /// of the notification, and with an activation token for the app.
+    pub fn set_on_default_action(&mut self, on_default_action: impl Fn(u32, &str) + 'static) {
+        self.on_default_action = Some(Box::new(on_default_action));
     }
 }
 
@@ -115,6 +128,42 @@ impl State {
         self.notification_closed(id, CloseReason::Closed);
         self.notifications_changed();
         true
+    }
+
+    /// Takes a click on the popup of a notification.
+    ///
+    /// The window that the notification belongs to gets the focus. The app is told that its
+    /// default action was invoked, if it offered one, and gets an activation token. The
+    /// notification is dismissed.
+    pub fn click_notification(&mut self, id: u32) {
+        let now = get_monotonic_time();
+        let Some(clicked) = self.niri.notifications.core.click(id, now) else {
+            return;
+        };
+
+        let window = clicked.window.map(MappedId::specific);
+        if let Some(window) = window.and_then(|id| self.niri.find_window_by_id(id)) {
+            self.focus_window(&window);
+            self.niri.layer_shell_on_demand_focus = None;
+        }
+
+        if clicked.invoke_default_action {
+            let (token, _) = self.niri.activation_state.create_external_token(None);
+            if let Some(on_default_action) = &self.niri.notifications.on_default_action {
+                on_default_action(id, token.as_str());
+            }
+        }
+
+        self.notification_closed(id, CloseReason::Dismissed);
+        self.notifications_changed();
+    }
+
+    /// Dismisses every notification: those with a popup and those in the queue.
+    pub fn dismiss_notifications(&mut self) {
+        for id in self.niri.notifications.core.dismiss_all() {
+            self.notification_closed(id, CloseReason::Dismissed);
+        }
+        self.notifications_changed();
     }
 
     /// Applies the notification settings to the notifications that exist.

@@ -2811,6 +2811,9 @@ impl State {
                 }
                 self.niri.queue_redraw_all();
             }
+            Action::DismissNotifications => {
+                self.dismiss_notifications();
+            }
             Action::LoadConfigFile(path) => {
                 if let Some(watcher) = &self.niri.config_file_watcher {
                     watcher.load_config(path);
@@ -3535,6 +3538,17 @@ impl State {
             // We received an event for the regular pointer, so show it now.
             self.niri.pointer_visibility = PointerVisibility::Visible;
             self.niri.tablet_cursor_location = None;
+
+            if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
+                let location = pointer.current_location();
+                if let Some(id) = self.niri.notification_popup_under(location) {
+                    self.click_notification(id);
+
+                    // The release must not reach a client either.
+                    self.niri.suppressed_buttons.insert(button_code);
+                    return;
+                }
+            }
 
             let is_overview_open = self.niri.layout.is_overview_open();
 
@@ -4372,6 +4386,8 @@ impl State {
                                 self.niri.cancel_mru();
                             }
                         }
+                    } else if let Some(id) = self.niri.notification_popup_under(pos) {
+                        self.click_notification(id);
                     } else if !tool.is_grabbed() {
                         if under.overview && !mod_down && under.output.is_some() {
                             let (output, pos_within_output) = self.niri.output_under(pos).unwrap();
@@ -5023,6 +5039,8 @@ impl State {
                     self.niri.cancel_mru();
                 }
             }
+        } else if let Some(id) = self.niri.notification_popup_under(pos) {
+            self.click_notification(id);
         } else if !handle.is_grabbed() {
             if under.overview && !mod_down && under.output.is_some() {
                 let (output, pos_within_output) = self.niri.output_under(pos).unwrap();

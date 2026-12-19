@@ -30,10 +30,11 @@ notifications {
 Niri supports the summary and the plain-text body of a notification.
 Markup in a body is shown as it is, and action buttons, icons, images, and sounds are ignored.
 Niri reports this to apps: the only capability in its `GetCapabilities` reply is `body`.
+In particular, niri does not report the `actions` capability, because it shows no action buttons.
 
 An app can replace its notification: the popup keeps its place, shows the new text, and its timeout starts again.
 An app can also close its notification, which removes the popup.
-When a popup expires or its app closes it, niri sends the `NotificationClosed` signal with the reason.
+When a popup expires, its app closes it, or you dismiss it, niri sends the `NotificationClosed` signal with the reason.
 
 Niri matches each notification to a window and marks that window [urgent](./Configuration:-Window-Rules.md#is-urgent), so that you can see which window wants you.
 It looks for a window of the process that sent the notification.
@@ -45,6 +46,33 @@ The focused window is never marked, and the popup shows whether or not a window 
 While the session is locked, a notification still marks its window, but it gets no popup, not even after you unlock.
 
 Niri does not serve notifications when it runs nested in a window, unless the [`dbus-interfaces-in-non-session-instances`](./Configuration:-Debug-Options.md#dbus-interfaces-in-non-session-instances) debug flag is set.
+
+### Clicking and dismissing popups
+
+A click on a popup, with the left mouse button, a touch, or a tablet stylus, does three things:
+
+1. It focuses the window that the notification was matched to, if there is one, as the `focus-window` action does.
+1. It invokes the default action of the notification, if the app offered one, so that the app can show the right content, such as the conversation that a message belongs to.
+   Niri sends the `ActivationToken` signal with a fresh [xdg-activation](https://wayland.app/protocols/xdg-activation-v1) token, and then the `ActionInvoked` signal with the `default` action key.
+   The token lets the app focus a window of its own.
+1. It dismisses the popup.
+
+A popup takes pointer input only within its own area: a click beside a popup goes to whatever is there.
+A click on a popup never reaches the window under it.
+
+Niri invokes only the default action, and only when the notification has one.
+An app that offers a default action only to a server that reports the `actions` capability offers none to niri: a click on a popup of such an app focuses the matched window and dismisses the popup.
+
+The `dismiss-notifications` action dismisses all notifications at once: those that show a popup, and those that wait in the queue for `max-visible`.
+It invokes no default action.
+
+```kdl
+binds {
+    Mod+N { dismiss-notifications; }
+}
+```
+
+You can also run it over IPC with `niri msg action dismiss-notifications`.
 
 ### `off`
 

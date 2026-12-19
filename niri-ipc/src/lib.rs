@@ -1219,6 +1219,8 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         id: u64,
     },
+    /// Dismiss all notifications: those that show a popup and those that wait to show one.
+    DismissNotifications {},
     /// Reload the config file.
     ///
     /// Can be useful for scripts changing the config file, to avoid waiting the small duration for

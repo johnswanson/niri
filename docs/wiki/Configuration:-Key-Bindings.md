@@ -590,6 +590,18 @@ binds {
 The toggle state is combined with the [`off` setting](./Configuration:-Input.md#pointing-devices) in the config: both the config and the toggle must allow the touchpad for it to be enabled.
 The toggle state resets when niri restarts, and applies to newly hot-plugged touchpads.
 
+#### `dismiss-notifications`
+
+<sup>Since: next release</sup>
+
+Dismisses all [notifications](./Configuration:-Notifications.md#clicking-and-dismissing-popups): the popups on screen and the notifications that wait to show one.
+
+```kdl
+binds {
+    Mod+N { dismiss-notifications; }
+}
+```
+
 #### `move-column-to-new-workspace-below`, `move-column-to-new-workspace-above`, `move-window-to-new-workspace-below`, `move-window-to-new-workspace-above`
 
 <sup>Since: next release</sup>

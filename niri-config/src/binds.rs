@@ -548,6 +548,7 @@ pub enum Action {
     ToggleOverview,
     OpenOverview,
     CloseOverview,
+    DismissNotifications,
     #[knuffel(skip)]
     ToggleWindowUrgent(u64),
     #[knuffel(skip)]
@@ -964,6 +965,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::ToggleOverview {} => Self::ToggleOverview,
             niri_ipc::Action::OpenOverview {} => Self::OpenOverview,
             niri_ipc::Action::CloseOverview {} => Self::CloseOverview,
+            niri_ipc::Action::DismissNotifications {} => Self::DismissNotifications,
             niri_ipc::Action::ToggleWindowUrgent { id } => Self::ToggleWindowUrgent(id),
             niri_ipc::Action::SetWindowUrgent { id } => Self::SetWindowUrgent(id),
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
@@ -1504,6 +1506,21 @@ impl FromStr for Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dismiss_notifications_is_a_bind_and_an_ipc_action() {
+        let text = "binds {\n    Mod+N { dismiss-notifications; }\n}";
+        let config = crate::Config::parse_mem(text).unwrap();
+        assert_eq!(
+            config.binds.0[0].action,
+            BoundAction::Press(Action::DismissNotifications)
+        );
+
+        assert_eq!(
+            Action::from(niri_ipc::Action::DismissNotifications {}),
+            Action::DismissNotifications
+        );
+    }
 
     #[test]
     fn parse_xf86_screensaver() {
