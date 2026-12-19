@@ -1050,16 +1050,33 @@ impl<W: LayoutElement> Layout<W> {
         let scrolling_height = height.map(SizeChange::from);
         let id = window.id().clone();
 
-        if let AddWindowTarget::Drawer = target {
-            self.drawer
-                .add_window(window, activate, width, scrolling_height, is_full_width);
-            return self.drawer.output();
-        }
-
         let next_to_location = match target {
             AddWindowTarget::NextTo(next_to) => self.window_location(next_to),
             _ => None,
         };
+
+        // A window that opens next to a Drawer window, such as its dialog, opens in the Drawer.
+        let drawer_next_to = match target {
+            AddWindowTarget::Drawer => Some(None),
+            AddWindowTarget::NextTo(next_to)
+                if matches!(next_to_location, Some(HolderLocation::Drawer)) =>
+            {
+                Some(Some(next_to))
+            }
+            _ => None,
+        };
+        if let Some(next_to) = drawer_next_to {
+            self.drawer.add_window(
+                window,
+                next_to,
+                activate,
+                width,
+                scrolling_height,
+                is_full_width,
+                is_floating,
+            );
+            return self.drawer.output();
+        }
 
         let mon_idx = match &mut self.monitor_set {
             MonitorSet::Normal {

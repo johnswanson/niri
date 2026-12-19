@@ -463,19 +463,28 @@ impl<W: LayoutElement> Drawer<W> {
         }
     }
 
-    /// Adds a newly opened window as a new column of the Drawer.
+    /// Adds a newly opened window to the Drawer.
     ///
-    /// The window is tiled even when it would open floating on a workspace. `activate` decides
-    /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    /// With no `next_to`, the window becomes a new column, even when it would open floating on
+    /// a workspace. `activate` decides whether the window becomes the Drawer's active window; it
+    /// never gives the Drawer focus.
+    ///
+    /// With `next_to`, a window of the Drawer, the new window opens as it does next to a window
+    /// of a workspace. An `is_floating` one, such as a dialog, floats above the Drawer's columns,
+    /// centered on `next_to`, and any other becomes the column after `next_to`. With
+    /// `ActivateWindow::Smart`, it becomes the Drawer's active window only when `next_to` is.
     ///
     /// A window that was told to open fullscreen opens in windowed fullscreen.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn add_window(
         &mut self,
         mut window: W,
+        next_to: Option<&W::Id>,
         activate: ActivateWindow,
         width: Option<PresetSize>,
         height: Option<SizeChange>,
         is_full_width: bool,
+        is_floating: bool,
     ) {
         if window.pending_sizing_mode().is_fullscreen() {
             window.request_windowed_fullscreen(true);
@@ -484,21 +493,28 @@ impl<W: LayoutElement> Drawer<W> {
         let id = window.id().clone();
         let width = self.space.resolve_scrolling_width(&window, width);
 
+        let (target, is_floating) = match next_to {
+            Some(next_to) => (WorkspaceAddWindowTarget::NextTo(next_to), is_floating),
+            None => (WorkspaceAddWindowTarget::Auto, false),
+        };
+
         let tile = self.space.make_tile(window);
         self.enter_output_for_window(tile.window());
 
         self.space.add_tile(
             tile,
-            WorkspaceAddWindowTarget::Auto,
+            target,
             activate,
             width,
             is_full_width,
-            false,
+            is_floating,
             None,
         );
 
-        if let Some(change) = height {
-            self.space.set_window_height(Some(&id), change);
+        if !self.space.is_floating(&id) {
+            if let Some(change) = height {
+                self.space.set_window_height(Some(&id), change);
+            }
         }
     }
 

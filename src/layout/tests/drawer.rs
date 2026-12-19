@@ -2194,3 +2194,165 @@ fn set_column_width_proportion_is_of_the_drawer_width() {
     // (640 - 3 * 16) / 2. Half of the 1280 px output would be 600.
     assert_eq!(drawer_window_widths(&layout), [296]);
 }
+
+fn add_dialog(id: usize, parent_id: usize) -> Op {
+    Op::AddWindowNextTo {
+        params: TestWindowParams {
+            parent_id: Some(parent_id),
+            is_floating: true,
+            ..TestWindowParams::new(id)
+        },
+        next_to_id: parent_id,
+    }
+}
+
+fn drawer_floating_ids(layout: &Layout<TestWindow>) -> Vec<usize> {
+    let floating = layout.drawer().space().floating();
+    floating.tiles().map(|tile| *tile.window().id()).collect()
+}
+
+#[test]
+fn dialog_of_drawer_window_floats_in_the_drawer_centered_on_its_parent() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        add_window_to_drawer(1),
+        Op::Communicate(1),
+        Op::CompleteAnimations,
+        add_dialog(2, 1),
+        Op::Communicate(2),
+        Op::CompleteAnimations,
+    ]);
+
+    assert_eq!(drawer_window_ids(&layout), [1, 2]);
+    assert_eq!(workspace_window_ids(&layout), [] as [usize; 0]);
+    assert_eq!(drawer_columns(&layout), [[1]]);
+    assert_eq!(drawer_floating_ids(&layout), [2]);
+
+    // The Drawer is 427 wide and 720 tall. Its window is 395 by 688, one 16 px gap inside it, so
+    // the center of the window is at (213.5, 360) in the Drawer. The dialog is 100 by 200, and
+    // its position is rounded to physical pixels.
+    let (_, pos) = layout
+        .drawer()
+        .space()
+        .floating()
+        .tiles_with_render_positions()
+        .next()
+        .unwrap();
+    assert_eq!(pos, Point::from((164., 260.)));
+}
+
+#[test]
+fn dialog_of_focused_drawer_window_takes_focus() {
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(&mut layout, [Op::FocusDrawerToggle]);
+    assert_eq!(focused_id(&layout), Some(2));
+
+    check_ops_on_layout(&mut layout, [add_dialog(5, 2)]);
+    assert!(layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(5));
+}
+
+#[test]
+fn dialog_of_unfocused_drawer_window_takes_no_focus() {
+    // The Drawer has focus, and the parent is not its active window.
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(&mut layout, [Op::FocusDrawerToggle, add_dialog(5, 1)]);
+    assert_eq!(drawer_floating_ids(&layout), [5]);
+    assert!(layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(2));
+
+    // The workspace has focus: the dialog becomes the Drawer's active window, and focus stays on
+    // the workspace.
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, add_dialog(5, 2)]);
+    assert_eq!(drawer_floating_ids(&layout), [5]);
+    assert!(!layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(4));
+    assert_eq!(
+        layout.drawer().active_window().map(|win| *win.id()),
+        Some(5)
+    );
+}
+
+#[test]
+fn closing_a_drawer_dialog_returns_focus_to_its_parent() {
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(
+        &mut layout,
+        [Op::FocusDrawerToggle, add_dialog(5, 2), Op::CloseWindow(5)],
+    );
+
+    assert!(layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(2));
+    assert_eq!(drawer_floating_ids(&layout), [] as [usize; 0]);
+}
+
+#[test]
+fn drawer_dialog_is_shown_and_hidden_with_the_drawer() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        Op::SetColumnWidth(SizeChange::SetProportion(100.)),
+        add_window_to_drawer(2),
+        Op::OpenDrawer,
+        Op::Communicate(1),
+        Op::Communicate(2),
+        Op::CompleteAnimations,
+        add_dialog(3, 2),
+        Op::Communicate(3),
+        Op::CompleteAnimations,
+    ]);
+    let output = output(&layout, 1);
+    let hit = |layout: &Layout<TestWindow>, pos| {
+        layout
+            .window_under(&output, pos)
+            .map(|(win, _hit)| *win.id())
+    };
+
+    // The Drawer starts at x = 853, and the dialog covers (164, 260) to (264, 460) in it.
+    let over_dialog = Point::from((1066., 360.));
+    let beside_dialog = Point::from((1000., 360.));
+
+    assert_eq!(output_window_ids(&layout, 1), [1, 2, 3]);
+    assert_eq!(hit(&layout, over_dialog), Some(3));
+    assert_eq!(hit(&layout, beside_dialog), Some(2));
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(output_window_ids(&layout, 1), [1]);
+    assert_eq!(hit(&layout, over_dialog), Some(1));
+
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+    assert_eq!(output_window_ids(&layout, 1), [1, 2, 3]);
+    assert_eq!(hit(&layout, over_dialog), Some(3));
+}
+
+#[test]
+fn tiled_child_of_drawer_window_opens_as_the_next_drawer_column() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        add_window(9),
+        add_window_to_drawer(1),
+        add_window_to_drawer(2),
+        Op::FocusDrawerToggle,
+        Op::FocusColumnLeft,
+        Op::AddWindowNextTo {
+            params: TestWindowParams {
+                parent_id: Some(1),
+                ..TestWindowParams::new(3)
+            },
+            next_to_id: 1,
+        },
+    ]);
+
+    assert_eq!(drawer_columns(&layout), [[1], [3], [2]]);
+    assert_eq!(workspace_window_ids(&layout), [9]);
+    assert_eq!(drawer_floating_ids(&layout), [] as [usize; 0]);
+}
+
+#[test]
+fn drawer_dialog_works_without_outputs() {
+    let layout = check_ops([add_window_to_drawer(1), add_dialog(2, 1), Op::AddOutput(1)]);
+
+    assert_eq!(drawer_columns(&layout), [[1]]);
+    assert_eq!(drawer_floating_ids(&layout), [2]);
+}
