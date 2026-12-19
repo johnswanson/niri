@@ -21,6 +21,7 @@ use niri::cli::{Cli, CompletionShell, Sub};
 use niri::dbus;
 use niri::ipc::client::handle_msg;
 use niri::niri::State;
+use niri::render_helpers::background_image;
 use niri::utils::spawning::{
     run_spawnserver, set_cloexec, store_and_increase_nofile_rlimit, CHILD_DISPLAY, CHILD_ENV,
     REMOVE_ENV_RUST_BACKTRACE, REMOVE_ENV_RUST_LIB_BACKTRACE,
@@ -114,7 +115,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Sub::Validate { config } => {
                 tracy_client::Client::start();
 
-                config_path(config).load().config?;
+                let config = config_path(config).load().config?;
+
+                // An image that cannot be loaded does not make the config invalid: niri falls
+                // back to the background color.
+                for path in config.workspace_backgrounds.paths() {
+                    if let Err(err) = background_image::decode(path) {
+                        warn!("background image {path:?} cannot be loaded: {err:#}");
+                    }
+                }
+
                 info!("config is valid");
                 return Ok(());
             }

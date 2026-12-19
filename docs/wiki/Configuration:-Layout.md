@@ -561,6 +561,8 @@ layout {
 }
 ```
 
+To draw an image over this color, see [`workspace-backgrounds`](./Configuration:-Miscellaneous.md#workspace-backgrounds).
+
 You can also set the color per-output [in the output config](./Configuration:-Outputs.md#layout-config-overrides).
 
 ### `fullscreen-backdrop-color`

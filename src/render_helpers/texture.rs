@@ -90,6 +90,15 @@ impl<T: Texture> TextureBuffer<T> {
         &self.texture
     }
 
+    /// Returns this buffer with the element id replaced by `id`.
+    ///
+    /// Elements that are on screen at the same time must have different ids. This lets one
+    /// texture be drawn in several places.
+    pub fn with_id(mut self, id: Id) -> Self {
+        self.id = id;
+        self
+    }
+
     pub fn texture_scale(&self) -> Scale<f64> {
         self.scale
     }

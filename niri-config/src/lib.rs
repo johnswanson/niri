@@ -44,6 +44,7 @@ pub mod recent_windows;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
+pub mod workspace_backgrounds;
 
 pub use crate::animations::{Animation, Animations};
 pub use crate::appearance::*;
@@ -65,6 +66,7 @@ pub use crate::window_rule::{
     FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
+pub use crate::workspace_backgrounds::{BackgroundImagePath, WorkspaceBackgrounds};
 
 const RECURSION_LIMIT: u8 = 10;
 
@@ -78,6 +80,7 @@ pub struct Config {
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
+    pub workspace_backgrounds: WorkspaceBackgrounds,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -250,6 +253,13 @@ where
                 "screenshot-path" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().screenshot_path = part;
+                }
+
+                // A later section replaces the whole list, so that an included file can be
+                // overridden without the lists of the two files running together.
+                "workspace-backgrounds" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().workspace_backgrounds = part;
                 }
 
                 "layout" => {
@@ -1150,6 +1160,76 @@ mod tests {
     }
 
     #[test]
+    fn parse_workspace_backgrounds() {
+        // No section, and an empty section, both mean no images.
+        assert_debug_snapshot!(do_parse("").workspace_backgrounds, @"
+        WorkspaceBackgrounds {
+            images: [],
+        }
+        ");
+        assert_debug_snapshot!(do_parse("workspace-backgrounds {}").workspace_backgrounds, @"
+        WorkspaceBackgrounds {
+            images: [],
+        }
+        ");
+
+        // The same path may be listed more than once, and the order is kept.
+        let parsed = do_parse(
+            r#"
+            workspace-backgrounds {
+                image "/a.png"
+                image "b.jpg"
+                image "/a.png"
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.workspace_backgrounds, @r#"
+        WorkspaceBackgrounds {
+            images: [
+                BackgroundImagePath(
+                    "/a.png",
+                ),
+                BackgroundImagePath(
+                    "b.jpg",
+                ),
+                BackgroundImagePath(
+                    "/a.png",
+                ),
+            ],
+        }
+        "#);
+    }
+
+    #[test]
+    fn parse_workspace_backgrounds_errors() {
+        assert_parse_error(
+            r#"workspace-backgrounds { image; }"#,
+            "additional argument `images` is required",
+        );
+        assert_parse_error(
+            r#"workspace-backgrounds { image ""; }"#,
+            "image path must not be empty",
+        );
+        assert_parse_error(r#"workspace-backgrounds { image 1; }"#, "expected string");
+        assert_parse_error(
+            r#"workspace-backgrounds { image "/a.png" "/b.png"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"workspace-backgrounds { picture "/a.png"; }"#,
+            "unexpected node `picture`",
+        );
+        assert_parse_error(r#"workspace-backgrounds "/a.png""#, "unexpected argument");
+        assert_parse_error(
+            r#"
+            workspace-backgrounds { image "/a.png"; }
+            workspace-backgrounds { image "/b.png"; }
+            "#,
+            "duplicate node `workspace-backgrounds`",
+        );
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"
@@ -1329,6 +1409,11 @@ mod tests {
             }
 
             screenshot-path "~/Screenshots/screenshot.png"
+
+            workspace-backgrounds {
+                image "/usr/share/backgrounds/one.png"
+                image "pictures/two.jpg"
+            }
 
             clipboard {
                 disable-primary
@@ -2022,6 +2107,16 @@ mod tests {
                     "~/Screenshots/screenshot.png",
                 ),
             ),
+            workspace_backgrounds: WorkspaceBackgrounds {
+                images: [
+                    BackgroundImagePath(
+                        "/usr/share/backgrounds/one.png",
+                    ),
+                    BackgroundImagePath(
+                        "pictures/two.jpg",
+                    ),
+                ],
+            },
             clipboard: Clipboard {
                 disable_primary: true,
             },
