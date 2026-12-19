@@ -7,7 +7,7 @@ use std::time::Duration;
 use niri_config::Config;
 use ordered_float::NotNan;
 use pangocairo::cairo::{self, ImageSurface};
-use pangocairo::pango::FontDescription;
+use pangocairo::pango::{glib, FontDescription};
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::output::Output;
@@ -28,12 +28,21 @@ pub struct ConfigErrorNotification {
     state: State,
     buffers: RefCell<HashMap<NotNan<f64>, Option<TextureBuffer<GlesTexture>>>>,
 
-    // If set, this is a "Created config at {path}" notification. If unset, this is a config error
-    // notification.
-    created_path: Option<PathBuf>,
+    content: Content,
 
     clock: Clock,
     config: Rc<RefCell<Config>>,
+}
+
+/// What the notification says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Content {
+    /// The config file failed to parse.
+    ConfigError,
+    /// A default config file was created at this path.
+    Created(PathBuf),
+    /// The background image at this path failed to load.
+    BackgroundImageError(PathBuf),
 }
 
 enum State {
@@ -48,7 +57,7 @@ impl ConfigErrorNotification {
         Self {
             state: State::Hidden,
             buffers: RefCell::new(HashMap::new()),
-            created_path: None,
+            content: Content::ConfigError,
             clock,
             config,
         }
@@ -65,28 +74,46 @@ impl ConfigErrorNotification {
         )
     }
 
-    pub fn show_created(&mut self, created_path: &Path) {
-        if self.created_path.as_deref() != Some(created_path) {
-            self.created_path = Some(created_path.to_owned());
+    fn set_content(&mut self, content: Content) {
+        if self.content != content {
+            self.content = content;
             self.buffers.borrow_mut().clear();
         }
+    }
+
+    pub fn show_created(&mut self, created_path: &Path) {
+        self.set_content(Content::Created(created_path.to_owned()));
 
         self.state = State::Showing(self.animation(0., 1.));
     }
 
     pub fn show(&mut self) {
-        let c = self.config.borrow();
-        if c.config_notification.disable_failed {
+        self.show_error(Content::ConfigError);
+    }
+
+    /// Shows a notice that the background image at `path` failed to load.
+    pub fn show_background_image_error(&mut self, path: &Path) {
+        self.show_error(Content::BackgroundImageError(path.to_owned()));
+    }
+
+    fn show_error(&mut self, content: Content) {
+        if self.config.borrow().config_notification.disable_failed {
             return;
         }
 
-        if self.created_path.is_some() {
-            self.created_path = None;
-            self.buffers.borrow_mut().clear();
-        }
+        self.set_content(content);
 
         // Show from scratch even if already showing to bring attention.
         self.state = State::Showing(self.animation(0., 1.));
+    }
+
+    /// The text of the notification without markup, or `None` when no notification is shown.
+    pub fn shown_text(&self) -> Option<String> {
+        if matches!(self.state, State::Hidden) {
+            return None;
+        }
+
+        Some(self.content.text(false))
     }
 
     pub fn hide(&mut self) {
@@ -102,7 +129,7 @@ impl ConfigErrorNotification {
             State::Hidden => (),
             State::Showing(anim) => {
                 if anim.is_done() {
-                    let duration = if self.created_path.is_some() {
+                    let duration = if matches!(self.content, Content::Created(_)) {
                         // Make this quite a bit longer because it comes with a monitor modeset
                         // (can take a while) and an important hotkeys popup diverting the
                         // attention.
@@ -141,12 +168,12 @@ impl ConfigErrorNotification {
 
         let scale = output.current_scale().fractional_scale();
         let output_size = output_size(output);
-        let path = self.created_path.as_deref();
+        let content = &self.content;
 
         let mut buffers = self.buffers.borrow_mut();
         let buffer = buffers
             .entry(NotNan::new(scale).unwrap())
-            .or_insert_with(move || render(renderer.as_gles_renderer(), scale, path).ok());
+            .or_insert_with(move || render(renderer.as_gles_renderer(), scale, content).ok());
         let buffer = buffer.clone()?;
 
         let size = buffer.logical_size();
@@ -177,20 +204,16 @@ impl ConfigErrorNotification {
 fn render(
     renderer: &mut GlesRenderer,
     scale: f64,
-    created_path: Option<&Path>,
+    content: &Content,
 ) -> anyhow::Result<TextureBuffer<GlesTexture>> {
     let _span = tracy_client::span!("config_error_notification::render");
 
     let padding: i32 = to_physical_precise_round(scale, PADDING);
 
-    let mut text = error_text(true);
-    let mut border_color = (1., 0.3, 0.3);
-    if let Some(path) = created_path {
-        text = format!(
-            "Created a default config file at \
-             <span face='monospace' bgcolor='#000000'>{path:?}</span>",
-        );
-        border_color = (0.5, 1., 0.5);
+    let text = content.text(true);
+    let border_color = match content {
+        Content::Created(_) => (0.5, 1., 0.5),
+        Content::ConfigError | Content::BackgroundImageError(_) => (1., 0.3, 0.3),
     };
 
     let mut font = FontDescription::from_string(FONT);
@@ -247,12 +270,76 @@ fn render(
     Ok(buffer)
 }
 
-pub fn error_text(markup: bool) -> String {
-    let command = if markup {
+impl Content {
+    fn text(&self, markup: bool) -> String {
+        match self {
+            Content::ConfigError => error_text(markup),
+            Content::Created(path) => {
+                let path = format_path(path, markup);
+                format!("Created a default config file at {path}")
+            }
+            Content::BackgroundImageError(path) => background_image_error_text(path, markup),
+        }
+    }
+}
+
+fn format_path(path: &Path, markup: bool) -> String {
+    let path = format!("{path:?}");
+    if markup {
+        let path = glib::markup_escape_text(&path);
+        format!("<span face='monospace' bgcolor='#000000'>{path}</span>")
+    } else {
+        path
+    }
+}
+
+fn format_command(markup: bool) -> &'static str {
+    if markup {
         "<span face='monospace' bgcolor='#000000'>niri validate</span>"
     } else {
         "niri validate"
-    };
+    }
+}
+
+/// The text of the notice for a background image that failed to load.
+pub fn background_image_error_text(path: &Path, markup: bool) -> String {
+    let path = format_path(path, markup);
+    let command = format_command(markup);
+    format!("Failed to load the background image {path}. Please run {command} to see the error.")
+}
+
+pub fn error_text(markup: bool) -> String {
+    let command = format_command(markup);
 
     format!("Failed to parse the config file. Please run {command} to see the errors.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_image_error_names_the_image() {
+        let path = Path::new("/home/me/pictures/a&b.png");
+
+        assert_eq!(
+            background_image_error_text(path, false),
+            "Failed to load the background image \"/home/me/pictures/a&b.png\". \
+             Please run niri validate to see the error.",
+        );
+
+        // With markup, the characters that are special in markup are escaped.
+        let markup = background_image_error_text(path, true);
+        assert!(
+            markup.contains("&quot;/home/me/pictures/a&amp;b.png&quot;"),
+            "{markup}"
+        );
+    }
+
+    #[test]
+    fn background_image_error_differs_from_the_parse_error() {
+        let path = Path::new("/a.png");
+        assert_ne!(background_image_error_text(path, false), error_text(false));
+        assert!(!background_image_error_text(path, false).contains("parse"));
+    }
 }

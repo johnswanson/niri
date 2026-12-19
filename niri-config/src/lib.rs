@@ -45,6 +45,7 @@ pub mod recent_windows;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
+pub mod workspace_backgrounds;
 
 pub use crate::animations::{Animation, Animations};
 pub use crate::appearance::*;
@@ -67,6 +68,7 @@ pub use crate::window_rule::{
     FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
+pub use crate::workspace_backgrounds::{BackgroundImagePath, WorkspaceBackgrounds};
 
 const RECURSION_LIMIT: u8 = 10;
 
@@ -80,6 +82,7 @@ pub struct Config {
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
+    pub workspace_backgrounds: WorkspaceBackgrounds,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -254,6 +257,13 @@ where
                 "screenshot-path" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().screenshot_path = part;
+                }
+
+                // A later section replaces the whole list, so that an included file can be
+                // overridden without the lists of the two files running together.
+                "workspace-backgrounds" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().workspace_backgrounds = part;
                 }
 
                 "layout" => {
@@ -1154,6 +1164,188 @@ mod tests {
     }
 
     #[test]
+    fn parse_workspace_backgrounds() {
+        // No section, and an empty section, both mean no images.
+        assert_debug_snapshot!(do_parse("").workspace_backgrounds, @"
+        WorkspaceBackgrounds {
+            images: [],
+        }
+        ");
+        assert_debug_snapshot!(do_parse("workspace-backgrounds {}").workspace_backgrounds, @"
+        WorkspaceBackgrounds {
+            images: [],
+        }
+        ");
+
+        // The same path may be listed more than once, and the order is kept.
+        let parsed = do_parse(
+            r#"
+            workspace-backgrounds {
+                image "/a.png"
+                image "b.jpg"
+                image "/a.png"
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.workspace_backgrounds, @r#"
+        WorkspaceBackgrounds {
+            images: [
+                BackgroundImagePath(
+                    "/a.png",
+                ),
+                BackgroundImagePath(
+                    "b.jpg",
+                ),
+                BackgroundImagePath(
+                    "/a.png",
+                ),
+            ],
+        }
+        "#);
+    }
+
+    #[test]
+    fn parse_workspace_background_crossfade() {
+        assert_debug_snapshot!(do_parse("").animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Easing(
+                    EasingParams {
+                        duration_ms: 400,
+                        curve: EaseOutCubic,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    duration-ms 1000
+                    curve "linear"
+                }
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Easing(
+                    EasingParams {
+                        duration_ms: 1000,
+                        curve: Linear,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    spring damping-ratio=1.0 stiffness=500 epsilon=0.001
+                }
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.animations.workspace_background_crossfade, @"
+        WorkspaceBackgroundCrossfadeAnim(
+            Animation {
+                off: false,
+                kind: Spring(
+                    SpringParams {
+                        damping_ratio: 1.0,
+                        stiffness: 500,
+                        epsilon: 0.001,
+                    },
+                ),
+            },
+        )
+        ");
+
+        let parsed = do_parse("animations { workspace-background-crossfade { off; }; }");
+        assert!(parsed.animations.workspace_background_crossfade.0.off);
+    }
+
+    #[test]
+    fn parse_workspace_background_crossfade_errors() {
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { duration-ms "long"; }; }"#,
+            "found string",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { duration-ms -5; }; }"#,
+            "invalid digit found in string",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { curve "wobbly"; }; }"#,
+            "unexpected animation curve `wobbly`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { speed 2; }; }"#,
+            "unexpected node `speed`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { spring stiffness=500; }; }"#,
+            "property `damping-ratio` is required",
+        );
+        assert_parse_error(
+            r#"
+            animations {
+                workspace-background-crossfade {
+                    duration-ms 100
+                    spring damping-ratio=1.0 stiffness=500 epsilon=0.001
+                }
+            }
+            "#,
+            "cannot set both spring and easing parameters at once",
+        );
+        // The crossfade has no shader.
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade { custom-shader "void main() {}"; }; }"#,
+            "unexpected node `custom-shader`",
+        );
+        assert_parse_error(
+            r#"animations { workspace-background-crossfade 100; }"#,
+            "no arguments expected for this node",
+        );
+    }
+
+    #[test]
+    fn parse_workspace_backgrounds_errors() {
+        assert_parse_error(
+            r#"workspace-backgrounds { image; }"#,
+            "additional argument `images` is required",
+        );
+        assert_parse_error(
+            r#"workspace-backgrounds { image ""; }"#,
+            "image path must not be empty",
+        );
+        assert_parse_error(r#"workspace-backgrounds { image 1; }"#, "expected string");
+        assert_parse_error(
+            r#"workspace-backgrounds { image "/a.png" "/b.png"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"workspace-backgrounds { picture "/a.png"; }"#,
+            "unexpected node `picture`",
+        );
+        assert_parse_error(r#"workspace-backgrounds "/a.png""#, "unexpected argument");
+        assert_parse_error(
+            r#"
+            workspace-backgrounds { image "/a.png"; }
+            workspace-backgrounds { image "/b.png"; }
+            "#,
+            "duplicate node `workspace-backgrounds`",
+        );
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"
@@ -1334,6 +1526,11 @@ mod tests {
 
             screenshot-path "~/Screenshots/screenshot.png"
 
+            workspace-backgrounds {
+                image "/usr/share/backgrounds/one.png"
+                image "pictures/two.jpg"
+            }
+
             clipboard {
                 disable-primary
             }
@@ -1370,6 +1567,11 @@ mod tests {
                 }
 
                 drawer-close { off; }
+
+                workspace-background-crossfade {
+                    duration-ms 250
+                    curve "ease-out-quad"
+                }
             }
 
             gestures {
@@ -1471,6 +1673,7 @@ mod tests {
 
             notifications {
                 default-timeout-ms 7000
+                max-visible 3
             }
 
             drawer {
@@ -2042,6 +2245,16 @@ mod tests {
                     "~/Screenshots/screenshot.png",
                 ),
             ),
+            workspace_backgrounds: WorkspaceBackgrounds {
+                images: [
+                    BackgroundImagePath(
+                        "/usr/share/backgrounds/one.png",
+                    ),
+                    BackgroundImagePath(
+                        "pictures/two.jpg",
+                    ),
+                ],
+            },
             clipboard: Clipboard {
                 disable_primary: true,
             },
@@ -2210,6 +2423,17 @@ mod tests {
                                 damping_ratio: 1.0,
                                 stiffness: 800,
                                 epsilon: 0.0001,
+                            },
+                        ),
+                    },
+                ),
+                workspace_background_crossfade: WorkspaceBackgroundCrossfadeAnim(
+                    Animation {
+                        off: false,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 250,
+                                curve: EaseOutQuad,
                             },
                         ),
                     },
@@ -3171,6 +3395,7 @@ mod tests {
             notifications: Notifications {
                 off: false,
                 default_timeout_ms: 7000,
+                max_visible: 3,
             },
             drawer: Drawer {
                 edge: Left,

@@ -26,6 +26,7 @@ pub struct Animations {
     pub recent_windows_close: RecentWindowsCloseAnim,
     pub drawer_open: DrawerOpenAnim,
     pub drawer_close: DrawerCloseAnim,
+    pub workspace_background_crossfade: WorkspaceBackgroundCrossfadeAnim,
 }
 
 impl Default for Animations {
@@ -46,6 +47,7 @@ impl Default for Animations {
             recent_windows_close: Default::default(),
             drawer_open: Default::default(),
             drawer_close: Default::default(),
+            workspace_background_crossfade: Default::default(),
         }
     }
 }
@@ -84,6 +86,8 @@ pub struct AnimationsPart {
     pub drawer_open: Option<DrawerOpenAnim>,
     #[knuffel(child)]
     pub drawer_close: Option<DrawerCloseAnim>,
+    #[knuffel(child)]
+    pub workspace_background_crossfade: Option<WorkspaceBackgroundCrossfadeAnim>,
 }
 
 impl MergeWith<AnimationsPart> for Animations {
@@ -112,6 +116,7 @@ impl MergeWith<AnimationsPart> for Animations {
             recent_windows_close,
             drawer_open,
             drawer_close,
+            workspace_background_crossfade,
         );
     }
 }
@@ -428,6 +433,21 @@ impl Default for DrawerCloseAnim {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkspaceBackgroundCrossfadeAnim(pub Animation);
+
+impl Default for WorkspaceBackgroundCrossfadeAnim {
+    fn default() -> Self {
+        Self(Animation {
+            off: false,
+            kind: Kind::Easing(EasingParams {
+                duration_ms: 400,
+                curve: Curve::EaseOutCubic,
+            }),
+        })
+    }
+}
+
 impl<S> knuffel::Decode<S> for WorkspaceSwitchAnim
 where
     S: knuffel::traits::ErrorSpan,
@@ -654,6 +674,21 @@ where
 }
 
 impl<S> knuffel::Decode<S> for DrawerCloseAnim
+where
+    S: knuffel::traits::ErrorSpan,
+{
+    fn decode_node(
+        node: &knuffel::ast::SpannedNode<S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        let default = Self::default().0;
+        Ok(Self(Animation::decode_node(node, ctx, default, |_, _| {
+            Ok(false)
+        })?))
+    }
+}
+
+impl<S> knuffel::Decode<S> for WorkspaceBackgroundCrossfadeAnim
 where
     S: knuffel::traits::ErrorSpan,
 {

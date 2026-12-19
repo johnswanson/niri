@@ -157,7 +157,7 @@ use crate::layer::mapped::LayerSurfaceRenderElement;
 use crate::layer::MappedLayer;
 use crate::layout::drawer::{DrawerHit, DrawerRenderElement};
 use crate::layout::tile::TileRenderElement;
-use crate::layout::workspace::{Workspace, WorkspaceId};
+use crate::layout::workspace::{Workspace, WorkspaceBackgroundRenderElement, WorkspaceId};
 use crate::layout::{
     HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
 };
@@ -179,8 +179,8 @@ use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
-    encompassing_geo, render_to_encompassing_texture, render_to_shm, render_to_texture,
-    render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
+    background_image, encompassing_geo, render_to_encompassing_texture, render_to_shm,
+    render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
@@ -1779,6 +1779,18 @@ impl State {
         }
 
         self.niri.layout.update_config(&config);
+
+        let old_background_images = self.niri.layout.background_images().to_vec();
+        let failed_background_image = load_background_images(&mut self.niri.layout, &config);
+        if let Some(path) = failed_background_image {
+            self.niri
+                .config_error_notification
+                .show_background_image_error(&path);
+        }
+        if self.niri.layout.background_images() != old_background_images {
+            self.niri.queue_redraw_all();
+        }
+
         for mapped in self.niri.mapped_layer_surfaces.values_mut() {
             mapped.update_config(&config);
         }
@@ -2058,6 +2070,8 @@ impl State {
         // due to the SDL2 bug... I don't imagine clients are prepared for the xdg-decoration
         // global suddenly appearing? Either way, right now it's live-reloaded in a sense that new
         // clients will use the new xdg-decoration setting.
+
+        self.notifications_config_changed();
 
         self.niri.queue_redraw_all();
     }
@@ -2707,7 +2721,8 @@ impl Niri {
         animation_clock.set_rate(rate);
         animation_clock.set_complete_instantly(config_.animations.off);
 
-        let layout = Layout::new(animation_clock.clone(), &config_);
+        let mut layout = Layout::new(animation_clock.clone(), &config_);
+        let failed_background_image = load_background_images(&mut layout, &config_);
 
         let (blocker_cleared_tx, blocker_cleared_rx) = mpsc::channel();
 
@@ -2890,8 +2905,11 @@ impl Niri {
 
         let screenshot_ui = ScreenshotUi::new(animation_clock.clone(), config.clone());
         let window_mru_ui = WindowMruUi::new(config.clone());
-        let config_error_notification =
+        let mut config_error_notification =
             ConfigErrorNotification::new(animation_clock.clone(), config.clone());
+        if let Some(path) = failed_background_image {
+            config_error_notification.show_background_image_error(&path);
+        }
 
         let mut hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
         if !config_.hotkey_overlay.skip_at_startup {
@@ -2899,6 +2917,8 @@ impl Niri {
         }
 
         let exit_confirm_dialog = ExitConfirmDialog::new(animation_clock.clone(), config.clone());
+
+        let notifications = NotificationState::new(&config_.notifications);
 
         #[cfg(feature = "dbus")]
         let global_shortcuts = GlobalShortcutsPortalBinds::new();
@@ -3145,7 +3165,7 @@ impl Niri {
             global_shortcuts_portal_binds: global_shortcuts,
 
             window_mru_ui,
-            notifications: NotificationState::default(),
+            notifications,
             pending_mru_commit: None,
 
             pick_window: None,
@@ -4823,7 +4843,7 @@ impl Niri {
                 state.xray.workspaces.clear();
                 let mon = self.layout.monitor_for_output(out).unwrap();
                 for (ws, geo) in mon.workspaces_with_render_geo() {
-                    let bg_color = ws.render_background().color();
+                    let bg_color = ws.background_color();
                     state.xray.workspaces.push((geo, bg_color));
                 }
                 state.xray.backdrop_color = state.backdrop_buffer.color();
@@ -5162,7 +5182,7 @@ impl Niri {
 
             // We don't expect more than one workspace when render_above_top_layer().
             if let Some((ws, _geo)) = mon.workspaces_with_render_geo().next() {
-                push(ws.render_background().into());
+                ws.render_background(ctx.renderer, &mut |elem| push(elem.into()));
             }
         } else {
             push_popups_from_layer!(Layer::Top);
@@ -5213,7 +5233,7 @@ impl Niri {
                 push_normal_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
                 push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
-                process!(geo)(ws.render_background());
+                ws.render_background(ctx.renderer, process!(geo));
             }
         }
 
@@ -8115,6 +8135,27 @@ impl ClientState {
     }
 }
 
+/// Loads the background images that the config lists and gives them to the layout.
+///
+/// Images that are already loaded and whose files did not change are kept. Returns the path of
+/// the first image that failed to load, if any did.
+fn load_background_images(layout: &mut Layout<Mapped>, config: &Config) -> Option<PathBuf> {
+    let _span = tracy_client::span!("load_background_images");
+
+    let images = background_image::load_all(
+        config.workspace_backgrounds.paths(),
+        layout.background_images(),
+    );
+    let failed = images
+        .iter()
+        .find(|image| image.error().is_some())
+        .map(|image| image.path().to_owned());
+
+    layout.set_background_images(images);
+
+    failed
+}
+
 fn scale_relocate_crop<E: Element>(
     elem: E,
     output_scale: Scale<f64>,
@@ -8157,9 +8198,10 @@ niri_render_elements! {
         RelocatedLayerSurface = CropRenderElement<RelocateRenderElement<RescaleRenderElement<
             LayerSurfaceRenderElement<R>
         >>>,
-        RelocatedColor = CropRenderElement<RelocateRenderElement<RescaleRenderElement<
-            SolidColorRenderElement
-        >>>,
+        WorkspaceBackground = WorkspaceBackgroundRenderElement,
+        RelocatedWorkspaceBackground = CropRenderElement<RelocateRenderElement<
+            RescaleRenderElement<WorkspaceBackgroundRenderElement>
+        >>,
         Pointer = PointerRenderElements<R>,
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,

@@ -4,6 +4,7 @@ use crate::utils::MergeWith;
 pub struct Notifications {
     pub off: bool,
     pub default_timeout_ms: u32,
+    pub max_visible: u32,
 }
 
 impl Default for Notifications {
@@ -11,6 +12,7 @@ impl Default for Notifications {
         Self {
             off: false,
             default_timeout_ms: 5000,
+            max_visible: 5,
         }
     }
 }
@@ -23,6 +25,8 @@ pub struct NotificationsPart {
     pub off: bool,
     #[knuffel(child, unwrap(argument))]
     pub default_timeout_ms: Option<u32>,
+    #[knuffel(child, unwrap(argument))]
+    pub max_visible: Option<u32>,
 }
 
 impl MergeWith<NotificationsPart> for Notifications {
@@ -32,7 +36,7 @@ impl MergeWith<NotificationsPart> for Notifications {
             self.off = false;
         }
 
-        merge_clone!((self, part), default_timeout_ms);
+        merge_clone!((self, part), default_timeout_ms, max_visible);
     }
 }
 
@@ -66,6 +70,7 @@ mod tests {
         Notifications {
             off: false,
             default_timeout_ms: 5000,
+            max_visible: 5,
         }
         ");
     }
@@ -84,6 +89,7 @@ mod tests {
         Notifications {
             off: true,
             default_timeout_ms: 8000,
+            max_visible: 5,
         }
         ");
     }
@@ -95,6 +101,7 @@ mod tests {
         Notifications {
             off: false,
             default_timeout_ms: 5000,
+            max_visible: 5,
         }
         ");
     }
@@ -115,5 +122,46 @@ mod tests {
     fn reject_unknown_key() {
         let err = parse_error("notifications { volume 3; }");
         assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × unexpected node `volume`\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn parse_max_visible() {
+        assert_debug_snapshot!(do_parse("notifications { max-visible 3; }"), @"
+        Notifications {
+            off: false,
+            default_timeout_ms: 5000,
+            max_visible: 3,
+        }
+        ");
+    }
+
+    #[test]
+    fn parse_max_visible_zero() {
+        // Zero is no limit.
+        assert_debug_snapshot!(do_parse("notifications { max-visible 0; }"), @"
+        Notifications {
+            off: false,
+            default_timeout_ms: 5000,
+            max_visible: 0,
+        }
+        ");
+    }
+
+    #[test]
+    fn reject_negative_max_visible() {
+        let err = parse_error("notifications { max-visible -1; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × invalid digit found in string\n  ╰─▶ invalid digit found in string\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_fractional_max_visible() {
+        let err = parse_error("notifications { max-visible 2.5; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected string scalar, found decimal\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_max_visible_without_a_value() {
+        let err = parse_error("notifications { max-visible; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × additional argument `max_visible` is required\n] }, includes: [] }""#);
     }
 }

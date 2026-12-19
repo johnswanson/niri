@@ -70,6 +70,11 @@ animations {
     drawer-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
     }
+
+    workspace-background-crossfade {
+        duration-ms 400
+        curve "ease-out-cubic"
+    }
 }
 ```
 
@@ -472,6 +477,34 @@ The slide-out animation of the [Drawer](./Configuration:-Drawer.md) when it clos
 animations {
     drawer-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
+    }
+}
+```
+
+#### `workspace-background-crossfade`
+
+<sup>Since: next release</sup>
+
+The crossfade between two [workspace background images](./Configuration:-Miscellaneous.md#workspace-backgrounds).
+
+It runs when the image of a workspace changes while the workspace stays on its output: when the workspace moves to another position, and when a config reload changes the list of images.
+A workspace that is new on an output shows its image at once.
+
+```kdl
+animations {
+    workspace-background-crossfade {
+        duration-ms 400
+        curve "ease-out-cubic"
+    }
+}
+```
+
+With `off`, the image changes at once.
+
+```kdl
+animations {
+    workspace-background-crossfade {
+        off
     }
 }
 ```

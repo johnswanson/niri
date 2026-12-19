@@ -328,7 +328,7 @@ impl<W: LayoutElement> Monitor<W> {
         let ws = Workspace::new(output.clone(), clock.clone(), options.clone());
         workspaces.push(ws);
 
-        Self {
+        let mut monitor = Self {
             output_name: output.name(),
             output,
             scale,
@@ -347,6 +347,17 @@ impl<W: LayoutElement> Monitor<W> {
             base_options,
             options,
             layout_config,
+        };
+        monitor.update_workspace_backgrounds();
+        monitor
+    }
+
+    /// Gives every workspace the background image for its position.
+    ///
+    /// Call this after any change to the order of the workspaces or to the list of images.
+    pub(super) fn update_workspace_backgrounds(&mut self) {
+        for (idx, ws) in self.workspaces.iter_mut().enumerate() {
+            ws.set_background_image(self.options.background_image_for_position(idx));
         }
     }
 
@@ -423,6 +434,7 @@ impl<W: LayoutElement> Monitor<W> {
         if idx <= self.active_workspace_idx {
             self.active_workspace_idx += 1;
         }
+        self.update_workspace_backgrounds();
 
         if let Some(switch) = &mut self.workspace_switch {
             if idx as f64 <= switch.target_idx() {
@@ -690,6 +702,8 @@ impl<W: LayoutElement> Monitor<W> {
             self.workspaces.remove(1);
             self.active_workspace_idx = 0;
         }
+
+        self.update_workspace_backgrounds();
     }
 
     pub fn unname_workspace(&mut self, id: WorkspaceId) -> bool {
@@ -1232,6 +1246,8 @@ impl<W: LayoutElement> Monitor<W> {
 
         self.base_options = base_options;
         self.options = options;
+
+        self.update_workspace_backgrounds();
     }
 
     pub fn update_layout_config(&mut self, layout_config: Option<niri_config::LayoutPart>) -> bool {

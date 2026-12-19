@@ -21,13 +21,13 @@ use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use super::scrolling::ColumnWidth;
 use super::tile::Tile;
 use super::workspace::{
-    compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceRenderElement,
+    compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceBackgroundRenderElement,
+    WorkspaceRenderElement,
 };
 use super::{ActivateWindow, HitType, LayoutElement, Options, RemovedTile, RenderLayer};
 use crate::animation::{Animation, Clock};
 use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
-use crate::render_helpers::solid_color::SolidColorRenderElement;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
@@ -69,7 +69,7 @@ pub struct Drawer<W: LayoutElement> {
 niri_render_elements! {
     DrawerInnerRenderElement<R> => {
         Window = CropRenderElement<WorkspaceRenderElement<R>>,
-        Background = CropRenderElement<SolidColorRenderElement>,
+        Background = CropRenderElement<WorkspaceBackgroundRenderElement>,
     }
 }
 
@@ -447,7 +447,8 @@ impl<W: LayoutElement> Drawer<W> {
                 .render_scrolling(ctx.r(), xray_pos, focus_ring, layer, push!());
         }
 
-        push!()(self.space.render_background());
+        // The Drawer's space is on no output, so it has no background image, only its color.
+        self.space.render_background(ctx.renderer, push!());
     }
 
     /// Returns what the Drawer has under the point, given in output coordinates.
@@ -482,6 +483,11 @@ impl<W: LayoutElement> Drawer<W> {
             self.space.layout_config(),
             Some(&Self::layout_config()),
             "the Drawer's spaces must keep the Drawer's layout overrides"
+        );
+
+        assert!(
+            self.space.background_image().is_none(),
+            "the Drawer's spaces must have no workspace background image"
         );
 
         if let Some(output) = &self.output {

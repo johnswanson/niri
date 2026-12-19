@@ -9,13 +9,16 @@ use niri_config::{
 };
 use proptest::prelude::*;
 use proptest_derive::Arbitrary;
+use smithay::backend::allocator::Fourcc;
 use smithay::desktop::layer_map_for_output;
 use smithay::output::{Mode, PhysicalProperties, Subpixel};
 use smithay::utils::Rectangle;
 
 use super::*;
+use crate::render_helpers::memory::MemoryBuffer;
 
 mod animations;
+mod backgrounds;
 mod drawer;
 mod fullscreen;
 
@@ -810,6 +813,22 @@ enum Op {
         #[proptest(strategy = "0.01f64..=1.")]
         width: f64,
     },
+    SetBackgroundImages {
+        #[proptest(strategy = "0..=3usize")]
+        count: usize,
+    },
+}
+
+/// Makes `count` background images named `0.png`, `1.png` and so on.
+fn test_background_images(count: usize) -> Vec<Rc<BackgroundImage>> {
+    (0..count)
+        .map(|idx| {
+            let pixels =
+                MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
+            let path = format!("/backgrounds/{idx}.png").into();
+            Rc::new(BackgroundImage::from_memory(path, pixels))
+        })
+        .collect()
 }
 
 impl Op {
@@ -1607,10 +1626,14 @@ impl Op {
             Op::UpdateConfig { layout_config } => {
                 let options = Options {
                     layout: niri_config::Layout::from_part(&layout_config),
+                    background_images: layout.options.background_images.clone(),
                     ..Default::default()
                 };
 
                 layout.update_options(options);
+            }
+            Op::SetBackgroundImages { count } => {
+                layout.set_background_images(test_background_images(count));
             }
         }
     }
@@ -1904,6 +1927,7 @@ fn operations_dont_panic() {
         Op::ToggleDrawer,
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetBackgroundImages { count: 2 },
     ];
 
     for third in &every_op {
@@ -1911,7 +1935,15 @@ fn operations_dont_panic() {
             for first in &every_op {
                 // eprintln!("{first:?}, {second:?}, {third:?}");
 
-                let mut layout = Layout::default();
+                // With background images, so that verify_invariants() checks that each
+                // workspace has the image for its position.
+                let mut layout = check_ops_with_options(
+                    Options {
+                        background_images: test_background_images(3),
+                        ..Default::default()
+                    },
+                    [],
+                );
                 first.clone().apply(&mut layout);
                 layout.verify_invariants();
                 second.clone().apply(&mut layout);
@@ -2116,6 +2148,7 @@ fn operations_from_starting_state_dont_panic() {
         Op::ToggleDrawer,
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetBackgroundImages { count: 2 },
     ];
 
     for third in &every_op {
@@ -2128,7 +2161,15 @@ fn operations_from_starting_state_dont_panic() {
                     op.clone().apply(&mut layout);
                 }
 
-                let mut layout = Layout::default();
+                // With background images, so that verify_invariants() checks that each
+                // workspace has the image for its position.
+                let mut layout = check_ops_with_options(
+                    Options {
+                        background_images: test_background_images(3),
+                        ..Default::default()
+                    },
+                    [],
+                );
                 first.clone().apply(&mut layout);
                 layout.verify_invariants();
                 second.clone().apply(&mut layout);
@@ -4864,10 +4905,12 @@ proptest! {
     fn random_operations_dont_panic(
         ops: Vec<Op>,
         layout_config in arbitrary_layout_part(),
+        background_image_count in 0..=3usize,
     ) {
         // eprintln!("{ops:?}");
         let options = Options {
             layout: niri_config::Layout::from_part(&layout_config),
+            background_images: test_background_images(background_image_count),
             ..Default::default()
         };
 

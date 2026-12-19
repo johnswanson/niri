@@ -1,4 +1,5 @@
 use std::cmp::max;
+use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -7,8 +8,9 @@ use niri_config::{
     CenterFocusedColumn, CornerRadius, OutputName, PresetSize, Workspace as WorkspaceConfig,
 };
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
-use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::Color32F;
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -27,9 +29,11 @@ use super::{
     ActivateWindow, HitType, InsertPosition, InteractiveResizeData, LayoutElement, Options,
     RemovedTile, SizeFrac,
 };
-use crate::animation::Clock;
+use crate::animation::{Animation, Clock};
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;
+use crate::render_helpers::background_image::BackgroundImage;
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -95,6 +99,24 @@ pub struct Workspace<W: LayoutElement> {
     /// This workspace's background.
     background_buffer: SolidColorBuffer,
 
+    /// The image drawn over the background color, if any.
+    ///
+    /// This is the image for this workspace's position on its output. The monitor sets it.
+    background_image: Option<Rc<BackgroundImage>>,
+
+    /// Id of the render element of the background image.
+    ///
+    /// One image is drawn on several workspaces, and each must have its own element id.
+    background_image_id: Id,
+
+    /// When this workspace was first given an image for a position on its current output.
+    ///
+    /// The image that a workspace has at the end of that instant appears without a crossfade.
+    background_image_placed_at: Option<Duration>,
+
+    /// Earlier background images that are fading out, oldest first.
+    background_fades: Vec<BackgroundFade>,
+
     /// Clock for driving animations.
     pub(super) clock: Clock,
 
@@ -148,6 +170,23 @@ niri_render_elements! {
         Scrolling = ScrollingSpaceRenderElement<R>,
         Floating = FloatingSpaceRenderElement<R>,
     }
+}
+
+niri_render_elements! {
+    WorkspaceBackgroundRenderElement => {
+        Image = PrimaryGpuTextureRenderElement,
+        Color = SolidColorRenderElement,
+    }
+}
+
+/// A background image that is fading out in a crossfade to the image that replaced it.
+#[derive(Debug)]
+struct BackgroundFade {
+    /// The image that is fading out. `None` is the bare background color.
+    image: Option<Rc<BackgroundImage>>,
+    id: Id,
+    /// Progress of the crossfade to the image that replaced this one, from 0 to 1.
+    anim: Animation,
 }
 
 #[derive(Debug)]
@@ -269,6 +308,10 @@ impl<W: LayoutElement> Workspace<W> {
             working_area,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
+            background_image: None,
+            background_image_id: Id::new(),
+            background_image_placed_at: None,
+            background_fades: Vec::new(),
             output: Some(output),
             clock,
             base_options,
@@ -332,6 +375,10 @@ impl<W: LayoutElement> Workspace<W> {
             working_area,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
+            background_image: None,
+            background_image_id: Id::new(),
+            background_image_placed_at: None,
+            background_fades: Vec::new(),
             clock,
             base_options,
             options,
@@ -368,10 +415,18 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn advance_animations(&mut self) {
         self.scrolling.advance_animations();
         self.floating.advance_animations();
+
+        // A finished crossfade hides every image that is older than its own.
+        let finished = self.background_fades.iter().rposition(|f| f.anim.is_done());
+        if let Some(idx) = finished {
+            self.background_fades.drain(..=idx);
+        }
     }
 
     pub fn are_animations_ongoing(&self) -> bool {
-        self.scrolling.are_animations_ongoing() || self.floating.are_animations_ongoing()
+        self.scrolling.are_animations_ongoing()
+            || self.floating.are_animations_ongoing()
+            || !self.background_fades.is_empty()
     }
 
     pub fn are_transitions_ongoing(&self) -> bool {
@@ -431,6 +486,55 @@ impl<W: LayoutElement> Workspace<W> {
 
         self.base_options = base_options;
         self.options = options;
+    }
+
+    /// The image drawn over the background color, if any.
+    pub fn background_image(&self) -> Option<&Rc<BackgroundImage>> {
+        self.background_image.as_ref()
+    }
+
+    /// Sets the image drawn over the background color.
+    ///
+    /// A change crossfades from the old image. A workspace that is new on its output shows its
+    /// image at once.
+    pub fn set_background_image(&mut self, image: Option<Rc<BackgroundImage>>) {
+        let now = self.clock.now();
+        let placed_at = *self.background_image_placed_at.get_or_insert(now);
+
+        if self.background_image == image {
+            return;
+        }
+
+        let mut old_image = mem::replace(&mut self.background_image, image);
+        // A new id damages the whole element.
+        let mut old_id = mem::replace(&mut self.background_image_id, Id::new());
+
+        // One operation can take a workspace through several positions: a workspace that moves
+        // below the empty last workspace moves back up when that one is removed. Only the image
+        // before the operation and the image after it take part in the crossfade.
+        let fades = &mut self.background_fades;
+        if let Some(fade) = fades.pop_if(|fade| fade.anim.start_time() == now) {
+            old_image = fade.image;
+            old_id = fade.id;
+
+            if old_image == self.background_image {
+                self.background_image_id = old_id;
+                return;
+            }
+        }
+
+        let config = self.options.animations.workspace_background_crossfade.0;
+        let anim = Animation::new(self.clock.clone(), 0., 1., 0., config);
+        if placed_at == now || anim.is_done() {
+            self.background_fades.clear();
+            return;
+        }
+
+        self.background_fades.push(BackgroundFade {
+            image: old_image,
+            id: old_id,
+            anim,
+        });
     }
 
     pub fn update_layout_config(&mut self, layout_config: Option<niri_config::LayoutPart>) {
@@ -517,6 +621,13 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         self.output = output;
+
+        // A background image belongs to a position on an output. The monitor that takes this
+        // workspace sets the image for its new position.
+        self.background_image_placed_at = None;
+        if self.output.is_none() {
+            self.set_background_image(None);
+        }
 
         if let Some(output) = &self.output {
             if self.original_outputs.is_empty() {
@@ -1720,13 +1831,63 @@ impl<W: LayoutElement> Workspace<W> {
         self.shadow.render(renderer, Point::from((0., 0.)), push);
     }
 
-    pub fn render_background(&self) -> SolidColorRenderElement {
-        SolidColorRenderElement::from_buffer(
+    /// The color of this workspace's background, which shows where no background image covers
+    /// it.
+    pub fn background_color(&self) -> Color32F {
+        self.background_buffer.color()
+    }
+
+    /// Renders this workspace's background: its image, if it has one, above its color.
+    pub fn render_background<R: NiriRenderer>(
+        &self,
+        renderer: &mut R,
+        push: &mut dyn FnMut(WorkspaceBackgroundRenderElement),
+    ) {
+        let fades = &self.background_fades;
+        let progress = |fade: &BackgroundFade| fade.anim.clamped_value().clamp(0., 1.) as f32;
+        let is_opaque = |image: &Option<Rc<BackgroundImage>>| {
+            image.as_ref().is_some_and(|image| image.is_opaque())
+        };
+
+        let mut draw = |image: &Option<Rc<BackgroundImage>>, id: &Id, alpha: f32| {
+            let Some(image) = image else { return };
+            if alpha <= 0. {
+                return;
+            }
+            if let Some(elem) = image.render(renderer, id.clone(), self.view_size, alpha) {
+                push(elem.into());
+            }
+        };
+
+        // Each image fades in over the ones before it.
+        let alpha = fades.last().map_or(1., progress);
+        draw(&self.background_image, &self.background_image_id, alpha);
+
+        // An image stays in full below an opaque image that fades in, so that the two blend
+        // without the background color showing through. An image that does not cover what is
+        // below it cannot hide the older images, so they fade out as it fades in.
+        let mut newer_is_opaque = is_opaque(&self.background_image);
+        let mut fade_out = 1.;
+        for (idx, fade) in fades.iter().enumerate().rev() {
+            if !newer_is_opaque {
+                fade_out *= 1. - progress(fade);
+            }
+            let fade_in = idx
+                .checked_sub(1)
+                .map_or(1., |older| progress(&fades[older]));
+            draw(&fade.image, &fade.id, fade_in * fade_out);
+            newer_is_opaque = is_opaque(&fade.image);
+        }
+
+        // The color is drawn below an image too: the image may be translucent, and the opaque
+        // color lets the damage tracker skip what is below the workspace.
+        let elem = SolidColorRenderElement::from_buffer(
             &self.background_buffer,
             Point::new(0., 0.),
             1.,
             Kind::Unspecified,
-        )
+        );
+        push(elem.into());
     }
 
     pub fn fullscreen_window_above_top_layer(&self) -> Option<&W> {
@@ -2063,6 +2224,12 @@ impl<W: LayoutElement> Workspace<W> {
         assert!(self.view_size.h > 0.);
 
         assert_eq!(self.background_buffer.size(), self.view_size);
+        if self.output.is_none() {
+            assert!(
+                self.background_fades.is_empty(),
+                "a workspace without an output must not crossfade its background"
+            );
+        }
         assert_eq!(
             self.background_buffer.color().components(),
             options.layout.background_color.to_array_unpremul(),

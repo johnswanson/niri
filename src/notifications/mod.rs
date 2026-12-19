@@ -10,25 +10,69 @@ use std::time::Duration;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 
-use self::core::{Notification, Notifications};
+use self::core::{CloseReason, Notification, Notifications, WindowInfo};
 use self::popups::PopupRenderer;
-use crate::niri::State;
-use crate::utils::get_monotonic_time;
+use crate::niri::{LockState, State};
+use crate::utils::{get_monotonic_time, with_toplevel_role};
+use crate::window::Mapped;
 
 pub mod core;
 pub mod popups;
 
 /// The notification state that lives in [`Niri`](crate::niri::Niri).
-#[derive(Default)]
 pub struct NotificationState {
     pub core: Notifications,
     pub popups: PopupRenderer,
     /// Fires at the core's next deadline.
     expiry_timer: Option<RegistrationToken>,
+    /// Tells the apps that a notification was closed.
+    on_closed: Option<Box<dyn Fn(u32, CloseReason)>>,
+}
+
+impl NotificationState {
+    pub fn new(config: &niri_config::Notifications) -> Self {
+        let mut core = Notifications::new();
+        core.set_max_visible(max_visible(config), Duration::ZERO);
+
+        Self {
+            core,
+            popups: PopupRenderer::new(),
+            expiry_timer: None,
+            on_closed: None,
+        }
+    }
+
+    /// Sets what to call with the id of each notification that gets closed, and with the reason.
+    pub fn set_on_closed(&mut self, on_closed: impl Fn(u32, CloseReason) + 'static) {
+        self.on_closed = Some(Box::new(on_closed));
+    }
+}
+
+fn window_info(mapped: &Mapped) -> WindowInfo {
+    let pid = mapped.credentials().map(|credentials| credentials.pid);
+    WindowInfo {
+        id: mapped.id().get(),
+        pid: pid.and_then(|pid| u32::try_from(pid).ok()),
+        app_id: with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone()),
+        is_focused: mapped.is_focused(),
+        last_focused: mapped.get_focus_timestamp(),
+    }
+}
+
+fn max_visible(config: &niri_config::Notifications) -> Option<usize> {
+    match config.max_visible {
+        // Zero means no limit.
+        0 => None,
+        max => Some(usize::try_from(max).unwrap_or(usize::MAX)),
+    }
 }
 
 impl State {
-    /// Shows a notification and returns its id.
+    /// Takes a notification from an app and returns its id.
+    ///
+    /// The window that the notification belongs to becomes urgent, unless it has the focus. The
+    /// notification gets a popup, at once or after a wait in the queue, unless the session is
+    /// locked.
     pub fn notify(&mut self, notification: Notification) -> u32 {
         let default_timeout = {
             let config = self.niri.config.borrow();
@@ -37,21 +81,63 @@ impl State {
             (ms != 0).then(|| Duration::from_millis(u64::from(ms)))
         };
 
-        let now = get_monotonic_time();
-        let id = self
+        let windows: Vec<_> = self
             .niri
-            .notifications
-            .core
-            .notify(notification, now, default_timeout);
+            .layout
+            .windows()
+            .map(|(_, mapped)| window_info(mapped))
+            .collect();
+        // A popup made while the lock screen is on its way would show after the unlock.
+        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
+
+        let now = get_monotonic_time();
+        let core = &mut self.niri.notifications.core;
+        let received = core.receive(notification, &windows, locked, now, default_timeout);
+
+        if let Some(id) = received.window {
+            let mut windows = self.niri.layout.held_windows_mut();
+            if let Some(mapped) = windows.find(|mapped| mapped.id().get() == id) {
+                mapped.set_urgent(true);
+            }
+        }
 
         self.notifications_changed();
-        id
+        received.id
+    }
+
+    /// Closes a notification for its app. Returns whether there was one with this id.
+    pub fn close_notification(&mut self, id: u32) -> bool {
+        let now = get_monotonic_time();
+        if !self.niri.notifications.core.close(id, now) {
+            return false;
+        }
+
+        self.notification_closed(id, CloseReason::Closed);
+        self.notifications_changed();
+        true
+    }
+
+    /// Applies the notification settings to the notifications that exist.
+    pub fn notifications_config_changed(&mut self) {
+        let max_visible = max_visible(&self.niri.config.borrow().notifications);
+        let now = get_monotonic_time();
+        let notifications = &mut self.niri.notifications;
+        notifications.core.set_max_visible(max_visible, now);
+        self.notifications_changed();
     }
 
     fn expire_notifications(&mut self) {
         let now = get_monotonic_time();
-        self.niri.notifications.core.expire(now);
+        for id in self.niri.notifications.core.expire(now) {
+            self.notification_closed(id, CloseReason::Expired);
+        }
         self.notifications_changed();
+    }
+
+    fn notification_closed(&self, id: u32, reason: CloseReason) {
+        if let Some(on_closed) = &self.niri.notifications.on_closed {
+            on_closed(id, reason);
+        }
     }
 
     /// Redraws and rearms the expiry timer after the core changed.

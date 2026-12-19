@@ -1,15 +1,20 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use niri::animation::Clock;
 use niri::layout::{ActivateWindow, AddWindowTarget, LayoutElement as _, Options, SizingMode};
+use niri::render_helpers::background_image::BackgroundImage;
+use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
 use niri_config::{Color, OutputName, PresetSize};
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
 use smithay::backend::renderer::element::RenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::layer_map_for_output;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::utils::{Physical, Size};
+use smithay::utils::{Physical, Size, Transform};
 
 use super::{Args, TestCase};
 use crate::test_window::TestWindow;
@@ -23,6 +28,23 @@ pub struct Layout {
     layout: niri::layout::Layout<TestWindow>,
     start_time: Duration,
     steps: HashMap<Duration, DynStepFn>,
+    draw_backgrounds: bool,
+}
+
+/// Makes an opaque image with stripes of two colors, `period` pixels apart.
+fn striped_image(name: &str, colors: [[u8; 3]; 2], period: i32, slope: i32) -> Rc<BackgroundImage> {
+    let (w, h) = (320, 180);
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let stripe = (x + y * slope).rem_euclid(period * 2) < period;
+            let [r, g, b] = colors[usize::from(stripe)];
+            data.extend([r, g, b, 255]);
+        }
+    }
+
+    let pixels = MemoryBuffer::new(data, Fourcc::Abgr8888, (w, h), 1., Transform::Normal);
+    Rc::new(BackgroundImage::from_memory(name.into(), pixels))
 }
 
 impl Layout {
@@ -83,7 +105,40 @@ impl Layout {
             layout,
             start_time,
             steps: HashMap::new(),
+            draw_backgrounds: false,
         }
+    }
+
+    pub fn background_crossfade(args: Args) -> Self {
+        let mut rv = Self::new(args);
+        rv.draw_backgrounds = true;
+
+        rv.layout.set_background_images(vec![
+            striped_image("red", [[150, 40, 40], [200, 80, 60]], 20, 1),
+            striped_image("blue", [[30, 60, 150], [60, 110, 200]], 30, -1),
+            striped_image("green", [[30, 120, 60], [90, 170, 90]], 40, 0),
+        ]);
+
+        // One window on each of the first three workspaces, so that none of them is removed.
+        for id in 0..3 {
+            rv.layout.switch_workspace(id, false);
+            rv.add_window(TestWindow::freeform(id), Some(PresetSize::Proportion(0.3)));
+        }
+        rv.layout.switch_workspace(0, false);
+
+        // The first workspace moves to the second position and back.
+        rv.add_step(500, |l| l.layout.move_workspace_down());
+        rv.add_step(1500, |l| l.layout.move_workspace_up());
+
+        // It turns back in the middle of a crossfade.
+        rv.add_step(2500, |l| l.layout.move_workspace_down());
+        rv.add_step(2650, |l| l.layout.move_workspace_up());
+
+        // It moves on to the third position in the middle of a crossfade.
+        rv.add_step(3500, |l| l.layout.move_workspace_down());
+        rv.add_step(3650, |l| l.layout.move_workspace_down());
+
+        rv
     }
 
     pub fn open_in_between(args: Args) -> Self {
@@ -308,10 +363,20 @@ impl TestCase for Layout {
             .render_drawer_for_output(ctx.r(), &self.output, true, &mut |elem| {
                 rv.push(Box::new(elem) as _)
             });
-        self.layout
-            .monitor_for_output(&self.output)
-            .unwrap()
-            .render_workspaces(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
+        let monitor = self.layout.monitor_for_output(&self.output).unwrap();
+        monitor.render_workspaces(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
+
+        if self.draw_backgrounds {
+            let scale = self.output.current_scale().fractional_scale();
+            for (ws, geo) in monitor.workspaces_with_render_geo() {
+                let loc = geo.loc.to_physical_precise_round(scale);
+                ws.render_background(renderer, &mut |elem| {
+                    let elem = RelocateRenderElement::from_element(elem, loc, Relocate::Relative);
+                    rv.push(Box::new(elem) as _);
+                });
+            }
+        }
+
         rv
     }
 }

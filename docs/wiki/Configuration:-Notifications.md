@@ -12,12 +12,26 @@ Here is the `notifications {}` section with its default values:
 notifications {
     // off
     default-timeout-ms 5000
+    max-visible 5
 }
 ```
 
 Niri supports the summary and the plain-text body of a notification.
 Markup in a body is shown as it is, and action buttons, icons, images, and sounds are ignored.
 Niri reports this to apps: the only capability in its `GetCapabilities` reply is `body`.
+
+An app can replace its notification: the popup keeps its place, shows the new text, and its timeout starts again.
+An app can also close its notification, which removes the popup.
+When a popup expires or its app closes it, niri sends the `NotificationClosed` signal with the reason.
+
+Niri matches each notification to a window and marks that window [urgent](./Configuration:-Window-Rules.md#is-urgent), so that you can see which window wants you.
+It looks for a window of the process that sent the notification.
+When that process has no window, niri looks for a window whose app ID is the `desktop-entry` hint of the notification, and then for one whose app ID is the app name of the notification.
+App IDs are compared without regard to case and to a `.desktop` suffix.
+When several windows match, niri marks only the one that had focus most recently.
+The focused window is never marked, and the popup shows whether or not a window was found.
+
+While the session is locked, a notification still marks its window, but it gets no popup, not even after you unlock.
 
 Niri does not serve notifications when it runs nested in a window, unless the [`dbus-interfaces-in-non-session-instances`](./Configuration:-Debug-Options.md#dbus-interfaces-in-non-session-instances) debug flag is set.
 
@@ -38,8 +52,12 @@ Without `off`, if another notification daemon already owns the name when niri st
 
 ### `default-timeout-ms`
 
-How long a popup stays on screen, in milliseconds.
-Set it to 0 to keep popups on screen.
+How long a popup stays on screen when the app does not say, in milliseconds.
+Set it to 0 to keep such popups on screen.
+
+A timeout that the app gives takes precedence: the app can ask for a time of its own, or for a popup that does not expire.
+A notification of critical urgency never expires, whatever the app and this setting say.
+It stays until its app closes or replaces it.
 
 ```kdl
 notifications {
@@ -48,3 +66,19 @@ notifications {
 ```
 
 A change of this setting applies to notifications that arrive after the config reload.
+
+### `max-visible`
+
+How many popups show at once.
+Further notifications wait in a queue and show in the order of their arrival as popups go away.
+The timeout of a queued notification starts when its popup appears.
+Set it to 0 for no limit.
+
+```kdl
+notifications {
+    max-visible 3
+}
+```
+
+When a config reload raises the limit, queued notifications show right away.
+When it lowers the limit, the popups on screen stay, and the queue waits until their number is below the new limit.
