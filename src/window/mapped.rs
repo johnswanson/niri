@@ -614,6 +614,16 @@ impl Mapped {
         self.is_windowed_fullscreen
     }
 
+    /// Puts a window that is about to map in windowed fullscreen, with no configure to wait
+    /// for.
+    ///
+    /// For a window whose configures before mapping already carried the fullscreen state and a
+    /// non-fullscreen size.
+    pub fn start_in_windowed_fullscreen(&mut self) {
+        self.is_windowed_fullscreen = true;
+        self.is_pending_windowed_fullscreen = true;
+    }
+
     pub fn set_urgent(&mut self, urgent: bool) {
         if self.is_focused && urgent {
             return;
