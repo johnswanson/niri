@@ -31,9 +31,9 @@ Three features in a personal fork of niri, each in its own module and behind con
 7. As a niri user, I want to turn the crossfade off in the animations config, so that I can have an instant change.
 8. As a niri user, I want a named workspace to set its own image, so that a workspace with a lasting identity keeps its picture wherever it moves.
 9. As a niri user, I want a named workspace without its own image to take the positional one, so that nothing is left blank.
-10. As a niri user, I want each image scaled to cover the output and cropped, so that it fills the screen at any resolution.
+10. As a niri user, I want each image scaled to cover the output and cropped, so that it fills the screen at any resolution. PNG and JPEG files are accepted.
 11. As a niri user, I want the image to move with its workspace during a workspace switch and in the overview, so that it reads as part of the workspace.
-12. As a niri user, I want a missing or unreadable image to fall back to the background color and raise a config error notice, so that a typo does not break my session.
+12. As a niri user, I want a missing or unreadable image to fall back to the background color and raise a notice that names the image as the problem, so that a typo does not break my session and I know what to fix.
 13. As a niri user, I want a config reload to pick up changes to the list, so that I can adjust it without restarting.
 14. As a niri user who lists no images, I want niri to behave exactly as before, so that the feature costs nothing when unused.
 
@@ -43,7 +43,7 @@ Three features in a personal fork of niri, each in its own module and behind con
 16. As a niri user, I want to choose the left or right edge in config, so that the Drawer sits where I want it.
 17. As a niri user, I want to set the Drawer's width as a proportion of the output width, defaulting to one third, so that it suits my screen.
 18. As a niri user, I want opening the Drawer to narrow the workspace's visible strip without resizing any window, so that my windows keep their sizes.
-19. As a niri user, I want the focused workspace column to stay visible when the Drawer opens, so that the Drawer never hides what I am working in.
+19. As a niri user, I want the view to scroll when the Drawer opens only as far as needed to keep the focused workspace column visible, and not at all when that column is already clear of the Drawer, so that the Drawer never hides what I am working in and the focused window does not move without need.
 20. As a niri user, I want the Drawer to slide in and out, so that I can see where it comes from.
 21. As a niri user, I want the Drawer to stay inside the working area, so that it never covers my bar.
 22. As a niri user, I want the Drawer to stay open or closed when I switch workspaces, so that Slack stays beside whatever I go to.
@@ -51,8 +51,12 @@ Three features in a personal fork of niri, each in its own module and behind con
 24. As a niri user, I want the Drawer to have its own background color, opacity, and background effect, so that I can make it a blurred glass panel.
 25. As a niri user, I want the default Drawer background to be an opaque color slightly different from the workspace background, so that its boundary is visible.
 26. As a niri user, I want an open Drawer with no windows to show as an empty panel, so that I can see that it is open.
-27. As a niri user, I want the open Drawer to draw over a fullscreen workspace window without narrowing it, so that I can check Slack during a fullscreen video.
+27. As a niri user, I want the Drawer hidden while a fullscreen workspace window has focus, as the bar is, and shown over that window for as long as the Drawer itself has focus, so that a fullscreen video is undisturbed and Slack is still one key away.
 28. As a niri user, I want floating workspace windows to draw above the Drawer and stay where they are, so that a floating window is never hidden by it and I can still move it.
+28a. As a niri user, I want closing the Drawer to scroll the view back to where it was before opening, provided that I did not scroll or change the focused column in between, so that opening and closing the Drawer does not make the view drift.
+28b. As a niri user, I want columns that extend past the visible area on the Drawer's side to pass under the Drawer unclipped, so that a translucent Drawer shows what is beneath it.
+28c. As a niri user, I want a column wider than the narrowed view to keep its width, with its left edge at the left edge of the visible area, so that no window is resized and the start of its content stays visible.
+28d. As a niri user, I want a Drawer that was open when a fullscreen window took focus to be hidden and not closed, so that it is back when that window loses focus or leaves fullscreen.
 
 ### The Drawer: layout inside
 
@@ -87,12 +91,12 @@ Three features in a personal fork of niri, each in its own module and behind con
 51. As a niri user, I want an action that moves the focused Drawer window out, landing as a new column on the current workspace, so that I can take a window back.
 52. As a niri user, I want the move-column-to-workspace and move-column-to-output actions, used on a Drawer column, to take it out to that target, so that the existing binds give me a way out too.
 53. As a niri user, I want a new window without the rule to open on the workspace even when the Drawer has focus, so that a link clicked in Slack does not put a browser in the Drawer.
-54. As a niri user, I want to drag a window into the open Drawer and see the usual insert hint between its columns, so that dragging works as it does on a workspace.
+54. As a niri user, I want to drag a tiled window into the open Drawer and see the usual insert hint between its columns, so that dragging works as it does on a workspace. A floating window that I drag stays floating on its workspace and rests above the Drawer.
 55. As a niri user, I want holding a dragged window at the closed Drawer's edge to open the Drawer, so that I can drop a window into a closed Drawer.
 56. As a niri user, I want a Drawer that a drag opened to close again when I drop the window elsewhere, so that an aborted drag leaves things as they were.
 57. As a niri user, I want to drag a Drawer window out onto the workspace, so that the mouse works in both directions.
 58. As a niri user, I want all of this dragging to work in the normal view and in the overview, so that it never silently fails in one of them.
-59. As a niri user, I want the Drawer to stay as it is, at full size on its edge, when the overview opens, so that the overview does not disturb it.
+59. As a niri user, I want the Drawer to behave in the overview as the bar does: at full size on its edge, open or closed as it was, drawn above the workspace miniatures and their floating windows, with its windows still taking clicks and keys, so that I can answer a message without leaving the overview.
 
 ### The Drawer: urgency and IPC
 
@@ -139,23 +143,31 @@ Three features in a personal fork of niri, each in its own module and behind con
 - Config: a top-level ordered list of image paths, and an image key on a named workspace. An empty list disables the feature.
 - Each workspace already owns its background as a solid-color buffer. The image replaces what that buffer draws, so it moves with the workspace in a switch and in the overview with no further work.
 - The image for a workspace is a function of (its own image if it is named and has one, otherwise its position on its output, taken modulo the list length). It is recomputed whenever positions change.
-- A decoded image is cached per path and shared across workspaces and outputs. Each output scales it to cover and crops.
+- Images are PNG or JPEG, decoded through the `image` crate with only those two features enabled. A decoded image is cached per path and shared across workspaces and outputs. Each output scales it to cover and crops.
+- Background effects in xray mode keep showing the workspace's background color, not the image. The docs say that `xray false` shows the image through a translucent surface.
 - A change of image on a live workspace crossfades. The crossfade has its own entry in the animations config.
 - A background layer-shell client draws above the image, as it does above the color today. The docs say to stop running one.
-- A load failure falls back to the color and goes through the existing config error notice.
+- A load failure falls back to the color and raises the config error notice with a text of its own that names the image. `niri validate` warns about an image that cannot be read. A wiki example that names a file that does not exist must still parse.
 
 ### The Drawer
 
 - The Drawer is owned by the layout as a whole, beside the monitors, and not by any monitor or workspace. It is drawn on the active output.
 - It reuses the scrolling-space type that workspaces use for its strip of columns, and the floating-space type for its dialog layer.
+- Before the Drawer is added, a prefactor with no change in behavior routes three kinds of code through shared lookups: actions on the focused window or column, lookups of the workspace that holds a given window (which today assume that one exists), and visits of all windows that go by way of the workspaces.
 - The layout holds which **focus target** has focus. Every layout action that acts on "the focused window or column" resolves through it. The Drawer and the workspace each keep their own focused window while the other has focus.
 - Rule for binds while the Drawer has focus: binds that change what is behind it (workspace switch, output switch) leave focus in it. Focus leaves only by the focus toggle, closing the Drawer, a mouse click on the workspace, or an action that focuses a named workspace window.
-- Opening the Drawer narrows the view of the active workspace by the Drawer's width and scrolls it as needed to keep the focused column visible. Window sizes are not recomputed from the narrowed view.
-- Render order on the Drawer's output, bottom to top: workspace tiled windows or a fullscreen workspace window, the Drawer and its columns, the Drawer's dialogs, floating workspace windows. Layer-shell surfaces keep their present places.
-- A fullscreen request from a Drawer window is answered with the existing windowed-fullscreen state. True fullscreen is never applied to a Drawer window.
+- Niri uses one area per workspace both to size columns and to place the view. The Drawer gives view placement its own area, the visible area: the working area less the Drawer's width, on every workspace of the Drawer's output while the Drawer is open. Sizing keeps the full working area, so no window is resized, and a window that opens while the Drawer is open is sized against the full width, as are preset widths.
+- When the Drawer opens, the view scrolls only as far as needed to keep the focused column inside the visible area. Closing restores the earlier view position under niri's existing rule for a remembered view position (one per workspace, forgotten on a focus change or a scroll).
+- A column wider than the visible area keeps niri's existing rule for a column wider than the view: its left edge lines up with the left edge of the area.
+- Workspace content is not clipped at the Drawer's inner edge. Columns pass under the Drawer.
+- Centering the focused column centers it within the visible area. Floating windows keep the full working area.
+- Render order on the Drawer's output in the normal view, bottom to top: workspace tiled windows, the Drawer and its columns, the Drawer's dialogs, floating workspace windows. Layer-shell surfaces keep their present places. Pointer hit-testing follows the same order.
+- Over a focused fullscreen workspace window the Drawer follows niri's rule for floating windows: it is hidden unless it has focus. When shown there it has the same geometry as in the normal view, and the fullscreen window stays fullscreen with the bar's layer hidden.
+- In the overview the Drawer is not zoomed. It is drawn above all workspace content, floating windows included, and its windows receive real input.
+- A fullscreen request from a Drawer window is answered with the existing windowed-fullscreen state. True fullscreen is never applied to a Drawer window, whether the request comes from the app, from a window that maps already fullscreen, from the open-fullscreen rule, or from the fullscreen bind. Moving a fullscreen workspace window into the Drawer takes it out of fullscreen first.
 - Config: a Drawer block with edge, width, default column width, focus-on-open, background color, opacity, and the existing background-effect block. A window rule key opens matching windows in the Drawer. New animation entries cover open and close.
 - Actions: toggle, open, and close the Drawer; toggle focus between the Drawer and the workspace; move a window into the Drawer; move a window out of it. The existing move-column-to-workspace and move-column-to-output actions take a Drawer column out.
-- Interactive move treats the Drawer as a drop target with the existing insert hint. Holding a drag at the closed Drawer's edge opens it after a short delay, and it closes again if the drop lands elsewhere.
+- Interactive move of a tiled window treats the Drawer as a drop target with the existing insert hint. A dragged floating window stays floating on its workspace. Holding a drag at the closed Drawer's edge opens it after a short delay, and it closes again if the drop lands elsewhere.
 - The closed Drawer draws an urgent-color line on its edge while any window in it is urgent.
 - IPC: a window field for Drawer membership, a readable Drawer open state, and an event on change. All new actions are IPC actions.
 - Drawer state is not saved across a niri restart.
