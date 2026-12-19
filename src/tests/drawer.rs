@@ -127,3 +127,262 @@ fn closing_a_drawer_window_removes_it_from_the_drawer() {
     assert_eq!(f.niri().layout.drawer().windows().count(), 0);
     assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
 }
+
+// Sets up a fixture with a 1920×1080 output, a rule that opens windows titled "drawer" in the
+// Drawer, and one focused workspace window titled "first".
+fn set_up_with_drawer_rule(extra_rule_lines: &str) -> (Fixture, ClientId, WlSurface) {
+    let config = format!(
+        r#"
+        window-rule {{
+            match title="drawer"
+            open-in-drawer true
+            {extra_rule_lines}
+        }}
+        "#
+    );
+    let config = niri_config::Config::parse_mem(&config).unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+
+    let first = open_window(&mut f, id, "first", |_| ());
+    let _ = f.client(id).window(&first).recent_configures();
+
+    (f, id, first)
+}
+
+// Opens a window with this title. `before_initial_commit` can send more requests before the
+// initial commit.
+fn open_window(
+    f: &mut Fixture,
+    id: ClientId,
+    title: &str,
+    before_initial_commit: impl FnOnce(&mut client::Window),
+) -> WlSurface {
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title(title);
+    before_initial_commit(window);
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    surface
+}
+
+fn drawer_titles(f: &mut Fixture) -> Vec<String> {
+    titles(f.niri().layout.drawer().windows())
+}
+
+fn workspace_titles(f: &mut Fixture) -> Vec<String> {
+    let ws = f.niri().layout.active_workspace().unwrap();
+    titles(ws.windows())
+}
+
+fn titles<'a>(windows: impl Iterator<Item = &'a crate::window::Mapped>) -> Vec<String> {
+    windows
+        .map(|mapped| {
+            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone()).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn rule_matched_window_opens_in_the_closed_drawer_without_focus() {
+    let (mut f, id, first) = set_up_with_drawer_rule("");
+
+    let window = open_window(&mut f, id, "drawer", |_| ());
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+    assert!(!f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+
+    // The initial configure already has the size of a Drawer column: the Drawer is 640 px wide,
+    // less a 16 px gap on each side. The window is never activated.
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+    // The focused workspace window got no configure: it keeps its size and its Activated state.
+    assert_snapshot!(f.client(id).window(&first).format_recent_configures(), @"");
+}
+
+#[test]
+fn rule_matched_window_opens_in_the_open_drawer_without_focus() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    do_action(&mut f, Action::ToggleDrawer);
+    f.niri_complete_animations();
+
+    let window = open_window(&mut f, id, "drawer", |_| ());
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+    assert!(f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+}
+
+#[test]
+fn rule_matched_windows_open_as_separate_drawer_columns() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+
+    open_window(&mut f, id, "drawer", |_| ());
+    open_window(&mut f, id, "drawer", |_| ());
+
+    let drawer = f.niri().layout.drawer();
+    assert_eq!(drawer.windows().count(), 2);
+    let layouts: Vec<_> = drawer
+        .tiles_with_ipc_layouts()
+        .map(|(_, layout)| layout.pos_in_scrolling_layout)
+        .collect();
+    assert_eq!(layouts, [Some((1, 1)), Some((2, 1))]);
+}
+
+#[test]
+fn rule_matched_window_can_be_moved_out_of_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let window = open_window(&mut f, id, "drawer", |_| ());
+    let _ = f.client(id).window(&window).recent_configures();
+
+    do_action(&mut f, Action::MoveWindowOutOfDrawer);
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), [] as [&str; 0]);
+    assert_eq!(workspace_titles(&mut f), ["first", "drawer"]);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("drawer"));
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]"
+    );
+}
+
+// FIXME: the Drawer cannot take focus yet. Once it can, give it focus before opening the windows,
+// so that this test covers the windows opened while the Drawer has focus.
+#[test]
+fn unmatched_window_opens_on_the_workspace_while_the_drawer_is_open() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    open_window(&mut f, id, "drawer", |_| ());
+    do_action(&mut f, Action::ToggleDrawer);
+    f.niri_complete_animations();
+
+    let unmatched = open_window(&mut f, id, "second", |_| ());
+    open_window(&mut f, id, "drawer", |_| ());
+
+    assert_eq!(drawer_titles(&mut f), ["drawer", "drawer"]);
+    assert_eq!(workspace_titles(&mut f), ["first", "second"]);
+    assert!(f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+    assert_snapshot!(
+        f.client(id).window(&unmatched).format_recent_configures(),
+        @"
+    size: 936 × 1048, bounds: 1888 × 1048, states: []
+    size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]
+    "
+    );
+}
+
+#[test]
+fn rule_matched_window_that_wants_fullscreen_opens_as_a_drawer_column() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("open-fullscreen true");
+
+    let window = open_window(&mut f, id, "drawer", |window| window.set_fullscreen(None));
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+}
+
+#[test]
+fn drawer_rule_wins_over_open_on_workspace_and_open_floating() {
+    let (mut f, id, _first) = set_up_with_drawer_rule(
+        r#"
+        open-on-output "headless-1"
+        open-floating true
+        "#,
+    );
+
+    open_window(&mut f, id, "drawer", |_| ());
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+    let drawer = f.niri().layout.drawer();
+    assert!(drawer.windows().all(|mapped| !mapped.is_floating()));
+}
+
+#[test]
+fn rule_matched_window_that_asks_for_fullscreen_before_mapping_opens_as_a_drawer_column() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title("drawer");
+    window.commit();
+    f.roundtrip(id);
+
+    // The request arrives after the initial configure.
+    let window = f.client(id).window(&surface);
+    window.set_fullscreen(None);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_snapshot!(
+        f.client(id).window(&surface).format_recent_configures(),
+        @"
+    size: 608 × 1048, bounds: 608 × 1048, states: []
+    size: 608 × 1048, bounds: 608 × 1048, states: []
+    "
+    );
+}
+
+#[test]
+fn rule_matched_window_takes_its_default_width_from_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("default-column-width { proportion 0.5; }");
+
+    let window = open_window(&mut f, id, "drawer", |_| ());
+
+    // Half of the 640 px wide Drawer, less the gaps.
+    assert_snapshot!(
+        f.client(id).window(&window).format_recent_configures(),
+        @"size: 296 × 1048, bounds: 608 × 1048, states: []"
+    );
+}
+
+#[test]
+fn open_focused_false_keeps_the_active_window_of_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule(
+        r#"
+        }
+        window-rule {
+            match title="background"
+            open-in-drawer true
+            open-focused false
+        "#,
+    );
+
+    open_window(&mut f, id, "drawer", |_| ());
+    open_window(&mut f, id, "background", |_| ());
+    assert_eq!(drawer_titles(&mut f), ["drawer", "background"]);
+
+    // The action moves out the active window of the Drawer.
+    do_action(&mut f, Action::MoveWindowOutOfDrawer);
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), ["background"]);
+}

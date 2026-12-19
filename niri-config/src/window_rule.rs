@@ -34,6 +34,8 @@ pub struct WindowRule {
     #[knuffel(child, unwrap(argument))]
     pub open_floating: Option<bool>,
     #[knuffel(child, unwrap(argument))]
+    pub open_in_drawer: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
     pub open_focused: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     pub on_xdg_activate: Option<OnXdgActivate>,
@@ -219,5 +221,72 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for VrrRule {
                 rust_type: stringify!(VrrRule),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use insta::assert_debug_snapshot;
+
+    use crate::Config;
+
+    #[track_caller]
+    fn parse_open_in_drawer(text: &str) -> Vec<Option<bool>> {
+        Config::parse_mem(text)
+            .map_err(miette::Report::new)
+            .unwrap()
+            .window_rules
+            .iter()
+            .map(|rule| rule.open_in_drawer)
+            .collect()
+    }
+
+    #[track_caller]
+    fn parse_error(text: &str) -> String {
+        let err = match Config::parse_mem(text) {
+            Ok(_) => panic!("expected a parse error for:\n{text}"),
+            Err(err) => err,
+        };
+        format!("{err:?}")
+    }
+
+    #[test]
+    fn parse_open_in_drawer_true_false_and_absent() {
+        let parsed = parse_open_in_drawer(
+            r#"
+            window-rule { open-in-drawer true; }
+            window-rule { open-in-drawer false; }
+            window-rule { open-floating true; }
+            "#,
+        );
+        assert_debug_snapshot!(parsed, @"
+        [
+            Some(
+                true,
+            ),
+            Some(
+                false,
+            ),
+            None,
+        ]
+        ");
+    }
+
+    #[test]
+    fn reject_open_in_drawer_without_argument() {
+        let err = parse_error("window-rule { open-in-drawer; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × additional argument `open_in_drawer` is required\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_open_in_drawer_with_non_boolean() {
+        let err = parse_error(r#"window-rule { open-in-drawer "yes"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected boolean scalar, found string\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_open_in_drawer_twice() {
+        let err = parse_error("window-rule { open-in-drawer true; open-in-drawer false; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × duplicate node `open-in-drawer`, single node expected\n] }, includes: [] }""#);
     }
 }

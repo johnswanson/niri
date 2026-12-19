@@ -9,6 +9,8 @@ While it is open, it is drawn above the windows of the workspace.
 Windows in the Drawer are laid out as a scrolling strip of columns, each as wide as the Drawer unless you set [`default-column-width`](#default-column-width).
 An open Drawer with no windows shows as an empty panel.
 
+A window gets into the Drawer in two ways: you move it there with an [action](#actions), or it opens there because of the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) window rule.
+
 Keyboard focus stays on the workspace: a window in the Drawer takes pointer input, and it does not take keyboard input.
 
 Here is the `drawer {}` section with its default values:
@@ -151,7 +153,7 @@ These actions work in binds and through `niri msg action`.
 | `open-drawer` | Opens the Drawer. |
 | `close-drawer` | Closes the Drawer. |
 | `move-window-to-drawer` | Moves the focused workspace window into the Drawer. Focus stays on the workspace, and the Drawer stays open or closed as it was. |
-| `move-window-out-of-drawer` | Moves the Drawer's active window to a new column on the focused workspace, and focuses it. The Drawer's active window is the one that was moved in last, unless you have removed it since. |
+| `move-window-out-of-drawer` | Moves the Drawer's active window to a new column on the focused workspace, and focuses it. The Drawer's active window is the one that was moved in or that opened there last, unless you have removed it since. |
 
 ```kdl
 binds {

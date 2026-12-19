@@ -494,9 +494,16 @@ impl XdgShellHandler for State {
                 InitialConfigureState::Configured {
                     rules,
                     output,
+                    in_drawer,
                     is_pending_maximized,
                     ..
                 } => {
+                    if *in_drawer {
+                        // A window that opens in the Drawer opens as an ordinary column.
+                        toplevel.send_configure();
+                        return;
+                    }
+
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
                     let mon = output
@@ -582,8 +589,16 @@ impl XdgShellHandler for State {
                     is_full_width,
                     output,
                     workspace_name,
+                    in_drawer,
                     is_pending_maximized,
                 } => {
+                    if *in_drawer {
+                        // Nothing to undo: these states are not applied to a window that opens
+                        // in the Drawer.
+                        toplevel.send_configure();
+                        return;
+                    }
+
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
                     let mon = workspace_name
@@ -710,7 +725,18 @@ impl XdgShellHandler for State {
 
                     // The required configure will be the initial configure.
                 }
-                InitialConfigureState::Configured { rules, output, .. } => {
+                InitialConfigureState::Configured {
+                    rules,
+                    output,
+                    in_drawer,
+                    ..
+                } => {
+                    if *in_drawer {
+                        // A window that opens in the Drawer opens as an ordinary column.
+                        toplevel.send_configure();
+                        return;
+                    }
+
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
                     let mon = requested_output
@@ -793,8 +819,16 @@ impl XdgShellHandler for State {
                     is_full_width,
                     output,
                     workspace_name,
+                    in_drawer,
                     is_pending_maximized,
                 } => {
+                    if *in_drawer {
+                        // Nothing to undo: these states are not applied to a window that opens
+                        // in the Drawer.
+                        toplevel.send_configure();
+                        return;
+                    }
+
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
                     let mon = workspace_name
@@ -1161,6 +1195,11 @@ impl State {
                 .map(|mon| (mon, false))
         });
 
+        // A window that opens in the Drawer opens on no output and on no workspace. This depends
+        // on the window rule alone, and not on whether the Drawer or a workspace has focus.
+        let in_drawer = rules.open_in_drawer == Some(true);
+        let mon = mon.filter(|_| !in_drawer);
+
         // If we're following the parent, don't set the target output, so that when the window is
         // mapped, it fetches the possibly changed parent's output again, and shows up there.
         let output = mon
@@ -1183,10 +1222,24 @@ impl State {
             .unwrap_or_else(|| {
                 mon.map(|mon| mon.active_workspace_ref())
                     .or_else(|| self.niri.layout.active_workspace())
-            });
+            })
+            .filter(|_| !in_drawer);
 
         let mut is_pending_maximized = false;
-        if let Some(ws) = ws {
+        if in_drawer {
+            // A Drawer window opens as an ordinary column: fullscreen and maximized requests and
+            // rules, and the open-floating rule, are not applied.
+            let drawer = self.niri.layout.drawer();
+            width = drawer.resolve_default_width(rules.default_width);
+            height = drawer.resolve_default_height(rules.default_height);
+
+            let configure_width = if is_full_width {
+                Some(PresetSize::Proportion(1.))
+            } else {
+                width
+            };
+            drawer.configure_new_window(window, configure_width, height, &rules);
+        } else if let Some(ws) = ws {
             // Set a fullscreen and maximized state based on window request and window rule.
             is_pending_maximized = (*wants_maximized && rules.open_maximized_to_edges.is_none())
                 || rules.open_maximized_to_edges == Some(true);
@@ -1238,6 +1291,7 @@ impl State {
             is_full_width,
             output,
             workspace_name: ws.and_then(|w| w.name().cloned()),
+            in_drawer,
             is_pending_maximized,
         };
 

@@ -68,6 +68,11 @@ pub enum InitialConfigureState {
         /// Workspace to open this window on.
         workspace_name: Option<String>,
 
+        /// Whether the window opens in the Drawer.
+        ///
+        /// When set, `output` and `workspace_name` are `None`.
+        in_drawer: bool,
+
         /// Whether the window should be maximized.
         ///
         /// This corresponds to the window having the Maximized toplevel state. However, if the
