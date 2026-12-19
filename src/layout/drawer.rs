@@ -14,6 +14,7 @@ use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement,
 };
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
@@ -32,6 +33,7 @@ use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
 use crate::utils::{output_size, round_logical_in_physical};
+use crate::window::ResolvedWindowRules;
 
 #[derive(Debug)]
 pub struct Drawer<W: LayoutElement> {
@@ -339,6 +341,29 @@ impl<W: LayoutElement> Drawer<W> {
         default_width: Option<Option<PresetSize>>,
     ) -> Option<PresetSize> {
         self.space.resolve_default_width(default_width, false)
+    }
+
+    /// Returns the height that a new Drawer window opens with.
+    ///
+    /// `default_height` is the window's `default-window-height` rule, if any.
+    pub fn resolve_default_height(
+        &self,
+        default_height: Option<Option<PresetSize>>,
+    ) -> Option<PresetSize> {
+        self.space.resolve_default_height(default_height, false)
+    }
+
+    /// Sets the size, the bounds and the scale for the initial configure of a window that will
+    /// open in the Drawer.
+    pub fn configure_new_window(
+        &self,
+        window: &Window,
+        width: Option<PresetSize>,
+        height: Option<PresetSize>,
+        rules: &ResolvedWindowRules,
+    ) {
+        self.space
+            .configure_new_window(window, width, height, false, rules);
     }
 
     pub(super) fn remove_tile(&mut self, id: &W::Id, transaction: Transaction) -> RemovedTile<W> {

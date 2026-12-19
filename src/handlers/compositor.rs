@@ -97,6 +97,7 @@ impl CompositorHandler for State {
                         is_full_width,
                         output,
                         workspace_id,
+                        in_drawer,
                         is_pending_maximized,
                     ) = if let InitialConfigureState::Configured {
                         rules,
@@ -107,6 +108,7 @@ impl CompositorHandler for State {
                         is_full_width,
                         output,
                         workspace_name,
+                        in_drawer,
                         is_pending_maximized,
                     } = state
                     {
@@ -127,6 +129,7 @@ impl CompositorHandler for State {
                             is_full_width,
                             output,
                             workspace_id,
+                            in_drawer,
                             is_pending_maximized,
                         )
                     } else {
@@ -140,6 +143,7 @@ impl CompositorHandler for State {
                             false,
                             None,
                             None,
+                            false,
                             false,
                         )
                     };
@@ -200,7 +204,9 @@ impl CompositorHandler for State {
                     };
                     let window = mapped.window.clone();
 
-                    let target = if let Some(p) = &parent {
+                    let target = if in_drawer {
+                        AddWindowTarget::Drawer
+                    } else if let Some(p) = &parent {
                         // Open dialogs next to their parent window.
                         AddWindowTarget::NextTo(p)
                     } else if let Some(id) = workspace_id {
