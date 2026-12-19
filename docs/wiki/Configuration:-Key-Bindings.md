@@ -602,6 +602,28 @@ binds {
 }
 ```
 
+#### `focus-urgent-window`
+
+<sup>Since: next release</sup>
+
+Focuses the window that was marked [urgent](./Configuration:-Window-Rules.md#is-urgent) most recently.
+It does not matter what marked the window: an activation request from its app, a [notification](./Configuration:-Notifications.md), or the `set-window-urgent` action.
+
+```kdl
+binds {
+    Mod+U { focus-urgent-window; }
+}
+```
+
+The window can be on any workspace and on any output: niri switches to it.
+If the window is in the [Drawer](./Configuration:-Drawer.md), the Drawer opens when it is closed and gets the focus, with or without `focus-on-open`.
+
+A window loses its urgent mark when it gets the keyboard focus.
+So when you repeat the action, niri goes through the urgent windows from the newest mark to the oldest.
+A window that is marked again while it is urgent counts as newly marked.
+
+When no window is urgent, the action does nothing.
+
 #### `move-column-to-new-workspace-below`, `move-column-to-new-workspace-above`, `move-window-to-new-workspace-below`, `move-window-to-new-workspace-above`
 
 <sup>Since: next release</sup>
