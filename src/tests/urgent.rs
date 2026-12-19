@@ -128,3 +128,64 @@ fn any_change_of_keyboard_focus_takes_the_window_out_of_the_order() {
     do_action(&mut f, id, Action::FocusUrgentWindow);
     assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
 }
+
+fn layout_focus_title(f: &mut Fixture) -> Option<String> {
+    f.niri().layout.focus().map(title)
+}
+
+#[test]
+fn focus_urgent_window_goes_through_urgent_windows_in_the_overview() {
+    let (mut f, id) = set_up();
+    mark_urgent(&mut f, id, "second");
+    mark_urgent(&mut f, id, "first");
+    do_action(&mut f, id, Action::OpenOverview);
+    assert!(matches!(f.niri().keyboard_focus, KeyboardFocus::Overview));
+
+    do_action(&mut f, id, Action::FocusUrgentWindow);
+    assert_eq!(layout_focus_title(&mut f).as_deref(), Some("first"));
+    assert_eq!(urgent_titles(&mut f), ["second"]);
+
+    do_action(&mut f, id, Action::FocusUrgentWindow);
+    assert_eq!(layout_focus_title(&mut f).as_deref(), Some("second"));
+    assert!(urgent_titles(&mut f).is_empty());
+}
+
+#[test]
+fn focus_urgent_window_goes_through_urgent_windows_under_an_exclusive_layer_surface() {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+
+    use crate::tests::client::LayerConfigureProps;
+
+    let (mut f, id) = set_up();
+    mark_urgent(&mut f, id, "second");
+    mark_urgent(&mut f, id, "first");
+
+    let layer = f.client(id).create_layer(None, Layer::Overlay, "");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((100, 100)),
+        kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.set_size(100, 100);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert!(matches!(
+        f.niri().keyboard_focus,
+        KeyboardFocus::LayerShell { .. }
+    ));
+
+    do_action(&mut f, id, Action::FocusUrgentWindow);
+    assert_eq!(layout_focus_title(&mut f).as_deref(), Some("first"));
+    assert_eq!(urgent_titles(&mut f), ["second"]);
+
+    do_action(&mut f, id, Action::FocusUrgentWindow);
+    assert_eq!(layout_focus_title(&mut f).as_deref(), Some("second"));
+    assert!(urgent_titles(&mut f).is_empty());
+}

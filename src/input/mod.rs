@@ -2890,9 +2890,16 @@ impl State {
             Action::FocusUrgentWindow => {
                 let window = self.niri.layout.most_recent_urgent_window();
                 if let Some(window) = window.map(|mapped| mapped.window.clone()) {
-                    // The window loses its urgent mark when it gets the keyboard focus.
                     self.focus_window(&window);
                     self.niri.layer_shell_on_demand_focus = None;
+
+                    // The keyboard focus may stay elsewhere: on the overview, or on an exclusive
+                    // layer surface. Drop the mark here, so that the next press goes on to the
+                    // next urgent window.
+                    let mut windows = self.niri.layout.held_windows_mut();
+                    if let Some(mapped) = windows.find(|mapped| mapped.window == window) {
+                        mapped.set_urgent(false);
+                    }
                 }
             }
             Action::DismissNotifications => {
