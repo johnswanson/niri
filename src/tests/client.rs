@@ -532,6 +532,21 @@ impl Window {
         self.surface.attach(Some(&buffer), 0, 0);
     }
 
+    /// Attaches a new buffer of one opaque color, given as RGB.
+    pub fn attach_new_buffer_of_color(&self, [r, g, b]: [u8; 3]) {
+        // The protocol takes each channel as a fraction of u32::MAX.
+        let channel = |value: u8| u32::from(value) * (u32::MAX / 255);
+        let buffer = self.spbm.create_u32_rgba_buffer(
+            channel(r),
+            channel(g),
+            channel(b),
+            u32::MAX,
+            &self.qh,
+            (),
+        );
+        self.surface.attach(Some(&buffer), 0, 0);
+    }
+
     pub fn attach_null(&self) {
         self.surface.attach(None, 0, 0);
     }

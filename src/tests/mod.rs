@@ -2,6 +2,7 @@ use fixture::Fixture;
 
 mod client;
 mod fixture;
+mod screen;
 mod server;
 mod test_input_backend;
 
@@ -10,6 +11,7 @@ mod backgrounds;
 mod binds;
 mod drawer;
 mod drawer_drag;
+mod drawer_render;
 mod drawer_switches;
 mod drawer_urgent_line;
 mod floating;

@@ -1,0 +1,221 @@
+use client::ClientId;
+use niri_config::{Action, Config};
+use smithay::backend::input::InputTime;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+use super::screen::{render_output, Screen};
+use super::*;
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
+// The Drawer's panel in these tests.
+const MAGENTA: [u8; 4] = [255, 0, 255, 255];
+
+fn rgb([r, g, b, _]: [u8; 4]) -> [u8; 3] {
+    [r, g, b]
+}
+
+fn do_action(f: &mut Fixture, id: ClientId, action: Action) {
+    f.niri_state().do_action(action, false, InputTime::now());
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+}
+
+fn open_window(
+    f: &mut Fixture,
+    id: ClientId,
+    title: &str,
+    color: [u8; 4],
+    (width, height): (u16, u16),
+    parent: Option<&WlSurface>,
+) -> WlSurface {
+    let parent = parent.map(|parent| f.client(id).window(parent).xdg_toplevel.clone());
+
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title(title);
+    window.set_parent(parent.as_ref());
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer_of_color(rgb(color));
+    window.set_size(width, height);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+
+    surface
+}
+
+fn render(f: &mut Fixture) -> Screen {
+    render_output(f, 1)
+}
+
+struct Windows {
+    tiled: WlSurface,
+    in_drawer: WlSurface,
+}
+
+// Sets up a 1280×720 output. Each window is of one color, and no window has a border or a focus
+// ring.
+//
+// - The Drawer is open, with a magenta panel. It covers the right third of the output, from x =
+//   853.
+// - The red window `tiled` is the one column of the workspace, 1200 × 600 from (16, 16): it passes
+//   under the Drawer.
+// - The blue window `in-drawer` is the one column of the Drawer, 300 × 600 from (869, 16).
+// - The green window `floating` floats on the workspace, 100 × 100 from (1100, 50), over the
+//   Drawer. It has focus.
+fn set_up() -> (Fixture, ClientId, Windows) {
+    let config = r##"
+        layout {
+            focus-ring { off; }
+            border { off; }
+        }
+        drawer {
+            background-color "#ff00ff"
+        }
+        hotkey-overlay {
+            skip-at-startup
+        }
+        window-rule {
+            match title="floating"
+            open-floating true
+            default-floating-position x=1100 y=50 relative-to="top-left"
+        }
+    "##;
+    let config = Config::parse_mem(config).unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (1280, 720));
+    let id = f.add_client();
+
+    let in_drawer = open_window(&mut f, id, "in-drawer", BLUE, (300, 600), None);
+    do_action(&mut f, id, Action::MoveWindowToDrawer);
+    do_action(&mut f, id, Action::OpenDrawer);
+    let tiled = open_window(&mut f, id, "tiled", RED, (1200, 600), None);
+    open_window(&mut f, id, "floating", GREEN, (100, 100), None);
+
+    assert!(f.niri().layout.drawer().is_open());
+    assert!(!f.niri().layout.drawer_has_focus());
+
+    (f, id, Windows { tiled, in_drawer })
+}
+
+// Points of the output, by what is there in `set_up()`.
+const TILED_BESIDE_DRAWER: (usize, usize) = (500, 300);
+const DRAWER_WINDOW_OVER_TILED: (usize, usize) = (900, 500);
+const DRAWER_PANEL_OVER_TILED: (usize, usize) = (1190, 500);
+const DRAWER_PANEL: (usize, usize) = (1250, 700);
+const FLOATING_OVER_DRAWER_WINDOW: (usize, usize) = (1150, 100);
+
+#[track_caller]
+fn assert_pixel(screen: &Screen, (x, y): (usize, usize), color: [u8; 4]) {
+    assert_eq!(screen.at(x, y), color, "pixel at {x}, {y}");
+}
+
+#[test]
+fn drawer_is_drawn_over_the_tiled_column_that_passes_under_it() {
+    let (mut f, _id, _windows) = set_up();
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, TILED_BESIDE_DRAWER, RED);
+    assert_pixel(&screen, DRAWER_WINDOW_OVER_TILED, BLUE);
+    assert_pixel(&screen, DRAWER_PANEL_OVER_TILED, MAGENTA);
+    assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
+}
+
+#[test]
+fn closed_drawer_leaves_the_tiled_column_in_view() {
+    let (mut f, id, _windows) = set_up();
+    do_action(&mut f, id, Action::CloseDrawer);
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, DRAWER_WINDOW_OVER_TILED, RED);
+    assert_pixel(&screen, DRAWER_PANEL_OVER_TILED, RED);
+}
+
+#[test]
+fn floating_workspace_window_is_drawn_over_the_drawer() {
+    let (mut f, _id, _windows) = set_up();
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, FLOATING_OVER_DRAWER_WINDOW, GREEN);
+}
+
+#[test]
+fn dialog_of_a_drawer_window_is_drawn_over_the_drawer_columns_and_over_the_workspace() {
+    let (mut f, id, windows) = set_up();
+    // Wider than the Drawer. Centered on its parent it would pass the right edge of the output,
+    // so it is 600 × 100 from (680, 266).
+    let parent = Some(&windows.in_drawer);
+    open_window(&mut f, id, "dialog", YELLOW, (600, 100), parent);
+
+    let screen = render(&mut f);
+    // Over the Drawer's column.
+    assert_pixel(&screen, (900, 300), YELLOW);
+    // Over the Drawer's panel.
+    assert_pixel(&screen, (1250, 300), YELLOW);
+    // Left of the Drawer, over the tiled column.
+    assert_pixel(&screen, (700, 300), YELLOW);
+    // And not beyond the dialog.
+    assert_pixel(&screen, (670, 300), RED);
+    assert_pixel(&screen, (900, 400), BLUE);
+    // The floating workspace window stays above the Drawer.
+    assert_pixel(&screen, FLOATING_OVER_DRAWER_WINDOW, GREEN);
+}
+
+#[test]
+fn drawer_is_not_drawn_over_a_focused_fullscreen_window_unless_it_has_focus() {
+    let (mut f, id, windows) = set_up();
+    do_action(&mut f, id, Action::FocusTiling);
+    do_action(&mut f, id, Action::FullscreenWindow);
+    let window = f.client(id).window(&windows.tiled);
+    window.set_size(1280, 720);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+
+    let screen = render(&mut f);
+    assert!(f.niri().layout.drawer().is_open());
+    for point in [
+        DRAWER_WINDOW_OVER_TILED,
+        DRAWER_PANEL_OVER_TILED,
+        DRAWER_PANEL,
+        FLOATING_OVER_DRAWER_WINDOW,
+    ] {
+        assert_pixel(&screen, point, RED);
+    }
+
+    do_action(&mut f, id, Action::FocusDrawerToggle);
+    assert!(f.niri().layout.drawer_has_focus());
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, TILED_BESIDE_DRAWER, RED);
+    assert_pixel(&screen, DRAWER_WINDOW_OVER_TILED, BLUE);
+    assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
+}
+
+#[test]
+fn drawer_in_the_overview_is_drawn_over_a_miniature_floating_window() {
+    let (mut f, id, _windows) = set_up();
+    do_action(&mut f, id, Action::CloseDrawer);
+    do_action(&mut f, id, Action::OpenOverview);
+
+    // The overview draws the workspace at half size from (320, 180), so the miniature of the
+    // floating window is 50 × 50 from (870, 205).
+    let in_miniature = (895, 230);
+    let screen = render(&mut f);
+    assert_pixel(&screen, in_miniature, GREEN);
+
+    // The Drawer is not zoomed: its window is where it is in the normal view, over the
+    // miniature.
+    do_action(&mut f, id, Action::OpenDrawer);
+    let screen = render(&mut f);
+    assert_pixel(&screen, in_miniature, BLUE);
+    assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
+}
