@@ -1,34 +1,11 @@
 use super::*;
 
-fn add_window(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
-
-fn output(layout: &Layout<TestWindow>, output_id: usize) -> Output {
-    let name = format!("output{output_id}");
-    layout.outputs().find(|o| o.name() == name).unwrap().clone()
-}
-
 fn active_output_name(layout: &Layout<TestWindow>) -> Option<String> {
     layout.active_output().map(|output| output.name())
 }
 
 fn drawer_output_name(layout: &Layout<TestWindow>) -> Option<String> {
     layout.drawer().output().map(|output| output.name())
-}
-
-fn focused_id(layout: &Layout<TestWindow>) -> Option<usize> {
-    layout.focus().map(|win| *win.id())
-}
-
-fn output_window_ids(layout: &Layout<TestWindow>, output_id: usize) -> Vec<usize> {
-    let output = output(layout, output_id);
-    layout
-        .windows_for_output(&output)
-        .map(|win| *win.id())
-        .collect()
 }
 
 fn active_workspace_idx(layout: &Layout<TestWindow>, output_id: usize) -> usize {

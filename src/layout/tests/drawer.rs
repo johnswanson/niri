@@ -3,12 +3,6 @@ use smithay::backend::renderer::Color32F;
 
 use super::*;
 
-fn add_window(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
-
 fn add_window_to_drawer(id: usize) -> Op {
     Op::AddWindowToDrawer {
         params: TestWindowParams::new(id),
@@ -25,20 +19,6 @@ fn workspace_window_ids(layout: &Layout<TestWindow>) -> Vec<usize> {
         .flat_map(|(_, _, ws)| ws.windows())
         .map(|win| *win.id())
         .collect()
-}
-
-fn output_window_ids(layout: &Layout<TestWindow>, output_id: usize) -> Vec<usize> {
-    let name = format!("output{output_id}");
-    let output = layout.outputs().find(|o| o.name() == name).unwrap().clone();
-    layout
-        .windows_for_output(&output)
-        .map(|win| *win.id())
-        .collect()
-}
-
-fn output(layout: &Layout<TestWindow>, output_id: usize) -> Output {
-    let name = format!("output{output_id}");
-    layout.outputs().find(|o| o.name() == name).unwrap().clone()
 }
 
 #[test]
@@ -633,10 +613,6 @@ fn invariant_check_rejects_background_image_in_the_drawer() {
     layout.verify_invariants();
 }
 
-fn focused_id(layout: &Layout<TestWindow>) -> Option<usize> {
-    layout.focus().map(|win| *win.id())
-}
-
 // One output, windows 1 and 2 in the Drawer (2 is its active window), windows 3 and 4 on the
 // workspace (4 has focus), and the Drawer closed.
 fn two_in_drawer_two_on_workspace() -> Layout<TestWindow> {
@@ -716,18 +692,6 @@ fn drawer_and_workspace_each_keep_their_focused_window() {
 
     check_ops_on_layout(&mut layout, [Op::FocusDrawerToggle]);
     assert_eq!(focused_id(&layout), Some(3));
-}
-
-fn columns_of(space: &Workspace<TestWindow>) -> Vec<Vec<usize>> {
-    space
-        .scrolling()
-        .columns()
-        .map(|col| col.tiles().map(|(tile, _)| *tile.window().id()).collect())
-        .collect()
-}
-
-fn drawer_columns(layout: &Layout<TestWindow>) -> Vec<Vec<usize>> {
-    columns_of(layout.drawer().space())
 }
 
 fn window(layout: &Layout<TestWindow>, id: usize) -> TestWindow {

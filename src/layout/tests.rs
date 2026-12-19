@@ -25,7 +25,10 @@ mod drawer_fullscreen;
 mod drawer_stacking;
 mod drawer_switches;
 mod fullscreen;
+mod helpers;
 mod urgent;
+
+use helpers::*;
 
 impl<W: LayoutElement> Default for Layout<W> {
     fn default() -> Self {
@@ -871,6 +874,12 @@ enum Op {
     },
 }
 
+/// Makes a background image of one pixel that says it was loaded from the given path.
+fn test_background_image(path: String) -> Rc<BackgroundImage> {
+    let pixels = MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
+    Rc::new(BackgroundImage::from_memory(path.into(), pixels))
+}
+
 /// Makes an own background image named `ws1.png` for the workspace `ws1`, and so on.
 fn test_workspace_background_images(ws_names: &[usize]) -> Vec<(String, Rc<BackgroundImage>)> {
     let mut ws_names = ws_names.to_vec();
@@ -879,10 +888,7 @@ fn test_workspace_background_images(ws_names: &[usize]) -> Vec<(String, Rc<Backg
     ws_names
         .into_iter()
         .map(|ws_name| {
-            let pixels =
-                MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
-            let path = format!("/backgrounds/ws{ws_name}.png").into();
-            let image = Rc::new(BackgroundImage::from_memory(path, pixels));
+            let image = test_background_image(format!("/backgrounds/ws{ws_name}.png"));
             (format!("ws{ws_name}"), image)
         })
         .collect()
@@ -891,12 +897,7 @@ fn test_workspace_background_images(ws_names: &[usize]) -> Vec<(String, Rc<Backg
 /// Makes `count` background images named `0.png`, `1.png` and so on.
 fn test_background_images(count: usize) -> Vec<Rc<BackgroundImage>> {
     (0..count)
-        .map(|idx| {
-            let pixels =
-                MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
-            let path = format!("/backgrounds/{idx}.png").into();
-            Rc::new(BackgroundImage::from_memory(path, pixels))
-        })
+        .map(|idx| test_background_image(format!("/backgrounds/{idx}.png")))
         .collect()
 }
 

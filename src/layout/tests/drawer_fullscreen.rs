@@ -1,11 +1,5 @@
 use super::*;
 
-fn add_window(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
-
 fn drawer_window(layout: &Layout<TestWindow>, id: usize) -> &TestWindow {
     layout
         .drawer()

@@ -1,31 +1,9 @@
 use super::*;
 
-fn add_window(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
-
-fn columns_of(space: &Workspace<TestWindow>) -> Vec<Vec<usize>> {
-    space
-        .scrolling()
-        .columns()
-        .map(|col| col.tiles().map(|(tile, _)| *tile.window().id()).collect())
-        .collect()
-}
-
-fn drawer_columns(layout: &Layout<TestWindow>) -> Vec<Vec<usize>> {
-    columns_of(layout.drawer().space())
-}
-
 /// Columns of the first workspace of the layout.
 fn workspace_columns(layout: &Layout<TestWindow>) -> Vec<Vec<usize>> {
     let (_, _, ws) = layout.workspaces().next().unwrap();
     columns_of(ws)
-}
-
-fn focused_id(layout: &Layout<TestWindow>) -> Option<usize> {
-    layout.focus().map(|win| *win.id())
 }
 
 /// Starts dragging the window at `from` and moves the pointer to `to`, both in output

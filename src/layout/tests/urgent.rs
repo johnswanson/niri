@@ -1,17 +1,7 @@
 use super::*;
 
-fn add_window(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
-
 fn set_urgent(id: usize, urgent: bool) -> Op {
     Op::SetWindowUrgent { id, urgent }
-}
-
-fn focused_id(layout: &Layout<TestWindow>) -> Option<usize> {
-    layout.focus().map(|win| *win.id())
 }
 
 fn is_urgent(layout: &Layout<TestWindow>, id: usize) -> bool {
