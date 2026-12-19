@@ -62,6 +62,11 @@ animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
     }
+
+    workspace-background-crossfade {
+        duration-ms 400
+        curve "ease-out-cubic"
+    }
 }
 ```
 
@@ -436,6 +441,34 @@ The close fade-out animation of the recent windows switcher.
 animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
+    }
+}
+```
+
+#### `workspace-background-crossfade`
+
+<sup>Since: next release</sup>
+
+The crossfade between two [workspace background images](./Configuration:-Miscellaneous.md#workspace-backgrounds).
+
+It runs when the image of a workspace changes while the workspace stays on its output: when the workspace moves to another position, and when a config reload changes the list of images.
+A workspace that is new on an output shows its image at once.
+
+```kdl
+animations {
+    workspace-background-crossfade {
+        duration-ms 400
+        curve "ease-out-cubic"
+    }
+}
+```
+
+With `off`, the image changes at once.
+
+```kdl
+animations {
+    workspace-background-crossfade {
+        off
     }
 }
 ```
