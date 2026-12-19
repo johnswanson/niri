@@ -1245,6 +1245,7 @@ fn urgent_line_is_at_the_left_edge_for_a_left_drawer() {
             left: true,
             width: 0.25,
             focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(1.)),
         },
         add_window_to_drawer(2),
         set_urgent(2, true),
