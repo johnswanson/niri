@@ -393,7 +393,10 @@ window-rule {{
         monitor: mon,
         workspace_idx: ws_idx,
         workspace: ws,
-    } = holder;
+    } = holder
+    else {
+        panic!("the window must be on a workspace");
+    };
     let is_fullscreen = mapped.sizing_mode().is_fullscreen();
     let win = mapped.window.clone();
     let mon = mon.unwrap().output_name().clone();

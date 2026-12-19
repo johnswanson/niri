@@ -10,6 +10,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Serial};
 
+use super::drawer::Drawer;
 use super::monitor::Monitor;
 use super::scrolling::ScrollDirection;
 use super::workspace::Workspace;
@@ -29,6 +30,8 @@ pub(super) enum HolderLocation {
         /// outputs.
         workspace_idx: usize,
     },
+    /// The Drawer, which is in the layout once and on no monitor.
+    Drawer,
 }
 
 /// Shared reference to a holder.
@@ -41,11 +44,18 @@ pub enum HolderRef<'a, W: LayoutElement> {
         workspace_idx: usize,
         workspace: &'a Workspace<W>,
     },
+    Drawer {
+        /// The monitor that draws the Drawer now, or `None` when the Drawer is not visible or
+        /// there are no outputs.
+        monitor: Option<&'a Monitor<W>>,
+        drawer: &'a Drawer<W>,
+    },
 }
 
 /// Mutable reference to a holder.
 pub enum HolderMut<'a, W: LayoutElement> {
     Workspace(&'a mut Workspace<W>),
+    Drawer(&'a mut Drawer<W>),
 }
 
 // Manual impls because the derives would require W: Clone.
@@ -66,6 +76,7 @@ macro_rules! forward_to_holder {
             $vis fn $name(&$($mut)? self $(, $arg: $ty)*) $(-> $ret)? {
                 match self {
                     Self::Workspace(workspace) => workspace.$name($($arg),*),
+                    Self::Drawer(drawer) => drawer.space_mut().$name($($arg),*),
                 }
             }
         )*
@@ -77,6 +88,7 @@ impl<'a, W: LayoutElement> HolderRef<'a, W> {
     pub fn monitor(&self) -> Option<&'a Monitor<W>> {
         match self {
             Self::Workspace { monitor, .. } => *monitor,
+            Self::Drawer { monitor, .. } => *monitor,
         }
     }
 
@@ -88,18 +100,21 @@ impl<'a, W: LayoutElement> HolderRef<'a, W> {
     pub fn active_window(&self) -> Option<&'a W> {
         match self {
             Self::Workspace { workspace, .. } => workspace.active_window(),
+            Self::Drawer { drawer, .. } => drawer.space().active_window(),
         }
     }
 
     pub fn is_floating(&self, id: &W::Id) -> bool {
         match self {
             Self::Workspace { workspace, .. } => workspace.is_floating(id),
+            Self::Drawer { drawer, .. } => drawer.space().is_floating(id),
         }
     }
 
     pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
         match self {
             Self::Workspace { workspace, .. } => workspace.scroll_amount_to_activate(window),
+            Self::Drawer { drawer, .. } => drawer.space().scroll_amount_to_activate(window),
         }
     }
 
@@ -110,6 +125,7 @@ impl<'a, W: LayoutElement> HolderRef<'a, W> {
     ) -> Option<Rectangle<f64, Logical>> {
         match self {
             Self::Workspace { workspace, .. } => workspace.popup_target_rect(window, overflow),
+            Self::Drawer { drawer, .. } => drawer.space().popup_target_rect(window, overflow),
         }
     }
 }
@@ -118,6 +134,27 @@ impl<'a, W: LayoutElement> HolderMut<'a, W> {
     pub fn active_window_mut(self) -> Option<&'a mut W> {
         match self {
             Self::Workspace(workspace) => workspace.active_window_mut(),
+            Self::Drawer(drawer) => drawer.space_mut().active_window_mut(),
+        }
+    }
+
+    /// Moves the window between the floating and the tiling layout.
+    ///
+    /// Does nothing in the Drawer: its floating layout holds only the dialogs of its windows.
+    pub fn toggle_window_floating(&mut self, id: Option<&W::Id>) {
+        match self {
+            Self::Workspace(workspace) => workspace.toggle_window_floating(id),
+            Self::Drawer(_) => (),
+        }
+    }
+
+    /// Moves the window to the floating or to the tiling layout.
+    ///
+    /// Does nothing in the Drawer: its floating layout holds only the dialogs of its windows.
+    pub fn set_window_floating(&mut self, id: Option<&W::Id>, floating: bool) {
+        match self {
+            Self::Workspace(workspace) => workspace.set_window_floating(id, floating),
+            Self::Drawer(_) => (),
         }
     }
 
@@ -172,8 +209,6 @@ impl<'a, W: LayoutElement> HolderMut<'a, W> {
         pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange);
         pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange);
         pub fn reset_window_height(&mut self, window: Option<&W::Id>);
-        pub fn toggle_window_floating(&mut self, id: Option<&W::Id>);
-        pub fn set_window_floating(&mut self, id: Option<&W::Id>, floating: bool);
         pub fn move_floating_window(
             &mut self,
             id: Option<&W::Id>,

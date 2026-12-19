@@ -52,6 +52,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size, Transform};
 use tile::{Tile, TileRenderElement};
 use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
 
+use self::drawer::{Drawer, DrawerHit, DrawerRenderElement};
 use self::holder::{HolderLocation, HolderMut, HolderRef};
 pub use self::monitor::MonitorRenderElement;
 use self::monitor::{Monitor, WorkspaceSwitch};
@@ -77,6 +78,7 @@ use crate::utils::{
 use crate::window::ResolvedWindowRules;
 
 pub mod closing_window;
+pub mod drawer;
 pub mod floating;
 pub mod focus_ring;
 pub mod holder;
@@ -344,6 +346,11 @@ pub trait LayoutElement {
 pub struct Layout<W: LayoutElement> {
     /// Monitors and workspaes in the layout.
     monitor_set: MonitorSet<W>,
+    /// The Drawer.
+    ///
+    /// It is beside the monitors and not inside them, so that it stays as it is when outputs
+    /// connect and disconnect. `update_drawer_output()` keeps it on the active output.
+    drawer: Drawer<W>,
     /// Whether the layout should draw as active.
     ///
     /// This normally indicates that the layout has keyboard focus, but not always. E.g. when the
@@ -401,6 +408,7 @@ pub struct Options {
     pub gestures: niri_config::Gestures,
     pub overview: niri_config::Overview,
     pub blur: niri_config::Blur,
+    pub drawer: niri_config::Drawer,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -670,6 +678,7 @@ impl Options {
             gestures: config.gestures,
             overview: config.overview,
             blur: config.blur,
+            drawer: config.drawer,
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
@@ -719,8 +728,11 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn with_options(clock: Clock, options: Options) -> Self {
+        let options = Rc::new(options);
+
         Self {
             monitor_set: MonitorSet::NoOutputs { workspaces: vec![] },
+            drawer: Drawer::new(clock.clone(), options.clone()),
             is_active: true,
             last_active_workspace_id: HashMap::new(),
             interactive_move: None,
@@ -729,7 +741,7 @@ impl<W: LayoutElement> Layout<W> {
             update_render_elements_time: Duration::ZERO,
             overview_open: false,
             overview_progress: None,
-            options: Rc::new(options),
+            options,
         }
     }
 
@@ -746,6 +758,7 @@ impl<W: LayoutElement> Layout<W> {
 
         Self {
             monitor_set: MonitorSet::NoOutputs { workspaces },
+            drawer: Drawer::new(clock.clone(), opts.clone()),
             is_active: true,
             last_active_workspace_id: HashMap::new(),
             interactive_move: None,
@@ -873,7 +886,9 @@ impl<W: LayoutElement> Layout<W> {
                     active_monitor_idx: 0,
                 }
             }
-        }
+        };
+
+        self.update_drawer_output();
     }
 
     pub fn remove_output(&mut self, output: &Output) {
@@ -941,7 +956,9 @@ impl<W: LayoutElement> Layout<W> {
             MonitorSet::NoOutputs { .. } => {
                 panic!("tried to remove output when there were already none")
             }
-        }
+        };
+
+        self.update_drawer_output();
     }
 
     pub fn add_column_by_idx(
@@ -965,6 +982,8 @@ impl<W: LayoutElement> Layout<W> {
         if activate {
             *active_monitor_idx = monitor_idx;
         }
+
+        self.update_drawer_output();
     }
 
     /// Adds a new window to the layout.
@@ -988,7 +1007,7 @@ impl<W: LayoutElement> Layout<W> {
             _ => None,
         };
 
-        match &mut self.monitor_set {
+        let mon_idx = match &mut self.monitor_set {
             MonitorSet::Normal {
                 monitors,
                 active_monitor_idx,
@@ -1079,7 +1098,7 @@ impl<W: LayoutElement> Layout<W> {
                     }
                 }
 
-                Some(&mon.output)
+                Some(mon_idx)
             }
             MonitorSet::NoOutputs { workspaces } => {
                 let (ws_idx, target) = match target {
@@ -1144,7 +1163,13 @@ impl<W: LayoutElement> Layout<W> {
 
                 None
             }
-        }
+        };
+
+        // Activating the window may have changed the active monitor.
+        self.update_drawer_output();
+
+        let mon_idx = mon_idx?;
+        self.monitors().nth(mon_idx).map(|mon| &mon.output)
     }
 
     pub fn remove_window(
@@ -1243,6 +1268,7 @@ impl<W: LayoutElement> Layout<W> {
 
                 Some(removed)
             }
+            (HolderLocation::Drawer, _) => Some(self.drawer.remove_tile(window, transaction)),
             _ => None,
         }
     }
@@ -1386,6 +1412,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        if let Some(window) = self.drawer.find_wl_surface(wl_surface) {
+            return Some((window, self.drawer.visible_output()));
+        }
+
         match &self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
                 for mon in monitors {
@@ -1416,6 +1446,20 @@ impl<W: LayoutElement> Layout<W> {
             if move_.tile.window().is_wl_surface(wl_surface) {
                 return Some((move_.tile.window_mut(), Some(&move_.output)));
             }
+        }
+
+        // Look the output up first: the window borrows the Drawer mutably.
+        let drawer_output = self.drawer.visible_output().cloned();
+        if self.drawer.find_wl_surface(wl_surface).is_some() {
+            let output = match (&self.monitor_set, drawer_output) {
+                (MonitorSet::Normal { monitors, .. }, Some(output)) => monitors
+                    .iter()
+                    .find(|mon| mon.output == output)
+                    .map(|mon| &mon.output),
+                _ => None,
+            };
+            let window = self.drawer.find_wl_surface_mut(wl_surface).unwrap();
+            return Some((window, output));
         }
 
         match &mut self.monitor_set {
@@ -1493,6 +1537,10 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         mon.update_output_size();
+
+        if self.drawer.output() == Some(output) {
+            self.drawer.update_output_size();
+        }
     }
 
     pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
@@ -1579,6 +1627,8 @@ impl<W: LayoutElement> Layout<W> {
                     || gesture.current_idx.ceil() == workspace_idx as f64 => {}
             _ => mon.switch_workspace(workspace_idx, true),
         }
+
+        self.update_drawer_output();
     }
 
     pub fn activate_window_without_raising(&mut self, window: &W::Id) {
@@ -1620,6 +1670,8 @@ impl<W: LayoutElement> Layout<W> {
                     || gesture.current_idx.ceil() == workspace_idx as f64 => {}
             _ => mon.switch_workspace(workspace_idx, true),
         }
+
+        self.update_drawer_output();
     }
 
     pub fn active_output(&self) -> Option<&Output> {
@@ -1695,6 +1747,10 @@ impl<W: LayoutElement> Layout<W> {
     ///
     /// An interactively moved window has no holder.
     fn window_location(&self, window: &W::Id) -> Option<HolderLocation> {
+        if self.drawer.has_window(window) {
+            return Some(HolderLocation::Drawer);
+        }
+
         match &self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
                 monitors.iter().enumerate().find_map(|(monitor_idx, mon)| {
@@ -1742,7 +1798,20 @@ impl<W: LayoutElement> Layout<W> {
                 workspace_idx,
                 workspace: &workspaces[workspace_idx],
             },
+            (HolderLocation::Drawer, _) => self.drawer_holder(),
             _ => panic!("holder location does not match the layout"),
+        }
+    }
+
+    /// Returns the Drawer as a holder.
+    fn drawer_holder(&self) -> HolderRef<'_, W> {
+        let monitor = self
+            .drawer
+            .visible_output()
+            .and_then(|output| self.monitor_for_output(output));
+        HolderRef::Drawer {
+            monitor,
+            drawer: &self.drawer,
         }
     }
 
@@ -1762,6 +1831,7 @@ impl<W: LayoutElement> Layout<W> {
                 },
                 MonitorSet::NoOutputs { workspaces },
             ) => HolderMut::Workspace(&mut workspaces[workspace_idx]),
+            (HolderLocation::Drawer, _) => HolderMut::Drawer(&mut self.drawer),
             _ => panic!("holder location does not match the layout"),
         }
     }
@@ -1839,7 +1909,14 @@ impl<W: LayoutElement> Layout<W> {
         let mon = monitors.iter().find(|mon| &mon.output == output).unwrap();
         let mon_windows = mon.workspaces.iter().flat_map(|ws| ws.windows());
 
-        moving_window.chain(mon_windows)
+        // The Drawer's windows are on the output that draws the Drawer, and on no output while
+        // the Drawer is not visible.
+        let drawer_windows = (self.drawer.visible_output() == Some(output))
+            .then(|| self.drawer.windows())
+            .into_iter()
+            .flatten();
+
+        moving_window.chain(mon_windows).chain(drawer_windows)
     }
 
     pub fn windows_for_output_mut(&mut self, output: &Output) -> impl Iterator<Item = &mut W> + '_ {
@@ -1861,7 +1938,12 @@ impl<W: LayoutElement> Layout<W> {
             .unwrap();
         let mon_windows = mon.workspaces.iter_mut().flat_map(|ws| ws.windows_mut());
 
-        moving_window.chain(mon_windows)
+        let drawer_windows = (self.drawer.visible_output() == Some(output))
+            .then(|| self.drawer.windows_mut())
+            .into_iter()
+            .flatten();
+
+        moving_window.chain(mon_windows).chain(drawer_windows)
     }
 
     pub fn with_windows(
@@ -1892,6 +1974,12 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+
+        // A Drawer window is on no workspace.
+        let drawer_output = self.drawer.visible_output();
+        for (tile, layout) in self.drawer.tiles_with_ipc_layouts() {
+            f(tile.window(), drawer_output, None, layout);
+        }
     }
 
     pub fn with_windows_mut(&mut self, mut f: impl FnMut(&mut W, Option<&Output>)) {
@@ -1916,6 +2004,11 @@ impl<W: LayoutElement> Layout<W> {
                     }
                 }
             }
+        }
+
+        let drawer_output = self.drawer.visible_output().cloned();
+        for win in self.drawer.windows_mut() {
+            f(win, drawer_output.as_ref());
         }
     }
 
@@ -2605,12 +2698,37 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
+    /// Returns what the Drawer has under the given point of the output.
+    ///
+    /// Returns `None` when the Drawer does not cover the point: it is on another output, it is
+    /// closed, or the point is beside it.
+    pub fn drawer_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<DrawerHit<'_, W>> {
+        if self.drawer.visible_output() != Some(output) {
+            return None;
+        }
+
+        self.drawer.hit(pos_within_output)
+    }
+
     /// Returns the window under the cursor and the hit type.
+    ///
+    /// The Drawer is above all workspace windows, so where it covers the point, only its own
+    /// windows can be hit.
     pub fn window_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<(&W, HitType)> {
+        match self.drawer_under(output, pos_within_output) {
+            Some(DrawerHit::Window(window, hit)) => return Some((window, hit)),
+            Some(DrawerHit::Panel) => return None,
+            None => (),
+        }
+
         let mon = self.monitor_for_output(output)?;
         mon.window_under(pos_within_output)
     }
@@ -2620,6 +2738,10 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<ResizeEdge> {
+        if self.drawer_under(output, pos_within_output).is_some() {
+            return None;
+        }
+
         let mon = self.monitor_for_output(output)?;
         mon.resize_edges_under(pos_within_output)
     }
@@ -2634,6 +2756,10 @@ impl<W: LayoutElement> Layout<W> {
             .interactive_moved_window_under(output, pos_within_output)
             .is_some()
         {
+            return None;
+        }
+
+        if self.drawer_under(output, pos_within_output).is_some() {
             return None;
         }
 
@@ -2724,6 +2850,30 @@ impl<W: LayoutElement> Layout<W> {
                         }
                     }
                 }
+            }
+        }
+
+        self.drawer.verify_invariants(&self.clock, &self.options);
+        assert_eq!(
+            self.drawer.output(),
+            self.active_output(),
+            "the Drawer must be on the active output"
+        );
+        for win in self.drawer.windows() {
+            let id = win.id();
+            assert!(
+                !self.workspaces().any(|(_, _, ws)| ws.has_window(id)),
+                "a Drawer window must be on no workspace"
+            );
+            assert!(
+                move_win_id.as_ref() != Some(id),
+                "a Drawer window cannot be interactively moved"
+            );
+            if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+                assert!(
+                    move_.tile.window().id() != id,
+                    "the interactively moved window must not be in the Drawer"
+                );
             }
         }
 
@@ -2987,6 +3137,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+
+        self.drawer.advance_animations();
     }
 
     pub fn are_animations_ongoing(&self, output: Option<&Output>) -> bool {
@@ -3028,6 +3180,12 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        if output.is_none_or(|output| self.drawer.output() == Some(output))
+            && self.drawer.are_animations_ongoing()
+        {
+            return true;
+        }
+
         false
     }
 
@@ -3057,6 +3215,11 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.update_insert_hint(output);
+
+        if output.is_none_or(|output| self.drawer.output() == Some(output)) {
+            // The Drawer cannot take keyboard focus, so it never draws as active.
+            self.drawer.update_render_elements(false);
+        }
 
         let MonitorSet::Normal {
             monitors,
@@ -3098,6 +3261,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+
+        self.drawer.update_shaders();
     }
 
     fn update_insert_hint(&mut self, output: Option<&Output>) {
@@ -3247,6 +3412,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+
+        self.drawer.update_config(options.clone());
 
         self.options = options;
     }
@@ -3463,10 +3630,12 @@ impl<W: LayoutElement> Layout<W> {
             for (idx, mon) in monitors.iter().enumerate() {
                 if &mon.output == output {
                     *active_monitor_idx = idx;
-                    return;
+                    break;
                 }
             }
         }
+
+        self.update_drawer_output();
     }
 
     pub fn move_to_output(
@@ -3565,6 +3734,8 @@ impl<W: LayoutElement> Layout<W> {
                 monitors[mon_idx].clean_up_workspaces();
             }
         }
+
+        self.update_drawer_output();
     }
 
     pub fn move_column_to_output(
@@ -3682,6 +3853,8 @@ impl<W: LayoutElement> Layout<W> {
         if activate {
             *active_monitor_idx = target_idx;
         }
+
+        self.update_drawer_output();
 
         activate
     }
@@ -4003,7 +4176,10 @@ impl<W: LayoutElement> Layout<W> {
             monitor,
             workspace_idx,
             workspace,
-        } = self.window_holder(window)?;
+        } = self.window_holder(window)?
+        else {
+            return None;
+        };
         let mon = monitor?;
         let (_, geo) = mon
             .workspaces_with_render_geo_idx()
@@ -4745,6 +4921,168 @@ impl<W: LayoutElement> Layout<W> {
         self.unname_workspace_by_id(id);
     }
 
+    pub fn drawer(&self) -> &Drawer<W> {
+        &self.drawer
+    }
+
+    /// Puts the Drawer on the active output.
+    ///
+    /// Everything that can change the active output, or connect or disconnect an output, calls
+    /// this afterwards.
+    fn update_drawer_output(&mut self) {
+        let output = self.active_output().cloned();
+        self.drawer.set_output(output);
+    }
+
+    pub fn toggle_drawer(&mut self) {
+        self.drawer.toggle();
+    }
+
+    pub fn open_drawer(&mut self) -> bool {
+        if self.drawer.is_open() {
+            return false;
+        }
+
+        self.drawer.toggle();
+        true
+    }
+
+    pub fn close_drawer(&mut self) -> bool {
+        if !self.drawer.is_open() {
+            return false;
+        }
+
+        self.drawer.toggle();
+        true
+    }
+
+    /// Moves a workspace window into the Drawer: the given window, or the focused window when
+    /// `window` is `None`.
+    ///
+    /// The window becomes the Drawer's active window. Focus stays on the workspace, and the
+    /// Drawer stays open or closed as it was.
+    pub fn move_window_to_drawer(&mut self, window: Option<&W::Id>) {
+        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+            if window.is_none() || window == Some(move_.tile.window().id()) {
+                return;
+            }
+        }
+
+        let source = match window {
+            Some(window) => self.window_holder(window),
+            None => self.focus_target(),
+        };
+        let Some(HolderRef::Workspace { workspace, .. }) = source else {
+            return;
+        };
+        let Some(window) = window.or_else(|| workspace.active_window().map(|win| win.id())) else {
+            return;
+        };
+        let window = window.clone();
+
+        let Some(mut removed) = self.remove_window(&window, Transaction::new()) else {
+            return;
+        };
+        removed.tile.stop_move_animations();
+
+        self.drawer.add_tile(removed.tile);
+    }
+
+    /// Moves a Drawer window out to the current workspace as a new column: the given window, or
+    /// the Drawer's active window when `window` is `None`.
+    ///
+    /// The Drawer's active window gets focus on the workspace. A window given by id does not.
+    pub fn move_window_out_of_drawer(&mut self, window: Option<&W::Id>) {
+        let activate = if window.is_some() {
+            ActivateWindow::No
+        } else {
+            ActivateWindow::Yes
+        };
+
+        let Some(window) = window.or_else(|| self.drawer.active_window().map(|win| win.id()))
+        else {
+            return;
+        };
+        if !self.drawer.has_window(window) {
+            return;
+        }
+        let window = window.clone();
+
+        let mut removed = self.drawer.remove_tile(&window, Transaction::new());
+        removed.tile.stop_move_animations();
+
+        match &mut self.monitor_set {
+            MonitorSet::Normal {
+                monitors,
+                active_monitor_idx,
+                ..
+            } => {
+                let mon = &mut monitors[*active_monitor_idx];
+                let ws = &mon.workspaces[mon.active_workspace_idx];
+                let ws_id = ws.id();
+                let width = ws.resolve_scrolling_width(
+                    removed.tile.window(),
+                    ws.resolve_default_width(None, removed.is_floating),
+                );
+
+                mon.add_tile(
+                    removed.tile,
+                    MonitorAddWindowTarget::Workspace {
+                        id: ws_id,
+                        column_idx: None,
+                    },
+                    activate,
+                    true,
+                    width,
+                    false,
+                    removed.is_floating,
+                    None,
+                );
+            }
+            MonitorSet::NoOutputs { workspaces } => {
+                if workspaces.is_empty() {
+                    workspaces.push(Workspace::new_no_outputs(
+                        self.clock.clone(),
+                        self.options.clone(),
+                    ));
+                }
+                let ws = &mut workspaces[0];
+                let width = ws.resolve_scrolling_width(
+                    removed.tile.window(),
+                    ws.resolve_default_width(None, removed.is_floating),
+                );
+
+                ws.add_tile(
+                    removed.tile,
+                    WorkspaceAddWindowTarget::Auto,
+                    activate,
+                    width,
+                    false,
+                    removed.is_floating,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Renders the Drawer if the given output draws it now.
+    ///
+    /// The Drawer goes above all workspace windows of the output and below the interactively
+    /// moved window.
+    pub fn render_drawer_for_output<R: NiriRenderer>(
+        &self,
+        ctx: RenderCtx<R>,
+        output: &Output,
+        focus_ring: bool,
+        push: &mut dyn FnMut(DrawerRenderElement<R>),
+    ) {
+        if self.drawer.visible_output() != Some(output) {
+            return;
+        }
+
+        self.drawer.render(ctx, focus_ring, push);
+    }
+
     pub fn set_monitors_overview_state(&mut self) {
         let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
             return;
@@ -4879,6 +5217,14 @@ impl<W: LayoutElement> Layout<W> {
                     xray,
                     xray_has_blocked_out_layers,
                     XrayPos::default(),
+                    window,
+                );
+            }
+            (HolderLocation::Drawer, _) => {
+                self.drawer.store_unmap_snapshot_if_empty(
+                    renderer,
+                    xray,
+                    xray_has_blocked_out_layers,
                     window,
                 );
             }
@@ -5049,6 +5395,9 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+
+        // The Drawer cannot take keyboard focus, so its windows are never activated.
+        self.drawer.refresh(false, false);
     }
 
     pub fn workspaces(
@@ -5120,22 +5469,45 @@ impl<W: LayoutElement> Layout<W> {
     ///
     /// The interactively moved window has no holder and is not visited.
     pub fn held_windows(&self) -> impl Iterator<Item = (HolderRef<'_, W>, &W)> + '_ {
-        self.workspaces()
-            .flat_map(|(monitor, workspace_idx, workspace)| {
-                let holder = HolderRef::Workspace {
-                    monitor,
-                    workspace_idx,
-                    workspace,
-                };
-                workspace.windows().map(move |win| (holder, win))
-            })
+        let workspace_windows =
+            self.workspaces()
+                .flat_map(|(monitor, workspace_idx, workspace)| {
+                    let holder = HolderRef::Workspace {
+                        monitor,
+                        workspace_idx,
+                        workspace,
+                    };
+                    workspace.windows().map(move |win| (holder, win))
+                });
+
+        let drawer = self.drawer_holder();
+        let drawer_windows = self.drawer.windows().map(move |win| (drawer, win));
+
+        workspace_windows.chain(drawer_windows)
     }
 
     /// Visits every window that a holder holds.
     ///
     /// The interactively moved window has no holder and is not visited.
     pub fn held_windows_mut(&mut self) -> impl Iterator<Item = &mut W> + '_ {
-        self.workspaces_mut().flat_map(|ws| ws.windows_mut())
+        let (iter_normal, iter_no_outputs) = match &mut self.monitor_set {
+            MonitorSet::Normal { monitors, .. } => {
+                let it = monitors
+                    .iter_mut()
+                    .flat_map(|mon| mon.workspaces.iter_mut());
+
+                (Some(it), None)
+            }
+            MonitorSet::NoOutputs { workspaces } => (None, Some(workspaces.iter_mut())),
+        };
+
+        let workspace_windows = iter_normal
+            .into_iter()
+            .flatten()
+            .chain(iter_no_outputs.into_iter().flatten())
+            .flat_map(|ws| ws.windows_mut());
+
+        workspace_windows.chain(self.drawer.windows_mut())
     }
 
     pub fn has_window(&self, window: &W::Id) -> bool {

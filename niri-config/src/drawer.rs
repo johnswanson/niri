@@ -1,6 +1,10 @@
 use knuffel::errors::DecodeError;
 
 use crate::utils::MergeWith;
+use crate::Color;
+
+/// Default color of the Drawer's panel: slightly darker than the default workspace background.
+pub const DEFAULT_BACKGROUND_COLOR: Color = Color::from_array_unpremul([0.2, 0.2, 0.2, 1.]);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drawer {
