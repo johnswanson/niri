@@ -2574,6 +2574,11 @@ impl<W: LayoutElement> Layout<W> {
         below: bool,
         focus: bool,
     ) {
+        // A Drawer window does not move to a workspace alone, so add no workspace for it.
+        if self.drawer_has_focus() {
+            return;
+        }
+
         let Some((output, idx)) = self.add_workspace_for_move(reference, below) else {
             return;
         };

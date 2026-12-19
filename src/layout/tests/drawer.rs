@@ -1104,6 +1104,47 @@ fn move_column_to_the_drawer_output_puts_a_drawer_column_on_its_active_workspace
 }
 
 #[test]
+fn window_moves_to_a_workspace_or_output_do_nothing_while_the_drawer_has_focus() {
+    let moves = [
+        Op::MoveWindowToWorkspaceDown(true),
+        Op::MoveWindowToWorkspaceUp(true),
+        Op::MoveWindowToWorkspace {
+            window_id: None,
+            workspace_idx: 1,
+        },
+        // This one left an empty workspace above the active one.
+        Op::MoveWindowToNewWorkspace {
+            ws_name: None,
+            ws_idx: None,
+            below: false,
+            focus: false,
+        },
+        Op::MoveWindowToNewWorkspace {
+            ws_name: None,
+            ws_idx: None,
+            below: true,
+            focus: true,
+        },
+        Op::MoveWindowToOutput {
+            window_id: None,
+            output_id: 2,
+            target_ws_idx: None,
+        },
+    ];
+
+    for op in moves {
+        let mut layout = focused_drawer_and_two_outputs();
+        let workspace_count = layout.workspaces().count();
+
+        check_ops_on_layout(&mut layout, [op]);
+
+        assert_eq!(drawer_window_ids(&layout), [1, 2]);
+        assert_eq!(focused_id(&layout), Some(2));
+        assert_eq!(layout.workspaces().count(), workspace_count);
+    }
+}
+
+#[test]
 fn column_moves_out_of_the_drawer_need_the_drawer_to_have_focus() {
     // The Drawer is open, and focus is on the workspace: the binds act on the workspace column.
     let mut layout = two_in_drawer_two_on_workspace();
