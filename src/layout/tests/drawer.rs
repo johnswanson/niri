@@ -635,3 +635,27 @@ fn dnd_hold_over_the_drawer_does_not_activate_the_window_below() {
     assert_eq!(hold_over_window_2(false), Some(2));
     assert_eq!(hold_over_window_2(true), Some(1));
 }
+
+#[test]
+fn drawer_has_no_workspace_background_image() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::SetBackgroundImages { count: 2 },
+        Op::OpenDrawer,
+        add_window(1),
+        Op::MoveWindowToDrawer { id: None },
+    ]);
+
+    assert!(layout.drawer.space().background_image().is_none());
+}
+
+#[test]
+#[should_panic(expected = "the Drawer's spaces must have no workspace background image")]
+fn invariant_check_rejects_background_image_in_the_drawer() {
+    let mut layout = check_ops([Op::AddOutput(1)]);
+
+    let image = test_background_images(1).remove(0);
+    layout.drawer.space_mut().set_background_image(Some(image));
+
+    layout.verify_invariants();
+}
