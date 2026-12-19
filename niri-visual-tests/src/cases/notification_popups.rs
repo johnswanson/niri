@@ -30,7 +30,7 @@ impl NotificationPopups {
                 body: body.to_owned(),
                 ..Default::default()
             };
-            notifications.notify(notification, Duration::ZERO, None);
+            notifications.receive(notification, &[], false, Duration::ZERO, None);
         }
 
         Self {

@@ -100,6 +100,16 @@ pub struct Popup {
     pub id: u32,
     pub summary: String,
     pub body: String,
+    /// The id of the window that the notification was matched to, if any.
+    pub window: Option<u64>,
+}
+
+/// What became of a notification that arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Received {
+    pub id: u32,
+    /// The id of the window to mark urgent, if any.
+    pub window: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -140,7 +150,11 @@ impl Notifications {
         Self::default()
     }
 
-    /// Takes a notification that arrived at `now` and returns its id.
+    /// Takes a notification that arrived at `now`, and returns its id and the window that it was
+    /// matched to among `windows`, as [`match_window`] does it.
+    ///
+    /// While the session is locked, the notification gets no popup, now or later, and a
+    /// notification that it was to replace stays as it is.
     ///
     /// The notification waits in the queue when [`Self::set_max_visible`] popups already show.
     ///
@@ -151,17 +165,30 @@ impl Notifications {
     /// A notification that replaces an earlier one takes its id and its place, and its time
     /// starts again. When the id to replace is not in use, the notification is a new one with
     /// that id.
-    pub fn notify(
+    pub fn receive(
         &mut self,
         notification: Notification,
+        windows: &[WindowInfo],
+        locked: bool,
         now: Duration,
         default_timeout: Option<Duration>,
-    ) -> u32 {
+    ) -> Received {
         let replaced = match notification.replaces_id {
             0 => None,
             id => Some(id),
         };
         let id = replaced.unwrap_or_else(|| self.next_id());
+
+        let window = match_window(
+            notification.sender_pid,
+            notification.desktop_entry.as_deref(),
+            &notification.app_name,
+            windows,
+        );
+        let received = Received { id, window };
+        if locked {
+            return received;
+        }
 
         let timeout = match (notification.urgency, notification.timeout) {
             (Urgency::Critical, _) | (_, Timeout::Never) => None,
@@ -173,6 +200,7 @@ impl Notifications {
                 id,
                 summary: notification.summary,
                 body: notification.body,
+                window,
             },
             timeout,
         };
@@ -185,7 +213,7 @@ impl Notifications {
             self.queue.push_back(new);
             self.fill(now);
         }
-        id
+        received
     }
 
     /// Sets how many popups show at once: the rest wait in a queue. `None` is no limit.
@@ -336,6 +364,19 @@ mod tests {
     use super::*;
 
     const TIMEOUT: Option<Duration> = Some(Duration::from_millis(5000));
+
+    impl Notifications {
+        /// Receives a notification in an unlocked session with no windows.
+        fn notify(
+            &mut self,
+            notification: Notification,
+            now: Duration,
+            default_timeout: Option<Duration>,
+        ) -> u32 {
+            self.receive(notification, &[], false, now, default_timeout)
+                .id
+        }
+    }
 
     fn notification(summary: &str, body: &str) -> Notification {
         Notification {
@@ -927,7 +968,10 @@ mod tests {
     fn nothing_matches_when_no_window_fits() {
         let windows = [window(1, 100, "foot", 10)];
 
-        assert_eq!(match_window(Some(999), Some("slack"), "Slack", &windows), None);
+        assert_eq!(
+            match_window(Some(999), Some("slack"), "Slack", &windows),
+            None
+        );
         assert_eq!(match_window(None, None, "", &[]), None);
     }
 
@@ -950,6 +994,139 @@ mod tests {
         assert_eq!(match_window(None, None, "", &windows), None);
         assert_eq!(match_window(None, Some(""), "", &windows), None);
         assert_eq!(match_window(None, Some(".desktop"), "", &windows), None);
+    }
+
+    fn from_process(pid: u32, summary: &str) -> Notification {
+        Notification {
+            sender_pid: Some(pid),
+            ..notification(summary, "")
+        }
+    }
+
+    fn popup_windows(notifications: &Notifications) -> Vec<Option<u64>> {
+        notifications.popups().map(|popup| popup.window).collect()
+    }
+
+    #[test]
+    fn notification_yields_its_window_and_its_popup_keeps_it() {
+        let mut notifications = limited(1);
+        let windows = [window(1, 100, "foot", 10), window(2, 200, "slack", 20)];
+
+        let first = notifications.receive(from_process(200, "a"), &windows, false, at(0), TIMEOUT);
+        // By the app name this time, and into the queue.
+        let by_name = Notification {
+            app_name: "foot".to_owned(),
+            ..notification("b", "")
+        };
+        let second = notifications.receive(by_name, &windows, false, at(0), TIMEOUT);
+
+        assert_eq!(first.window, Some(2));
+        assert_eq!(second.window, Some(1));
+        assert_eq!(popup_windows(&notifications), [Some(2)]);
+
+        // The popup that comes out of the queue has kept its window too.
+        assert_eq!(notifications.expire(at(5000)), [first.id]);
+        assert_eq!(ids(&notifications), [second.id]);
+        assert_eq!(popup_windows(&notifications), [Some(1)]);
+    }
+
+    #[test]
+    fn notification_without_a_window_shows_its_popup_and_yields_no_window() {
+        let mut notifications = Notifications::new();
+        let windows = [window(1, 100, "foot", 10)];
+
+        let received =
+            notifications.receive(from_process(999, "hi"), &windows, false, at(0), TIMEOUT);
+
+        assert_eq!(received.window, None);
+        assert_eq!(ids(&notifications), [received.id]);
+        assert_eq!(popup_windows(&notifications), [None]);
+    }
+
+    #[test]
+    fn notification_for_the_focused_window_shows_its_popup() {
+        let mut notifications = Notifications::new();
+        let windows = [WindowInfo {
+            is_focused: true,
+            ..window(1, 100, "foot", 10)
+        }];
+
+        let received =
+            notifications.receive(from_process(100, "hi"), &windows, false, at(0), TIMEOUT);
+
+        assert_eq!(ids(&notifications), [received.id]);
+        assert_eq!(popup_windows(&notifications), [Some(1)]);
+    }
+
+    #[test]
+    fn replacement_is_matched_again() {
+        let mut notifications = Notifications::new();
+        let windows = [window(1, 100, "foot", 10), window(2, 100, "foot", 20)];
+        let first = notifications.receive(from_process(100, "a"), &windows, false, at(0), TIMEOUT);
+        assert_eq!(popup_windows(&notifications), [Some(2)]);
+
+        // The other window of the app had focus since.
+        let windows = [window(1, 100, "foot", 30), window(2, 100, "foot", 20)];
+        let replacement = Notification {
+            replaces_id: first.id,
+            ..from_process(100, "b")
+        };
+        let second = notifications.receive(replacement, &windows, false, at(1000), TIMEOUT);
+
+        assert_eq!(second.window, Some(1));
+        assert_eq!(popup_windows(&notifications), [Some(1)]);
+    }
+
+    #[test]
+    fn locked_session_yields_the_window_and_makes_no_popup() {
+        let mut notifications = Notifications::new();
+        let windows = [window(1, 100, "foot", 10)];
+
+        let received =
+            notifications.receive(from_process(100, "secret"), &windows, true, at(0), TIMEOUT);
+
+        assert_eq!(received.window, Some(1));
+        assert_ne!(received.id, 0);
+        assert_eq!(notifications.popups().len(), 0);
+        assert_eq!(notifications.next_deadline(), None);
+    }
+
+    #[test]
+    fn no_popup_appears_after_unlock_for_a_notification_from_the_locked_session() {
+        let mut notifications = limited(1);
+        let before = notifications.notify(notification("before", ""), at(0), TIMEOUT);
+
+        // It did not show, and it did not wait in the queue either.
+        let during =
+            notifications.receive(notification("during", ""), &[], true, at(1000), TIMEOUT);
+        assert_eq!(ids(&notifications), [before]);
+
+        // Unlocked: room frees up, and new notifications show.
+        assert_eq!(notifications.expire(at(5000)), [before]);
+        assert_eq!(notifications.popups().len(), 0);
+        notifications.set_max_visible(None, at(5000));
+        assert_eq!(notifications.popups().len(), 0);
+
+        let after = notifications.notify(notification("after", ""), at(6000), TIMEOUT);
+        assert_ne!(after, during.id);
+        assert_eq!(texts(&notifications), [("after", "")]);
+    }
+
+    #[test]
+    fn replacement_in_a_locked_session_leaves_the_popup_as_it_was() {
+        let mut notifications = Notifications::new();
+        let id = notifications.notify(notification("Download", "10%"), at(0), TIMEOUT);
+
+        let replacement = Notification {
+            replaces_id: id,
+            ..notification("Download", "90%")
+        };
+        let received = notifications.receive(replacement, &[], true, at(3000), TIMEOUT);
+
+        assert_eq!(received.id, id);
+        assert_eq!(texts(&notifications), [("Download", "10%")]);
+        // Its time did not start again.
+        assert_eq!(notifications.expire(at(5000)), [id]);
     }
 
     #[test]

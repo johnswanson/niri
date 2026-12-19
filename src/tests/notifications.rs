@@ -7,6 +7,8 @@ use niri_config::Config;
 
 use super::*;
 use crate::notifications::core::{CloseReason, Notification, Timeout};
+use crate::utils::with_toplevel_role;
+use crate::window::Mapped;
 
 fn notification(summary: &str) -> Notification {
     Notification {
@@ -192,6 +194,153 @@ fn config_reload_applies_max_visible() {
 /// cargo test --lib tests::notifications::session_bus -- --ignored
 /// ```
 #[cfg(feature = "dbus")]
+/// Opens a window with this app id. It gets the focus.
+fn open_window(f: &mut Fixture, app_id: &str) {
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.xdg_toplevel.set_app_id(app_id.to_owned());
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+}
+
+fn app_id(mapped: &Mapped) -> String {
+    with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone()).unwrap_or_default()
+}
+
+/// The app ids of the windows for which `pred` holds, in order.
+fn app_ids_where(f: &mut Fixture, pred: impl Fn(&Mapped) -> bool) -> Vec<String> {
+    let windows = f.niri().layout.windows();
+    let mut app_ids: Vec<_> = windows
+        .filter(|(_, mapped)| pred(mapped))
+        .map(|(_, mapped)| app_id(mapped))
+        .collect();
+    app_ids.sort();
+    app_ids
+}
+
+fn urgent_app_ids(f: &mut Fixture) -> Vec<String> {
+    app_ids_where(f, |mapped| mapped.is_urgent())
+}
+
+/// The app id of the window that each popup was matched to.
+fn popup_window_app_ids(f: &mut Fixture) -> Vec<Option<String>> {
+    let niri = f.niri();
+    let popups = niri.notifications.core.popups();
+    popups
+        .map(|popup| {
+            let mut windows = niri.layout.windows();
+            let id = popup.window?;
+            let (_, mapped) = windows.find(|(_, mapped)| mapped.id().get() == id)?;
+            Some(app_id(mapped))
+        })
+        .collect()
+}
+
+fn with_desktop_entry(desktop_entry: &str) -> Notification {
+    Notification {
+        desktop_entry: Some(desktop_entry.to_owned()),
+        ..notification("hello")
+    }
+}
+
+/// A fixture with windows `mail`, `chat`, `chat`, and `editor`, opened in this order: the editor
+/// has the focus, and the second chat window had it before.
+fn set_up_windows() -> Fixture {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    for app_id in ["mail", "chat", "chat", "editor"] {
+        open_window(&mut f, app_id);
+    }
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["editor"]);
+    assert_eq!(urgent_app_ids(&mut f), [""; 0]);
+    f
+}
+
+#[test]
+fn notification_marks_its_window_urgent() {
+    let mut f = set_up_windows();
+
+    f.niri_state().notify(with_desktop_entry("mail"));
+
+    assert_eq!(urgent_app_ids(&mut f), ["mail"]);
+    assert_eq!(popup_summaries(&mut f), ["hello"]);
+    assert_eq!(popup_window_app_ids(&mut f), [Some("mail".to_owned())]);
+}
+
+#[test]
+fn notification_marks_only_the_most_recently_focused_of_its_windows() {
+    let mut f = set_up_windows();
+    let last_focused_chat = {
+        let mut chats = f.niri().layout.windows().map(|(_, mapped)| mapped);
+        let chats = chats.by_ref().filter(|mapped| app_id(mapped) == "chat");
+        let last = chats.max_by_key(|mapped| mapped.get_focus_timestamp());
+        last.unwrap().id()
+    };
+
+    f.niri_state().notify(with_desktop_entry("chat"));
+
+    let urgent: Vec<_> = {
+        let windows = f.niri().layout.windows();
+        let urgent = windows.filter(|(_, mapped)| mapped.is_urgent());
+        urgent.map(|(_, mapped)| mapped.id()).collect()
+    };
+    assert_eq!(urgent, [last_focused_chat]);
+}
+
+#[test]
+fn notification_without_a_window_shows_its_popup_and_marks_nothing() {
+    let mut f = set_up_windows();
+
+    f.niri_state().notify(with_desktop_entry("browser"));
+
+    assert_eq!(urgent_app_ids(&mut f), [""; 0]);
+    assert_eq!(popup_summaries(&mut f), ["hello"]);
+    assert_eq!(popup_window_app_ids(&mut f), [None]);
+}
+
+#[test]
+fn notification_for_the_focused_window_shows_its_popup_and_marks_nothing() {
+    let mut f = set_up_windows();
+
+    f.niri_state().notify(with_desktop_entry("editor"));
+
+    assert_eq!(urgent_app_ids(&mut f), [""; 0]);
+    assert_eq!(popup_summaries(&mut f), ["hello"]);
+    assert_eq!(popup_window_app_ids(&mut f), [Some("editor".to_owned())]);
+}
+
+#[test]
+fn notification_is_matched_by_the_process_of_its_sender() {
+    let mut f = set_up_windows();
+
+    // Every window of the fixture belongs to this process, so the focused one is chosen, although
+    // the desktop entry names another.
+    let from_this_process = Notification {
+        sender_pid: Some(std::process::id()),
+        ..with_desktop_entry("mail")
+    };
+    f.niri_state().notify(from_this_process);
+    assert_eq!(popup_window_app_ids(&mut f), [Some("editor".to_owned())]);
+
+    // No window belongs to this process.
+    let from_another_process = Notification {
+        sender_pid: Some(u32::MAX),
+        ..with_desktop_entry("mail")
+    };
+    f.niri_state().notify(from_another_process);
+    assert_eq!(
+        popup_window_app_ids(&mut f),
+        [Some("editor".to_owned()), Some("mail".to_owned())]
+    );
+}
+
 #[test]
 #[ignore = "owns org.freedesktop.Notifications on the session bus"]
 fn session_bus() {

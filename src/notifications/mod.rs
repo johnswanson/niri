@@ -10,10 +10,11 @@ use std::time::Duration;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 
-use self::core::{CloseReason, Notification, Notifications};
+use self::core::{CloseReason, Notification, Notifications, WindowInfo};
 use self::popups::PopupRenderer;
-use crate::niri::State;
-use crate::utils::get_monotonic_time;
+use crate::niri::{LockState, State};
+use crate::utils::{get_monotonic_time, with_toplevel_role};
+use crate::window::Mapped;
 
 pub mod core;
 pub mod popups;
@@ -47,6 +48,17 @@ impl NotificationState {
     }
 }
 
+fn window_info(mapped: &Mapped) -> WindowInfo {
+    let pid = mapped.credentials().map(|credentials| credentials.pid);
+    WindowInfo {
+        id: mapped.id().get(),
+        pid: pid.and_then(|pid| u32::try_from(pid).ok()),
+        app_id: with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone()),
+        is_focused: mapped.is_focused(),
+        last_focused: mapped.get_focus_timestamp(),
+    }
+}
+
 fn max_visible(config: &niri_config::Notifications) -> Option<usize> {
     match config.max_visible {
         // Zero means no limit.
@@ -56,7 +68,11 @@ fn max_visible(config: &niri_config::Notifications) -> Option<usize> {
 }
 
 impl State {
-    /// Shows a notification, or puts it in the queue, and returns its id.
+    /// Takes a notification from an app and returns its id.
+    ///
+    /// The window that the notification belongs to becomes urgent, unless it has the focus. The
+    /// notification gets a popup, at once or after a wait in the queue, unless the session is
+    /// locked.
     pub fn notify(&mut self, notification: Notification) -> u32 {
         let default_timeout = {
             let config = self.niri.config.borrow();
@@ -65,15 +81,28 @@ impl State {
             (ms != 0).then(|| Duration::from_millis(u64::from(ms)))
         };
 
-        let now = get_monotonic_time();
-        let id = self
+        let windows: Vec<_> = self
             .niri
-            .notifications
-            .core
-            .notify(notification, now, default_timeout);
+            .layout
+            .windows()
+            .map(|(_, mapped)| window_info(mapped))
+            .collect();
+        // A popup made while the lock screen is on its way would show after the unlock.
+        let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
+
+        let now = get_monotonic_time();
+        let core = &mut self.niri.notifications.core;
+        let received = core.receive(notification, &windows, locked, now, default_timeout);
+
+        if let Some(id) = received.window {
+            let mut windows = self.niri.layout.held_windows_mut();
+            if let Some(mapped) = windows.find(|mapped| mapped.id().get() == id) {
+                mapped.set_urgent(true);
+            }
+        }
 
         self.notifications_changed();
-        id
+        received.id
     }
 
     /// Closes a notification for its app. Returns whether there was one with this id.
