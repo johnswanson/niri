@@ -1,6 +1,6 @@
 use client::ClientId;
 use insta::assert_snapshot;
-use niri_config::Action;
+use niri_config::{Action, MruDirection, MruFilter, MruScope};
 use smithay::backend::input::InputTime;
 use wayland_client::protocol::wl_pointer;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -669,6 +669,97 @@ fn rule_matched_window_opening_in_the_focused_drawer_gets_keyboard_focus() {
 
     assert!(f.niri().layout.drawer_has_focus());
     assert_eq!(focused_title(&mut f).as_deref(), Some("second drawer"));
+}
+
+// Sets up `first` with focus on the workspace and `second` in the closed Drawer.
+fn set_up_second_in_closed_drawer() -> (Fixture, ClientId) {
+    let (mut f, id, _first, _second) = set_up();
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    f.double_roundtrip(id);
+    assert!(!f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    (f, id)
+}
+
+#[test]
+fn focus_window_by_id_opens_the_closed_drawer_and_focuses_the_window() {
+    let (mut f, id) = set_up_second_in_closed_drawer();
+    let second_id = f.niri().layout.drawer().windows().next().unwrap().id();
+
+    do_action(&mut f, Action::FocusWindow(second_id.get()));
+    f.double_roundtrip(id);
+
+    assert!(f.niri().layout.drawer().is_open());
+    assert!(f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+}
+
+#[test]
+fn recent_windows_switcher_lists_a_drawer_window_in_every_scope_and_focuses_it() {
+    for scope in [MruScope::All, MruScope::Output, MruScope::Workspace] {
+        let (mut f, id) = set_up_second_in_closed_drawer();
+        let second_id = f.niri().layout.drawer().windows().next().unwrap().id();
+
+        // The switcher opens on the window after the focused one: the only other window.
+        let advance = Action::MruAdvance {
+            direction: MruDirection::Forward,
+            scope: Some(scope),
+            filter: None,
+        };
+        do_action(&mut f, advance);
+        assert_eq!(
+            f.niri().window_mru_ui.current_window_id(),
+            Some(second_id),
+            "{scope:?}"
+        );
+
+        do_action(&mut f, Action::MruConfirm);
+        f.double_roundtrip(id);
+
+        assert!(f.niri().layout.drawer().is_open(), "{scope:?}");
+        assert!(f.niri().layout.drawer_has_focus(), "{scope:?}");
+        assert_eq!(
+            focused_title(&mut f).as_deref(),
+            Some("second"),
+            "{scope:?}"
+        );
+    }
+}
+
+#[test]
+fn focus_window_previous_reaches_a_drawer_window_in_every_scope() {
+    for scope in [MruScope::All, MruScope::Output, MruScope::Workspace] {
+        let (mut f, id) = set_up_second_in_closed_drawer();
+
+        do_action(&mut f, Action::FocusWindowPrevious(scope, MruFilter::All));
+        f.double_roundtrip(id);
+
+        assert!(f.niri().layout.drawer_has_focus(), "{scope:?}");
+        assert_eq!(
+            focused_title(&mut f).as_deref(),
+            Some("second"),
+            "{scope:?}"
+        );
+    }
+}
+
+#[test]
+fn move_column_to_workspace_bind_takes_the_focused_drawer_window_out() {
+    let (mut f, id) = set_up_second_in_closed_drawer();
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+
+    do_action(&mut f, Action::MoveColumnToWorkspaceDown(true));
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), [""; 0]);
+    // The second workspace of the output is the active one now, and holds the window.
+    let mon = f.niri().layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 1);
+    assert_eq!(workspace_titles(&mut f), ["second"]);
+    assert!(!f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
 }
 
 #[test]

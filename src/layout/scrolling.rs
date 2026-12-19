@@ -5170,6 +5170,14 @@ impl<W: LayoutElement> Column<W> {
         self.preset_width_idx = Some(preset_idx);
     }
 
+    /// Sets the width of the column, and makes the column not full-width.
+    pub(super) fn set_width(&mut self, width: ColumnWidth) {
+        self.width = width;
+        self.preset_width_idx = None;
+        self.is_full_width = false;
+        self.update_tile_sizes(false);
+    }
+
     fn toggle_full_width(&mut self) {
         if self.is_pending_maximized {
             // Treat it as unmaximize.
