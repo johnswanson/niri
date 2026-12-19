@@ -53,7 +53,7 @@ use tile::{Tile, TileRenderElement};
 use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
 
 use self::drawer::{Drawer, DrawerHit, DrawerRenderElement};
-use self::holder::{HolderLocation, HolderMut, HolderRef};
+use self::holder::{FocusTarget, HolderLocation, HolderMut, HolderRef};
 pub use self::monitor::MonitorRenderElement;
 use self::monitor::{Monitor, WorkspaceSwitch};
 use self::workspace::{OutputId, Workspace};
@@ -352,6 +352,12 @@ pub struct Layout<W: LayoutElement> {
     /// It is beside the monitors and not inside them, so that it stays as it is when outputs
     /// connect and disconnect. `update_drawer_output()` keeps it on the active output.
     drawer: Drawer<W>,
+    /// Which focus target has focus.
+    ///
+    /// Each target keeps its own active window while the other has focus: the Drawer in its
+    /// spaces, and the workspace side in the active monitor, that monitor's active workspace,
+    /// and each workspace's active window.
+    focus_target: FocusTarget,
     /// Whether the layout should draw as active.
     ///
     /// This normally indicates that the layout has keyboard focus, but not always. E.g. when the
@@ -770,6 +776,7 @@ impl<W: LayoutElement> Layout<W> {
         Self {
             monitor_set: MonitorSet::NoOutputs { workspaces: vec![] },
             drawer: Drawer::new(clock.clone(), options.clone()),
+            focus_target: FocusTarget::Workspace,
             is_active: true,
             last_active_workspace_id: HashMap::new(),
             interactive_move: None,
@@ -796,6 +803,7 @@ impl<W: LayoutElement> Layout<W> {
         Self {
             monitor_set: MonitorSet::NoOutputs { workspaces },
             drawer: Drawer::new(clock.clone(), opts.clone()),
+            focus_target: FocusTarget::Workspace,
             is_active: true,
             last_active_workspace_id: HashMap::new(),
             interactive_move: None,
@@ -1308,7 +1316,11 @@ impl<W: LayoutElement> Layout<W> {
 
                 Some(removed)
             }
-            (HolderLocation::Drawer, _) => Some(self.drawer.remove_tile(window, transaction)),
+            (HolderLocation::Drawer, _) => {
+                let removed = self.drawer.remove_tile(window, transaction);
+                self.update_focus_target();
+                Some(removed)
+            }
             _ => None,
         }
     }
@@ -1635,12 +1647,19 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let Some(HolderLocation::Workspace {
-            monitor_idx: Some(monitor_idx),
-            workspace_idx,
-        }) = self.window_location(window)
-        else {
-            return;
+        let (monitor_idx, workspace_idx) = match self.window_location(window) {
+            Some(HolderLocation::Workspace {
+                monitor_idx: Some(monitor_idx),
+                workspace_idx,
+            }) => (monitor_idx, workspace_idx),
+            Some(HolderLocation::Drawer) => {
+                // A window in the closed Drawer cannot be seen, so it gets no focus.
+                if self.drawer.is_open() && self.drawer.space_mut().activate_window(window) {
+                    self.focus_target = FocusTarget::Drawer;
+                }
+                return;
+            }
+            _ => return,
         };
 
         let MonitorSet::Normal {
@@ -1658,6 +1677,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         *active_monitor_idx = monitor_idx;
+        self.focus_target = FocusTarget::Workspace;
 
         // If currently in the middle of a vertical swipe between the target workspace and some
         // other, don't switch the workspace.
@@ -1678,12 +1698,24 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        let Some(HolderLocation::Workspace {
-            monitor_idx: Some(monitor_idx),
-            workspace_idx,
-        }) = self.window_location(window)
-        else {
-            return;
+        let (monitor_idx, workspace_idx) = match self.window_location(window) {
+            Some(HolderLocation::Workspace {
+                monitor_idx: Some(monitor_idx),
+                workspace_idx,
+            }) => (monitor_idx, workspace_idx),
+            Some(HolderLocation::Drawer) => {
+                // A window in the closed Drawer cannot be seen, so it gets no focus.
+                if self.drawer.is_open()
+                    && self
+                        .drawer
+                        .space_mut()
+                        .activate_window_without_raising(window)
+                {
+                    self.focus_target = FocusTarget::Drawer;
+                }
+                return;
+            }
+            _ => return,
         };
 
         let MonitorSet::Normal {
@@ -1701,6 +1733,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         *active_monitor_idx = monitor_idx;
+        self.focus_target = FocusTarget::Workspace;
 
         // If currently in the middle of a vertical swipe between the target workspace and some
         // other, don't switch the workspace.
@@ -1768,6 +1801,10 @@ impl<W: LayoutElement> Layout<W> {
     /// means the active workspace as such, like a workspace switch or the place where a new
     /// window opens, uses `active_workspace()` and `active_monitor()` instead.
     fn focus_target_location(&self) -> Option<HolderLocation> {
+        if self.focus_target == FocusTarget::Drawer {
+            return Some(HolderLocation::Drawer);
+        }
+
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -2196,6 +2233,12 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn move_down_or_to_workspace_down(&mut self) {
+        if self.drawer_has_focus() {
+            // A Drawer window is on no workspace: it moves only inside its column.
+            self.move_down(true);
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2203,6 +2246,12 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn move_up_or_to_workspace_up(&mut self) {
+        if self.drawer_has_focus() {
+            // A Drawer window is on no workspace: it moves only inside its column.
+            self.move_up(true);
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2378,6 +2427,13 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_window_or_workspace_down(&mut self) {
+        if self.drawer_has_focus() {
+            if !self.drawer.space_mut().focus_down() {
+                self.switch_workspace_down(true);
+            }
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2385,6 +2441,13 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_window_or_workspace_up(&mut self) {
+        if self.drawer_has_focus() {
+            if !self.drawer.space_mut().focus_up() {
+                self.switch_workspace_up(true);
+            }
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2710,6 +2773,23 @@ impl<W: LayoutElement> Layout<W> {
         target.active_window().zip(target.output())
     }
 
+    /// Returns the rectangle that the focused window is shown at on the active output, in
+    /// output coordinates.
+    ///
+    /// Returns `None` when there is no focused window, and while the overview is open.
+    pub fn focused_window_visual_rectangle(&self) -> Option<Rectangle<f64, Logical>> {
+        let mon = self.active_monitor_ref()?;
+
+        if self.drawer_has_focus() {
+            if self.overview_open {
+                return None;
+            }
+            return self.drawer.active_window_visual_rectangle();
+        }
+
+        mon.active_window_visual_rectangle()
+    }
+
     pub fn interactive_moved_window_under(
         &self,
         output: &Output,
@@ -2919,6 +2999,21 @@ impl<W: LayoutElement> Layout<W> {
             self.drawer.output(),
             self.active_output(),
             "the Drawer must be on the active output"
+        );
+        if self.focus_target == FocusTarget::Drawer {
+            assert!(
+                self.drawer.is_open(),
+                "the Drawer can have focus only while it is open"
+            );
+            assert!(
+                self.drawer.active_window().is_some(),
+                "the Drawer can have focus only while it holds a window"
+            );
+        }
+        assert_eq!(
+            matches!(self.focus_target(), Some(HolderRef::Drawer { .. })),
+            self.drawer_has_focus(),
+            "actions on the focused window must act on the Drawer exactly while it has focus"
         );
         for win in self.drawer.windows() {
             let id = win.id();
@@ -3281,9 +3376,11 @@ impl<W: LayoutElement> Layout<W> {
 
         self.update_insert_hint(output);
 
+        let workspace_is_active = self.is_focus_target_active(FocusTarget::Workspace);
+
         if output.is_none_or(|output| self.drawer.output() == Some(output)) {
-            // The Drawer cannot take keyboard focus, so it never draws as active.
-            self.drawer.update_render_elements(false);
+            let is_active = self.is_focus_target_active(FocusTarget::Drawer);
+            self.drawer.update_render_elements(is_active);
         }
 
         let MonitorSet::Normal {
@@ -3300,9 +3397,7 @@ impl<W: LayoutElement> Layout<W> {
 
         for (idx, mon) in monitors.iter_mut().enumerate() {
             if output.is_none_or(|output| mon.output == *output) {
-                let is_active = self.is_active
-                    && idx == *active_monitor_idx
-                    && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                let is_active = workspace_is_active && idx == *active_monitor_idx;
                 mon.set_overview_progress(self.overview_progress.as_ref());
                 mon.update_render_elements(is_active);
             }
@@ -4630,6 +4725,9 @@ impl<W: LayoutElement> Layout<W> {
             unreachable!()
         };
 
+        // The dropped window lands on a workspace and is focused there.
+        self.focus_target = FocusTarget::Workspace;
+
         for mon in self.monitors_mut() {
             mon.dnd_scroll_gesture_end();
         }
@@ -5045,26 +5143,95 @@ impl<W: LayoutElement> Layout<W> {
         self.drawer.set_output(output);
     }
 
+    /// Opens the Drawer if it is closed, and closes it if it is open.
+    ///
+    /// Opening gives the Drawer focus only with `focus-on-open` set. Closing returns focus to
+    /// the workspace.
     pub fn toggle_drawer(&mut self) {
-        self.drawer.toggle();
+        if !self.open_drawer() {
+            self.close_drawer();
+        }
     }
 
+    /// Opens the Drawer, and gives it focus only with `focus-on-open` set.
+    ///
+    /// Returns whether the Drawer was closed.
     pub fn open_drawer(&mut self) -> bool {
         if self.drawer.is_open() {
             return false;
         }
 
         self.drawer.toggle();
+        if self.options.drawer.focus_on_open {
+            self.focus_drawer();
+        }
         true
     }
 
+    /// Closes the Drawer, and returns focus to the workspace if the Drawer had it.
+    ///
+    /// Returns whether the Drawer was open.
     pub fn close_drawer(&mut self) -> bool {
         if !self.drawer.is_open() {
             return false;
         }
 
         self.drawer.toggle();
+        self.update_focus_target();
         true
+    }
+
+    /// Returns whether the Drawer is the focus target. The workspace is when the Drawer is not.
+    pub fn drawer_has_focus(&self) -> bool {
+        self.focus_target == FocusTarget::Drawer
+    }
+
+    /// Returns whether the Drawer can be the focus target now.
+    fn drawer_can_take_focus(&self) -> bool {
+        self.drawer.is_open() && self.drawer.active_window().is_some()
+    }
+
+    /// Returns whether the given focus target shows its active window as the focused one: it
+    /// has focus, the layout is active, and no window is being interactively moved.
+    fn is_focus_target_active(&self, target: FocusTarget) -> bool {
+        self.is_active
+            && self.focus_target == target
+            && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)))
+    }
+
+    /// Gives focus to the Drawer if it can take focus.
+    fn focus_drawer(&mut self) {
+        if self.drawer_can_take_focus() {
+            self.focus_target = FocusTarget::Drawer;
+        }
+    }
+
+    /// Returns focus to the workspace if the Drawer has focus and can no longer hold it.
+    ///
+    /// Everything that can close the Drawer or remove a window from it calls this afterwards.
+    fn update_focus_target(&mut self) {
+        if !self.drawer_can_take_focus() {
+            self.focus_target = FocusTarget::Workspace;
+        }
+    }
+
+    /// Moves focus between the workspace and the Drawer.
+    ///
+    /// Opens the Drawer first when it is closed. Does nothing when the Drawer has no windows.
+    pub fn focus_drawer_toggle(&mut self) {
+        if self.drawer_has_focus() {
+            self.focus_target = FocusTarget::Workspace;
+            return;
+        }
+
+        if self.drawer.active_window().is_none() {
+            return;
+        }
+
+        if !self.drawer.is_open() {
+            self.drawer.toggle();
+        }
+        self.focus_drawer();
     }
 
     /// Moves a workspace window into the Drawer: the given window, or the focused window when
@@ -5102,7 +5269,9 @@ impl<W: LayoutElement> Layout<W> {
     /// Moves a Drawer window out to the current workspace as a new column: the given window, or
     /// the Drawer's active window when `window` is `None`.
     ///
-    /// The Drawer's active window gets focus on the workspace. A window given by id does not.
+    /// The Drawer's active window gets focus on the workspace, so the workspace becomes the
+    /// focus target. A window given by id does not get focus, and the focus target changes only
+    /// when the Drawer had focus and this was its last window.
     pub fn move_window_out_of_drawer(&mut self, window: Option<&W::Id>) {
         let activate = if window.is_some() {
             ActivateWindow::No
@@ -5121,6 +5290,12 @@ impl<W: LayoutElement> Layout<W> {
 
         let mut removed = self.drawer.remove_tile(&window, Transaction::new());
         removed.tile.stop_move_animations();
+
+        if activate == ActivateWindow::Yes {
+            // Focus follows the window to the workspace.
+            self.focus_target = FocusTarget::Workspace;
+        }
+        self.update_focus_target();
 
         match &mut self.monitor_set {
             MonitorSet::Normal {
@@ -5461,6 +5636,9 @@ impl<W: LayoutElement> Layout<W> {
             });
         }
 
+        let workspace_is_active = self.is_focus_target_active(FocusTarget::Workspace);
+        let drawer_is_active = self.is_focus_target_active(FocusTarget::Drawer);
+
         match &mut self.monitor_set {
             MonitorSet::Normal {
                 monitors,
@@ -5468,9 +5646,7 @@ impl<W: LayoutElement> Layout<W> {
                 ..
             } => {
                 for (idx, mon) in monitors.iter_mut().enumerate() {
-                    let is_active = self.is_active
-                        && idx == *active_monitor_idx
-                        && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                    let is_active = workspace_is_active && idx == *active_monitor_idx;
 
                     if ongoing_scrolling_dnd.is_some() && self.overview_open {
                         // Begin the scroll on new monitors and when opening the overview.
@@ -5507,8 +5683,9 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        // The Drawer cannot take keyboard focus, so its windows are never activated.
-        self.drawer.refresh(false, false);
+        // Like the workspaces, the Drawer has no active window while there are no outputs.
+        let drawer_is_active = drawer_is_active && self.drawer.output().is_some();
+        self.drawer.refresh(drawer_is_active, drawer_is_active);
     }
 
     pub fn workspaces(

@@ -552,6 +552,7 @@ pub enum Action {
     ToggleDrawer,
     OpenDrawer,
     CloseDrawer,
+    FocusDrawerToggle,
     MoveWindowToDrawer,
     #[knuffel(skip)]
     MoveWindowToDrawerById(u64),
@@ -978,6 +979,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::ToggleDrawer {} => Self::ToggleDrawer,
             niri_ipc::Action::OpenDrawer {} => Self::OpenDrawer,
             niri_ipc::Action::CloseDrawer {} => Self::CloseDrawer,
+            niri_ipc::Action::FocusDrawerToggle {} => Self::FocusDrawerToggle,
             niri_ipc::Action::MoveWindowToDrawer { id: None } => Self::MoveWindowToDrawer,
             niri_ipc::Action::MoveWindowToDrawer { id: Some(id) } => {
                 Self::MoveWindowToDrawerById(id)

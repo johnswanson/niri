@@ -335,6 +335,14 @@ impl<W: LayoutElement> Drawer<W> {
         self.space.active_window()
     }
 
+    /// Returns the rectangle of the Drawer's active window in the open Drawer, in output
+    /// coordinates.
+    pub fn active_window_visual_rectangle(&self) -> Option<Rectangle<f64, Logical>> {
+        let mut rect = self.space.active_window_visual_rectangle()?;
+        rect.loc += self.area().loc;
+        Some(rect)
+    }
+
     pub fn find_wl_surface(&self, wl_surface: &WlSurface) -> Option<&W> {
         self.space.find_wl_surface(wl_surface)
     }

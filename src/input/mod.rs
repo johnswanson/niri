@@ -378,8 +378,13 @@ impl State {
         let window_target = if map_to_focused_window && self.niri.keyboard_focus.is_layout() {
             let output = mapped_output.or_else(|| self.niri.layout.active_output());
             output.and_then(|output| {
-                let monitor = self.niri.layout.monitor_for_output(output)?;
-                let mut rect = monitor.active_window_visual_rectangle()?;
+                let layout = &self.niri.layout;
+                let mut rect = if layout.active_output() == Some(output) {
+                    layout.focused_window_visual_rectangle()?
+                } else {
+                    let monitor = layout.monitor_for_output(output)?;
+                    monitor.active_window_visual_rectangle()?
+                };
                 let output_geo = self.niri.global_space.output_geometry(output)?;
                 rect.loc += output_geo.loc.to_f64();
                 Some((rect, output))
@@ -956,6 +961,15 @@ impl State {
 
         for bind in binds {
             self.handle_bind(bind, false, time);
+        }
+    }
+
+    /// Does what follows a change of focus, if a Drawer action moved focus between the Drawer
+    /// and the workspace.
+    fn drawer_focus_may_have_changed(&mut self, had_focus: bool) {
+        if self.niri.layout.drawer_has_focus() != had_focus {
+            self.maybe_warp_cursor_to_focus();
+            self.niri.layer_shell_on_demand_focus = None;
         }
     }
 
@@ -2778,18 +2792,30 @@ impl State {
                 }
             }
             Action::ToggleDrawer => {
+                let had_focus = self.niri.layout.drawer_has_focus();
                 self.niri.layout.toggle_drawer();
+                self.drawer_focus_may_have_changed(had_focus);
                 self.niri.queue_redraw_all();
             }
             Action::OpenDrawer => {
+                let had_focus = self.niri.layout.drawer_has_focus();
                 if self.niri.layout.open_drawer() {
+                    self.drawer_focus_may_have_changed(had_focus);
                     self.niri.queue_redraw_all();
                 }
             }
             Action::CloseDrawer => {
+                let had_focus = self.niri.layout.drawer_has_focus();
                 if self.niri.layout.close_drawer() {
+                    self.drawer_focus_may_have_changed(had_focus);
                     self.niri.queue_redraw_all();
                 }
+            }
+            Action::FocusDrawerToggle => {
+                let had_focus = self.niri.layout.drawer_has_focus();
+                self.niri.layout.focus_drawer_toggle();
+                self.drawer_focus_may_have_changed(had_focus);
+                self.niri.queue_redraw_all();
             }
             Action::MoveWindowToDrawer => {
                 self.niri.layout.move_window_to_drawer(None);
@@ -3085,13 +3111,9 @@ impl State {
             // The focused window is being interactively moved.
             return pos;
         }
-        let Some(monitor) = self.niri.layout.monitor_for_output(output) else {
-            return pos;
-        };
-
         // This uses the final position during animations which is probably the less weird option.
         // It matches warp-mouse-to-focus and tablet map-to-focused-window.
-        let Some(rect) = monitor.active_window_visual_rectangle() else {
+        let Some(rect) = self.niri.layout.focused_window_visual_rectangle() else {
             return pos;
         };
 

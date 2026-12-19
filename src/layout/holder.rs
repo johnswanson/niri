@@ -34,6 +34,16 @@ pub(super) enum HolderLocation {
     Drawer,
 }
 
+/// Which focus target has focus: the place that the actions on the focused window or column act
+/// on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FocusTarget {
+    /// The active workspace of the active monitor.
+    Workspace,
+    /// The Drawer. It has focus only while it is open and holds a window.
+    Drawer,
+}
+
 /// Shared reference to a holder.
 pub enum HolderRef<'a, W: LayoutElement> {
     Workspace {

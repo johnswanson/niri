@@ -2,6 +2,7 @@ use client::ClientId;
 use insta::assert_snapshot;
 use niri_config::Action;
 use smithay::backend::input::InputTime;
+use wayland_client::protocol::wl_pointer;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
@@ -126,4 +127,87 @@ fn closing_a_drawer_window_removes_it_from_the_drawer() {
 
     assert_eq!(f.niri().layout.drawer().windows().count(), 0);
     assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+}
+
+#[test]
+fn focus_drawer_toggle_moves_keyboard_focus_and_the_activated_state() {
+    let (mut f, id, first, second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    f.double_roundtrip(id);
+    let _ = f.client(id).window(&first).recent_configures();
+    let _ = f.client(id).window(&second).recent_configures();
+
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+
+    assert!(f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+    assert_snapshot!(
+        f.client(id).window(&second).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Activated]"
+    );
+    assert_snapshot!(
+        f.client(id).window(&first).format_recent_configures(),
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: []"
+    );
+
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_snapshot!(
+        f.client(id).window(&second).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+    assert_snapshot!(
+        f.client(id).window(&first).format_recent_configures(),
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]"
+    );
+}
+
+#[test]
+fn closing_the_focused_drawer_returns_keyboard_focus_to_the_workspace() {
+    let (mut f, id, _first, _second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+
+    do_action(&mut f, Action::CloseDrawer);
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+}
+
+fn click(f: &mut Fixture, id: ClientId, x: u32, y: u32) {
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, x, y, 1920, 1080);
+    pointer.frame();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    pointer.frame();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
+    pointer.frame();
+    f.double_roundtrip(id);
+}
+
+#[test]
+fn click_focuses_the_focus_target_of_the_clicked_window() {
+    let (mut f, id, _first, _second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    do_action(&mut f, Action::OpenDrawer);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+
+    // The open Drawer covers the right third of the output, from x = 1280. Each window is
+    // 100 × 100 at the top-left corner of its column, 16 px inside it.
+    click(&mut f, id, 1340, 60);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+    assert!(f.niri().layout.drawer_has_focus());
+
+    click(&mut f, id, 60, 60);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert!(!f.niri().layout.drawer_has_focus());
 }
