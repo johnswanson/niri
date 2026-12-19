@@ -5236,6 +5236,10 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
+            // The urgent line of the closed Drawer takes no input, so contents_under() has
+            // nothing for it.
+            self.layout
+                .render_drawer_urgent_line_for_output(output, &mut |elem| push(elem.into()));
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
             // The Drawer is shown here only while it has focus. Layout::hit_under() matches
@@ -5260,6 +5264,11 @@ impl Niri {
 
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+
+            // The urgent line of the closed Drawer takes no input, so contents_under() has
+            // nothing for it.
+            self.layout
+                .render_drawer_urgent_line_for_output(output, &mut |elem| push(elem.into()));
 
             // In the overview the Drawer is above everything that is zoomed out.
             push_drawer!(DrawerPlace::AboveWorkspaces);

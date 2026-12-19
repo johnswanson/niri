@@ -179,6 +179,7 @@ fn focus_on_open() -> Op {
     Op::UpdateDrawerConfig {
         left: false,
         width: 1. / 3.,
+        default_column_width: Some(PresetSize::Proportion(1.)),
         focus_on_open: true,
     }
 }
