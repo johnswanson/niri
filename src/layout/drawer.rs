@@ -463,19 +463,28 @@ impl<W: LayoutElement> Drawer<W> {
         }
     }
 
-    /// Adds a newly opened window as a new column of the Drawer.
+    /// Adds a newly opened window to the Drawer.
     ///
-    /// The window is tiled even when it would open floating on a workspace. `activate` decides
-    /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    /// With no `next_to`, the window becomes a new column, even when it would open floating on
+    /// a workspace. `activate` decides whether the window becomes the Drawer's active window; it
+    /// never gives the Drawer focus.
+    ///
+    /// With `next_to`, a window of the Drawer, the new window opens as it does next to a window
+    /// of a workspace. An `is_floating` one, such as a dialog, floats above the Drawer's columns,
+    /// centered on `next_to`, and any other becomes the column after `next_to`. With
+    /// `ActivateWindow::Smart`, it becomes the Drawer's active window only when `next_to` is.
     ///
     /// A window that was told to open fullscreen opens in windowed fullscreen.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn add_window(
         &mut self,
         mut window: W,
+        next_to: Option<&W::Id>,
         activate: ActivateWindow,
         width: Option<PresetSize>,
         height: Option<SizeChange>,
         is_full_width: bool,
+        is_floating: bool,
     ) {
         if window.pending_sizing_mode().is_fullscreen() {
             window.request_windowed_fullscreen(true);
@@ -484,55 +493,69 @@ impl<W: LayoutElement> Drawer<W> {
         let id = window.id().clone();
         let width = self.space.resolve_scrolling_width(&window, width);
 
+        let (target, is_floating) = match next_to {
+            Some(next_to) => (WorkspaceAddWindowTarget::NextTo(next_to), is_floating),
+            None => (WorkspaceAddWindowTarget::Auto, false),
+        };
+
         let tile = self.space.make_tile(window);
         self.enter_output_for_window(tile.window());
 
         self.space.add_tile(
             tile,
-            WorkspaceAddWindowTarget::Auto,
+            target,
             activate,
             width,
             is_full_width,
-            false,
+            is_floating,
             None,
         );
 
-        if let Some(change) = height {
-            self.space.set_window_height(Some(&id), change);
+        if !self.space.is_floating(&id) {
+            if let Some(change) = height {
+                self.space.set_window_height(Some(&id), change);
+            }
         }
     }
 
-    /// Returns the width that a new Drawer window opens with.
+    /// Returns the width that a new Drawer window opens with: as a column, or floating as a
+    /// dialog of a Drawer window when `is_floating` is true.
     ///
     /// `default_width` is the window's `default-column-width` rule, if any.
     pub fn resolve_default_width(
         &self,
         default_width: Option<Option<PresetSize>>,
+        is_floating: bool,
     ) -> Option<PresetSize> {
-        self.space.resolve_default_width(default_width, false)
+        self.space.resolve_default_width(default_width, is_floating)
     }
 
-    /// Returns the height that a new Drawer window opens with.
+    /// Returns the height that a new Drawer window opens with: as a column, or floating as a
+    /// dialog of a Drawer window when `is_floating` is true.
     ///
     /// `default_height` is the window's `default-window-height` rule, if any.
     pub fn resolve_default_height(
         &self,
         default_height: Option<Option<PresetSize>>,
+        is_floating: bool,
     ) -> Option<PresetSize> {
-        self.space.resolve_default_height(default_height, false)
+        self.space
+            .resolve_default_height(default_height, is_floating)
     }
 
     /// Sets the size, the bounds and the scale for the initial configure of a window that will
-    /// open in the Drawer.
+    /// open in the Drawer: as a column, or floating as a dialog of a Drawer window when
+    /// `is_floating` is true.
     pub fn configure_new_window(
         &self,
         window: &Window,
         width: Option<PresetSize>,
         height: Option<PresetSize>,
+        is_floating: bool,
         rules: &ResolvedWindowRules,
     ) {
         self.space
-            .configure_new_window(window, width, height, false, rules);
+            .configure_new_window(window, width, height, is_floating, rules);
     }
 
     /// Puts a Drawer window in or out of fullscreen.

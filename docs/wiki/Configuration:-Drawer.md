@@ -176,6 +176,7 @@ While the Drawer has focus:
 - Binds that switch the workspace, such as `focus-workspace-down` and `focus-workspace 2`, change the workspace behind the Drawer, and focus stays in the Drawer.
 - Binds that switch the focused output, such as `focus-monitor-left`, move the Drawer to that output, and focus stays in the Drawer. See [Outputs](#outputs).
 - A new window opens on the workspace, and focus stays in the Drawer. A window with the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule opens in the Drawer and becomes its focused window.
+- A dialog of the Drawer's focused window opens in the Drawer and takes focus. See [Dialogs](#dialogs).
 - Binds that move the focused column to a workspace or an output take the Drawer's focused column out of the Drawer. See [Moving a column out](#moving-a-column-out).
 - Binds that move the focused window (and not its column) to another workspace or output do nothing.
 
@@ -207,6 +208,20 @@ This holds however the focused output changes:
 
 If the Drawer had focus, it keeps focus on the new output.
 The exception is a click on a workspace window, or `focus-follows-mouse` onto one: this focuses the workspace, as it does on a single output.
+
+### Dialogs
+
+A window whose parent is a Drawer window, such as a dialog, opens in the Drawer, with or without the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule.
+It opens as it does next to a parent on a workspace:
+
+- A window that would float on a workspace floats above the Drawer's columns, centered on its parent. It keeps its own size, and the part of it outside the Drawer is not drawn.
+- A window that would not float, for example under `open-floating false`, becomes the column after its parent.
+- It takes focus if its parent has focus. Closing it returns focus to the Drawer's column that had it.
+
+A floating dialog is shown and hidden with the Drawer.
+`focus-floating`, `focus-tiling` and `switch-focus-between-floating-and-tiling` move focus between the dialogs and the columns of the Drawer while the Drawer has focus.
+
+Dialogs are the only floating windows of the Drawer: `toggle-window-floating` does nothing there.
 
 ### Actions
 

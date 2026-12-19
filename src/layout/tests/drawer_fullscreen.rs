@@ -123,7 +123,7 @@ fn window_that_opens_fullscreen_in_the_drawer_gets_windowed_fullscreen() {
     win.request_size(Size::from((1280, 720)), SizingMode::Fullscreen, false, None);
     win.communicate();
 
-    let width = layout.drawer().resolve_default_width(None);
+    let width = layout.drawer().resolve_default_width(None, false);
     layout.add_window(
         win,
         AddWindowTarget::Drawer,
