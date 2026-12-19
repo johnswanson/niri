@@ -1081,6 +1081,17 @@ impl<W: LayoutElement> Workspace<W> {
         });
     }
 
+    /// Width of the column that the window gets when it is moved here from another place.
+    ///
+    /// This is the default width of the workspace, and not the width that the window had.
+    pub(super) fn scrolling_width_for_moved_in(
+        &self,
+        window: &W,
+        is_floating: bool,
+    ) -> ColumnWidth {
+        self.resolve_scrolling_width(window, self.resolve_default_width(None, is_floating))
+    }
+
     pub(super) fn resolve_scrolling_width(
         &self,
         window: &W,

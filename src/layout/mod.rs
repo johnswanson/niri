@@ -1122,16 +1122,18 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         // A window that opens next to a Drawer window, such as its dialog, opens in the Drawer.
-        let drawer_next_to = match target {
-            AddWindowTarget::Drawer => Some(None),
-            AddWindowTarget::NextTo(next_to)
-                if matches!(next_to_location, Some(HolderLocation::Drawer)) =>
-            {
-                Some(Some(next_to))
+        let opens_in_drawer = match target {
+            AddWindowTarget::Drawer => true,
+            AddWindowTarget::NextTo(_) => {
+                matches!(next_to_location, Some(HolderLocation::Drawer))
             }
-            _ => None,
+            _ => false,
         };
-        if let Some(next_to) = drawer_next_to {
+        if opens_in_drawer {
+            let next_to = match target {
+                AddWindowTarget::NextTo(next_to) => Some(next_to),
+                _ => None,
+            };
             self.drawer.add_window(
                 window,
                 next_to,
@@ -1160,7 +1162,7 @@ impl<W: LayoutElement> Layout<W> {
 
                         (mon_idx, MonitorAddWindowTarget::Auto)
                     }
-                    AddWindowTarget::Drawer => unreachable!(),
+                    AddWindowTarget::Drawer => unreachable!("opens_in_drawer returned above"),
                     AddWindowTarget::Workspace(ws_id) => {
                         let mon_idx = monitors.iter().position(|mon| mon.has_ws(ws_id)).unwrap();
 
@@ -1251,7 +1253,7 @@ impl<W: LayoutElement> Layout<W> {
                         (0, WorkspaceAddWindowTarget::Auto)
                     }
                     AddWindowTarget::Output(_) => panic!(),
-                    AddWindowTarget::Drawer => unreachable!(),
+                    AddWindowTarget::Drawer => unreachable!("opens_in_drawer returned above"),
                     AddWindowTarget::Workspace(ws_id) => {
                         let ws_idx = workspaces.iter().position(|ws| ws.id() == ws_id).unwrap();
                         (ws_idx, WorkspaceAddWindowTarget::Auto)
@@ -5205,10 +5207,7 @@ impl<W: LayoutElement> Layout<W> {
                 // workspace, as a window moved out of the Drawer does.
                 if move_.from_drawer && !move_.is_floating {
                     let ws = &mon.workspaces[ws_idx];
-                    move_.width = ws.resolve_scrolling_width(
-                        move_.tile.window(),
-                        ws.resolve_default_width(None, false),
-                    );
+                    move_.width = ws.scrolling_width_for_moved_in(move_.tile.window(), false);
                     move_.is_full_width = false;
                 }
 
@@ -5806,10 +5805,8 @@ impl<W: LayoutElement> Layout<W> {
                 let mon = &mut monitors[*active_monitor_idx];
                 let ws = &mon.workspaces[mon.active_workspace_idx];
                 let ws_id = ws.id();
-                let width = ws.resolve_scrolling_width(
-                    removed.tile.window(),
-                    ws.resolve_default_width(None, removed.is_floating),
-                );
+                let width =
+                    ws.scrolling_width_for_moved_in(removed.tile.window(), removed.is_floating);
 
                 mon.add_tile(
                     removed.tile,
@@ -5833,10 +5830,8 @@ impl<W: LayoutElement> Layout<W> {
                     ));
                 }
                 let ws = &mut workspaces[0];
-                let width = ws.resolve_scrolling_width(
-                    removed.tile.window(),
-                    ws.resolve_default_width(None, removed.is_floating),
-                );
+                let width =
+                    ws.scrolling_width_for_moved_in(removed.tile.window(), removed.is_floating);
 
                 ws.add_tile(
                     removed.tile,
@@ -5905,8 +5900,7 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         let (tile, _) = column.tiles().next().unwrap();
-        let width =
-            ws.resolve_scrolling_width(tile.window(), ws.resolve_default_width(None, false));
+        let width = ws.scrolling_width_for_moved_in(tile.window(), false);
         column.set_width(width);
 
         self.add_column_by_idx(monitor_idx, workspace_idx, column, activate);
@@ -5983,10 +5977,7 @@ impl<W: LayoutElement> Layout<W> {
         let mon = &mut monitors[monitor_idx];
         let ws = &mon.workspaces[workspace_idx];
         let ws_id = ws.id();
-        let width = ws.resolve_scrolling_width(
-            removed.tile.window(),
-            ws.resolve_default_width(None, removed.is_floating),
-        );
+        let width = ws.scrolling_width_for_moved_in(removed.tile.window(), removed.is_floating);
 
         let activate_window = if activate {
             ActivateWindow::Yes

@@ -964,13 +964,23 @@ impl State {
         }
     }
 
-    /// Does what follows a change of focus, if a Drawer action moved focus between the Drawer
-    /// and the workspace.
-    fn drawer_focus_may_have_changed(&mut self, had_focus: bool) {
+    /// Does an action that opens, closes or focuses the Drawer, and what follows from it.
+    ///
+    /// `action` returns whether it changed anything.
+    fn do_drawer_action(
+        &mut self,
+        action: impl FnOnce(&mut crate::layout::Layout<Mapped>) -> bool,
+    ) {
+        let had_focus = self.niri.layout.drawer_has_focus();
+        if !action(&mut self.niri.layout) {
+            return;
+        }
+
         if self.niri.layout.drawer_has_focus() != had_focus {
             self.maybe_warp_cursor_to_focus();
             self.niri.layer_shell_on_demand_focus = None;
         }
+        self.niri.queue_redraw_all();
     }
 
     pub fn do_action(&mut self, action: Action, allow_when_locked: bool, time: InputTime) {
@@ -2801,30 +2811,22 @@ impl State {
                 }
             }
             Action::ToggleDrawer => {
-                let had_focus = self.niri.layout.drawer_has_focus();
-                self.niri.layout.toggle_drawer();
-                self.drawer_focus_may_have_changed(had_focus);
-                self.niri.queue_redraw_all();
+                self.do_drawer_action(|layout| {
+                    layout.toggle_drawer();
+                    true
+                });
             }
             Action::OpenDrawer => {
-                let had_focus = self.niri.layout.drawer_has_focus();
-                if self.niri.layout.open_drawer() {
-                    self.drawer_focus_may_have_changed(had_focus);
-                    self.niri.queue_redraw_all();
-                }
+                self.do_drawer_action(|layout| layout.open_drawer());
             }
             Action::CloseDrawer => {
-                let had_focus = self.niri.layout.drawer_has_focus();
-                if self.niri.layout.close_drawer() {
-                    self.drawer_focus_may_have_changed(had_focus);
-                    self.niri.queue_redraw_all();
-                }
+                self.do_drawer_action(|layout| layout.close_drawer());
             }
             Action::FocusDrawerToggle => {
-                let had_focus = self.niri.layout.drawer_has_focus();
-                self.niri.layout.focus_drawer_toggle();
-                self.drawer_focus_may_have_changed(had_focus);
-                self.niri.queue_redraw_all();
+                self.do_drawer_action(|layout| {
+                    layout.focus_drawer_toggle();
+                    true
+                });
             }
             Action::MoveWindowToDrawer => {
                 self.niri.layout.move_window_to_drawer(None);

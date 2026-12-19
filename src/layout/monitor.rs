@@ -1,6 +1,5 @@
 use std::cmp::min;
 use std::iter::zip;
-use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -150,6 +149,13 @@ pub(super) struct InsertHint {
     pub workspace: InsertWorkspace,
     pub position: InsertPosition,
     pub corner_radius: CornerRadius,
+}
+
+/// Which windows of the workspaces to render.
+#[derive(Debug, Clone, Copy)]
+enum WorkspaceWindows {
+    Floating,
+    Scrolling,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1785,7 +1791,7 @@ impl<W: LayoutElement> Monitor<W> {
         focus_ring: bool,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
-        self.render_workspaces(ctx, focus_ring, 0..2, push);
+        self.render_workspaces(ctx, focus_ring, WorkspaceWindows::Floating, push);
     }
 
     /// Renders the tiled windows of the workspaces. They are below the Drawer.
@@ -1795,14 +1801,14 @@ impl<W: LayoutElement> Monitor<W> {
         focus_ring: bool,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
-        self.render_workspaces(ctx, focus_ring, 2..4, push);
+        self.render_workspaces(ctx, focus_ring, WorkspaceWindows::Scrolling, push);
     }
 
     fn render_workspaces<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
-        passes: Range<u8>,
+        windows: WorkspaceWindows,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
@@ -1834,6 +1840,10 @@ impl<W: LayoutElement> Monitor<W> {
         // - normal floating windows
         // - scrolling windows moving between workspaces
         // - normal scrolling windows
+        let passes = match windows {
+            WorkspaceWindows::Floating => 0..2,
+            WorkspaceWindows::Scrolling => 2..4,
+        };
         for pass in passes {
             // Don't cull when drawing windows moving between workspaces so that windows moving to
             // workspaces off-screen will still render.

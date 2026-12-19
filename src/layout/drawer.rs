@@ -550,8 +550,7 @@ impl<W: LayoutElement> Drawer<W> {
     /// Returns the width of a new column that holds the window: the Drawer's default column
     /// width.
     fn default_width_for(&self, window: &W) -> ColumnWidth {
-        self.space
-            .resolve_scrolling_width(window, self.space.resolve_default_width(None, false))
+        self.space.scrolling_width_for_moved_in(window, false)
     }
 
     fn add_tile_with(&mut self, tile: Tile<W>, add: impl FnOnce(&mut Workspace<W>, Tile<W>)) {
