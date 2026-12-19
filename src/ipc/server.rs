@@ -1074,11 +1074,14 @@ impl State {
     }
 }
 
-/// Sends a request the way an IPC client does, and returns the response.
+/// Processes a request the way the server does for an IPC client.
+///
+/// A request that runs on the event loop, such as an action, completes only once the loop has
+/// been dispatched.
 #[cfg(test)]
-pub fn request(state: &State, request: Request) -> Response {
+pub fn request(state: &State, request: Request) -> impl std::future::Future<Output = Reply> {
     let ctx = ClientCtx::new(state);
-    async_io::block_on(process(&ctx, request)).unwrap()
+    async move { process(&ctx, request).await }
 }
 
 /// Starts an event stream the way an IPC client does, and returns its receiving end.
