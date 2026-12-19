@@ -4,6 +4,7 @@ use niri_ipc::PositionChange;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::calloop::Interest;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_buffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
@@ -198,10 +199,20 @@ impl CompositorHandler for State {
                     // The mapped pre-commit hook deals with dma-bufs on its own.
                     self.remove_default_dmabuf_pre_commit_hook(surface);
                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
-                    let mapped = {
+                    // A window that was told to be fullscreen and opens in the Drawer is in
+                    // windowed fullscreen from the start.
+                    let start_in_windowed_fullscreen = in_drawer
+                        && toplevel.with_pending_state(|state| {
+                            state.states.contains(xdg_toplevel::State::Fullscreen)
+                        });
+
+                    let mut mapped = {
                         let config = self.niri.config.borrow();
                         Mapped::new(window, rules, hook, &config)
                     };
+                    if start_in_windowed_fullscreen {
+                        mapped.start_in_windowed_fullscreen();
+                    }
                     let window = mapped.window.clone();
 
                     let target = if in_drawer {

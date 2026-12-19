@@ -1152,10 +1152,9 @@ impl State {
         let Some(output) = self.niri.layout.active_output() else {
             return false;
         };
-        let monitor = self.niri.layout.monitor_for_output(output).unwrap();
 
         let mut rv = false;
-        let rect = monitor.active_window_visual_rectangle();
+        let rect = self.niri.layout.focused_window_visual_rectangle();
 
         if let Some(rect) = rect {
             let output_geo = self.niri.global_space.output_geometry(output).unwrap();
