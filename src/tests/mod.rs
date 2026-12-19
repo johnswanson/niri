@@ -6,6 +6,7 @@ mod server;
 mod test_input_backend;
 
 mod animations;
+mod backgrounds;
 mod binds;
 mod floating;
 mod fullscreen;

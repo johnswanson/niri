@@ -806,15 +806,10 @@ enum Op {
 fn test_background_images(count: usize) -> Vec<Rc<BackgroundImage>> {
     (0..count)
         .map(|idx| {
-            let pixels = MemoryBuffer::new(
-                vec![0; 4],
-                Fourcc::Abgr8888,
-                (1, 1),
-                1.,
-                Transform::Normal,
-            );
+            let pixels =
+                MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
             let path = format!("/backgrounds/{idx}.png").into();
-            Rc::new(BackgroundImage::from_memory(path, pixels, false))
+            Rc::new(BackgroundImage::from_memory(path, pixels))
         })
         .collect()
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::SystemTime;
 use std::{fmt, fs};
 
-use anyhow::{ensure, Context as _};
+use anyhow::{anyhow, ensure, Context as _};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader};
 use smithay::backend::allocator::Fourcc;
@@ -27,16 +27,13 @@ use super::texture::{TextureBuffer, TextureRenderElement};
 pub struct BackgroundImage {
     path: PathBuf,
     pixels: Result<MemoryBuffer, String>,
-    has_alpha: bool,
     modified: Option<SystemTime>,
     // The outer `None` means that the import was not tried yet, the inner one that it failed.
     texture: RefCell<Option<Option<TextureBuffer<GlesTexture>>>>,
 }
 
 /// Decodes the PNG or JPEG file at `path` into premultiplied RGBA pixels.
-///
-/// Returns the pixels and whether any of them is translucent.
-pub fn decode(path: &Path) -> anyhow::Result<(MemoryBuffer, bool)> {
+pub fn decode(path: &Path) -> anyhow::Result<MemoryBuffer> {
     let _span = tracy_client::span!("background_image::decode");
 
     let reader = ImageReader::open(path)
@@ -51,9 +48,11 @@ pub fn decode(path: &Path) -> anyhow::Result<(MemoryBuffer, bool)> {
         "the file is not a PNG or JPEG image"
     );
 
-    let mut decoder = reader.into_decoder().context("error decoding the image")?;
+    // The image crate's errors print their own cause, so they are not kept as the source.
+    let decoding = |err| anyhow!("error decoding the image: {err}");
+    let mut decoder = reader.into_decoder().map_err(decoding)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder).context("error decoding the image")?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(decoding)?;
     image.apply_orientation(orientation);
 
     let mut image = image.into_rgba8();
@@ -63,11 +62,9 @@ pub fn decode(path: &Path) -> anyhow::Result<(MemoryBuffer, bool)> {
     );
     ensure!(size.0 > 0 && size.1 > 0, "the image is empty");
 
-    let mut has_alpha = false;
     for pixel in image.pixels_mut() {
         let [r, g, b, a] = &mut pixel.0;
         if *a != 255 {
-            has_alpha = true;
             for c in [r, g, b] {
                 *c = ((u16::from(*c) * u16::from(*a) + 127) / 255) as u8;
             }
@@ -82,7 +79,7 @@ pub fn decode(path: &Path) -> anyhow::Result<(MemoryBuffer, bool)> {
         1.,
         Transform::Normal,
     );
-    Ok((pixels, has_alpha))
+    Ok(pixels)
 }
 
 /// Loads the images at `paths`, in order.
@@ -140,29 +137,24 @@ impl BackgroundImage {
         // newer time and decodes it again.
         let modified = modified(path);
 
-        let (pixels, has_alpha) = match decode(path) {
-            Ok((pixels, has_alpha)) => (Ok(pixels), has_alpha),
-            Err(err) => {
-                warn!("error loading background image {path:?}: {err:#}");
-                (Err(format!("{err:#}")), false)
-            }
-        };
+        let pixels = decode(path).map_err(|err| {
+            warn!("error loading background image {path:?}: {err:#}");
+            format!("{err:#}")
+        });
 
         Self {
             path: path.to_owned(),
             pixels,
-            has_alpha,
             modified,
             texture: RefCell::new(None),
         }
     }
 
     /// Makes an image from pixels that are already in memory.
-    pub fn from_memory(path: PathBuf, pixels: MemoryBuffer, has_alpha: bool) -> Self {
+    pub fn from_memory(path: PathBuf, pixels: MemoryBuffer) -> Self {
         Self {
             path,
             pixels: Ok(pixels),
-            has_alpha,
             modified: None,
             texture: RefCell::new(None),
         }
@@ -175,13 +167,6 @@ impl BackgroundImage {
     /// The reason why the image could not be loaded, if it could not.
     pub fn error(&self) -> Option<&str> {
         self.pixels.as_ref().err().map(|e| &**e)
-    }
-
-    /// Whether the color behind the image shows through any part of it.
-    ///
-    /// True for an image that could not be loaded.
-    pub fn has_alpha(&self) -> bool {
-        self.has_alpha || self.pixels.is_err()
     }
 
     /// The size of the image in pixels, if it was loaded.
@@ -212,12 +197,8 @@ impl BackgroundImage {
         let buffer = texture.get_or_insert_with(|| {
             let _span = tracy_client::span!("BackgroundImage::render import");
 
-            let opaque_regions = if self.has_alpha {
-                Vec::new()
-            } else {
-                vec![Rectangle::from_size(pixels.size())]
-            };
-
+            // No opaque regions: TextureRenderElement computes them for the size of the texture,
+            // and this texture is drawn at the size of the view.
             TextureBuffer::from_memory(
                 renderer.as_gles_renderer(),
                 pixels.data(),
@@ -226,7 +207,7 @@ impl BackgroundImage {
                 false,
                 pixels.scale(),
                 pixels.transform(),
-                opaque_regions,
+                Vec::new(),
             )
             .map_err(|err| {
                 warn!(
@@ -268,17 +249,16 @@ impl fmt::Debug for BackgroundImage {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use std::fs;
+    use std::path::PathBuf;
 
-    use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-
-    use super::*;
-
-    struct TempDir(PathBuf);
+    /// A directory for the image files of one test, removed when dropped.
+    pub struct TempDir(PathBuf);
 
     impl TempDir {
-        fn new(name: &str) -> Self {
+        /// `name` must differ between the tests of one test binary.
+        pub fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "niri-background-image-test-{}-{name}",
                 std::process::id()
@@ -288,7 +268,7 @@ mod tests {
             Self(path)
         }
 
-        fn path(&self, name: &str) -> PathBuf {
+        pub fn path(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
     }
@@ -298,6 +278,16 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+
+    use super::testing::TempDir;
+    use super::*;
 
     fn size(w: f64, h: f64) -> Size<f64, Logical> {
         Size::from((w, h))
@@ -312,10 +302,9 @@ mod tests {
         image.put_pixel(1, 0, Rgb([0, 0, 255]));
         image.save_with_format(&path, ImageFormat::Png).unwrap();
 
-        let (pixels, has_alpha) = decode(&path).unwrap();
+        let pixels = decode(&path).unwrap();
         assert_eq!(pixels.size(), (2, 1).into());
         assert_eq!(pixels.data(), [255, 0, 0, 255, 0, 0, 255, 255]);
-        assert!(!has_alpha);
     }
 
     #[test]
@@ -326,9 +315,8 @@ mod tests {
         image.put_pixel(0, 0, Rgba([255, 0, 0, 51]));
         image.save_with_format(&path, ImageFormat::Png).unwrap();
 
-        let (pixels, has_alpha) = decode(&path).unwrap();
+        let pixels = decode(&path).unwrap();
         assert_eq!(pixels.data(), [51, 0, 0, 51]);
-        assert!(has_alpha);
     }
 
     #[test]
@@ -339,13 +327,12 @@ mod tests {
         let image = RgbImage::from_pixel(16, 8, Rgb([0, 0, 255]));
         image.save_with_format(&path, ImageFormat::Jpeg).unwrap();
 
-        let (pixels, has_alpha) = decode(&path).unwrap();
+        let pixels = decode(&path).unwrap();
         assert_eq!(pixels.size(), (16, 8).into());
         let [r, g, b, a] = pixels.data()[..4] else {
             unreachable!()
         };
         assert!(r < 10 && g < 10 && b > 245 && a == 255, "{r} {g} {b} {a}");
-        assert!(!has_alpha);
     }
 
     #[test]

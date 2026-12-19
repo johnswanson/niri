@@ -9,6 +9,7 @@ use niri_config::{
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::Color32F;
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -31,6 +32,7 @@ use crate::animation::Clock;
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;
 use crate::render_helpers::background_image::BackgroundImage;
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -158,6 +160,13 @@ niri_render_elements! {
     WorkspaceRenderElement<R> => {
         Scrolling = ScrollingSpaceRenderElement<R>,
         Floating = FloatingSpaceRenderElement<R>,
+    }
+}
+
+niri_render_elements! {
+    WorkspaceBackgroundRenderElement => {
+        Image = PrimaryGpuTextureRenderElement,
+        Color = SolidColorRenderElement,
     }
 }
 
@@ -1751,13 +1760,34 @@ impl<W: LayoutElement> Workspace<W> {
         self.shadow.render(renderer, Point::from((0., 0.)), push);
     }
 
-    pub fn render_background(&self) -> SolidColorRenderElement {
-        SolidColorRenderElement::from_buffer(
+    /// The color of this workspace's background, which shows where no background image covers
+    /// it.
+    pub fn background_color(&self) -> Color32F {
+        self.background_buffer.color()
+    }
+
+    /// Renders this workspace's background: its image, if it has one, above its color.
+    pub fn render_background<R: NiriRenderer>(
+        &self,
+        renderer: &mut R,
+        push: &mut dyn FnMut(WorkspaceBackgroundRenderElement),
+    ) {
+        if let Some(image) = &self.background_image {
+            let id = self.background_image_id.clone();
+            if let Some(elem) = image.render(renderer, id, self.view_size, 1.) {
+                push(elem.into());
+            }
+        }
+
+        // The color is drawn below an image too: the image may be translucent, and the opaque
+        // color lets the damage tracker skip what is below the workspace.
+        let elem = SolidColorRenderElement::from_buffer(
             &self.background_buffer,
             Point::new(0., 0.),
             1.,
             Kind::Unspecified,
-        )
+        );
+        push(elem.into());
     }
 
     pub fn fullscreen_window_above_top_layer(&self) -> Option<&W> {

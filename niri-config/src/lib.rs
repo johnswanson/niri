@@ -1206,10 +1206,7 @@ mod tests {
             r#"workspace-backgrounds { image ""; }"#,
             "image path must not be empty",
         );
-        assert_parse_error(
-            r#"workspace-backgrounds { image 1; }"#,
-            "expected string",
-        );
+        assert_parse_error(r#"workspace-backgrounds { image 1; }"#, "expected string");
         assert_parse_error(
             r#"workspace-backgrounds { image "/a.png" "/b.png"; }"#,
             "unexpected argument",
@@ -1218,10 +1215,7 @@ mod tests {
             r#"workspace-backgrounds { picture "/a.png"; }"#,
             "unexpected node `picture`",
         );
-        assert_parse_error(
-            r#"workspace-backgrounds "/a.png""#,
-            "unexpected argument",
-        );
+        assert_parse_error(r#"workspace-backgrounds "/a.png""#, "unexpected argument");
         assert_parse_error(
             r#"
             workspace-backgrounds { image "/a.png"; }
