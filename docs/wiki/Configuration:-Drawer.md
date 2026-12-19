@@ -190,7 +190,7 @@ Focus moves from one to the other in these ways:
 - Closing or moving out the last window of the Drawer while it has focus returns focus to the workspace.
 - `move-window-out-of-drawer` without `--id` takes focus to the workspace together with the window.
 - Opening the Drawer gives it focus if `focus-on-open` is set.
-- An action that focuses a window by name reaches a window in the Drawer: `focus-window --id`, the [recent-windows switcher](./Configuration:-Recent-Windows.md), `focus-window-previous`, an activation request from the window's app, and a click on the popup of a notification from the window. If the Drawer is closed, it opens first, with or without `focus-on-open`.
+- An action that focuses a window by name reaches a window in the Drawer: `focus-window --id`, the [recent-windows switcher](./Configuration:-Recent-Windows.md), `focus-window-previous`, [`focus-urgent-window`](./Configuration:-Key-Bindings.md#focus-urgent-window), an activation request from the window's app, and a click on the popup of a notification from the window. If the Drawer is closed, it opens first, with or without `focus-on-open`.
 
 Windows in the Drawer are in the recent-windows switcher in every scope, because the Drawer goes with you to every workspace and output.
 

@@ -294,6 +294,27 @@ fn notification_marks_only_the_most_recently_focused_of_its_windows() {
 }
 
 #[test]
+fn focus_urgent_window_goes_to_the_window_of_the_latest_notification_first() {
+    let mut f = set_up_windows();
+    // The second notification for `mail` makes it the newest mark again.
+    for desktop_entry in ["mail", "chat", "mail"] {
+        f.niri_state().notify(with_desktop_entry(desktop_entry));
+    }
+    assert_eq!(urgent_app_ids(&mut f), ["chat", "mail"]);
+
+    let focus_urgent_window = |f: &mut Fixture| {
+        let action = Action::FocusUrgentWindow;
+        f.niri_state().do_action(action, false, InputTime::now());
+        f.niri_state().refresh_and_flush_clients();
+        app_ids_where(f, Mapped::is_focused)
+    };
+
+    assert_eq!(focus_urgent_window(&mut f), ["mail"]);
+    assert_eq!(focus_urgent_window(&mut f), ["chat"]);
+    assert_eq!(urgent_app_ids(&mut f), [""; 0]);
+}
+
+#[test]
 fn notification_without_a_window_shows_its_popup_and_marks_nothing() {
     let mut f = set_up_windows();
 
