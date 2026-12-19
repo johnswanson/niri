@@ -533,7 +533,11 @@ fn recent_windows_switcher_lists_a_drawer_window_in_every_scope_and_focuses_it()
 
         assert!(f.niri().layout.drawer().is_open(), "{scope:?}");
         assert!(f.niri().layout.drawer_has_focus(), "{scope:?}");
-        assert_eq!(focused_title(&mut f).as_deref(), Some("second"), "{scope:?}");
+        assert_eq!(
+            focused_title(&mut f).as_deref(),
+            Some("second"),
+            "{scope:?}"
+        );
     }
 }
 
@@ -546,6 +550,29 @@ fn focus_window_previous_reaches_a_drawer_window_in_every_scope() {
         f.double_roundtrip(id);
 
         assert!(f.niri().layout.drawer_has_focus(), "{scope:?}");
-        assert_eq!(focused_title(&mut f).as_deref(), Some("second"), "{scope:?}");
+        assert_eq!(
+            focused_title(&mut f).as_deref(),
+            Some("second"),
+            "{scope:?}"
+        );
     }
+}
+
+#[test]
+fn move_column_to_workspace_bind_takes_the_focused_drawer_window_out() {
+    let (mut f, id) = set_up_second_in_closed_drawer();
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+
+    do_action(&mut f, Action::MoveColumnToWorkspaceDown(true));
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), [""; 0]);
+    // The second workspace of the output is the active one now, and holds the window.
+    let mon = f.niri().layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 1);
+    assert_eq!(workspace_titles(&mut f), ["second"]);
+    assert!(!f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
 }

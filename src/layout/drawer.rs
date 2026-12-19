@@ -19,7 +19,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 
-use super::scrolling::{ColumnWidth, ViewInset};
+use super::scrolling::{Column, ColumnWidth, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceBackgroundRenderElement,
@@ -396,6 +396,19 @@ impl<W: LayoutElement> Drawer<W> {
         }
 
         removed
+    }
+
+    /// Removes and returns the active column, or `None` when the Drawer has no columns.
+    pub(super) fn remove_active_column(&mut self) -> Option<Column<W>> {
+        let column = self.space.remove_active_column()?;
+
+        if let Some(output) = &self.output {
+            for (tile, _) in column.tiles() {
+                tile.window().output_leave(output);
+            }
+        }
+
+        Some(column)
     }
 
     pub(super) fn space(&self) -> &Workspace<W> {
