@@ -83,3 +83,30 @@ A window that leaves the Drawer gets the default column width of its workspace.
 ### Animations
 
 The Drawer slides with the [`drawer-open`](./Configuration:-Animations.md#drawer-open) and [`drawer-close`](./Configuration:-Animations.md#drawer-close) animations.
+
+### IPC
+
+The Drawer is visible over [IPC](./IPC.md).
+
+`niri msg drawer-state` prints whether the Drawer is open.
+The Drawer counts as closed from the moment it starts to slide out.
+
+```sh
+$ niri msg --json drawer-state
+{"is_open":true}
+```
+
+The [event stream](./IPC.md#event-stream) sends a `DrawerOpenedOrClosed` event with the current state when you connect, and again each time the Drawer opens or closes.
+
+```sh
+$ niri msg --json event-stream
+{"DrawerOpenedOrClosed":{"is_open":false}}
+```
+
+Every window has an `is_in_drawer` field, in `niri msg windows` and in the `WindowOpenedOrChanged` event.
+A window in the Drawer is on no workspace, so its `workspace_id` is `null`.
+A window that moves into or out of the Drawer sends a `WindowOpenedOrChanged` event.
+
+> [!NOTE]
+> A `null` `workspace_id` alone does not mean that a window is in the Drawer: a window that you are dragging with the mouse also has none.
+> Check `is_in_drawer`.

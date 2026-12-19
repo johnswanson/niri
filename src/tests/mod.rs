@@ -11,6 +11,7 @@ mod binds;
 mod drawer;
 mod floating;
 mod fullscreen;
+mod ipc;
 mod layer_shell;
 mod notifications;
 mod pointer_warping;
