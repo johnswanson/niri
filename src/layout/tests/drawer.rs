@@ -1241,6 +1241,7 @@ fn urgent_line_is_at_the_left_edge_for_a_left_drawer() {
         Op::UpdateDrawerConfig {
             left: true,
             width: 0.25,
+            focus_on_open: false,
         },
         add_window_to_drawer(2),
         set_urgent(2, true),
