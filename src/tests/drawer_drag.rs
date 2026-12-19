@@ -1,9 +1,13 @@
 use client::ClientId;
 use niri_config::Action;
 use smithay::backend::input::InputTime;
+use smithay::input::pointer::{Focus, GrabStartData as PointerGrabStartData};
+use smithay::utils::SERIAL_COUNTER;
 use wayland_client::protocol::wl_pointer;
 
 use super::*;
+use crate::input::move_grab::MoveGrab;
+use crate::input::AnyStartData;
 
 // Sets up a fixture with a 1920×1080 output, the window `on-workspace` on the workspace, the
 // window `in-drawer` in the open Drawer, and the overview open.
@@ -71,13 +75,30 @@ fn focused_title(f: &mut Fixture) -> Option<String> {
 }
 
 // Presses the left pointer button at `from`, moves the pointer to `to`, and releases the button.
-fn pointer_drag(f: &mut Fixture, id: ClientId, from: (u32, u32), to: (u32, u32)) {
+//
+// With `start_move`, the press starts a move of the window under the pointer, as a press with
+// Mod held does: the fixture has no keyboard to hold Mod with.
+fn pointer_drag(f: &mut Fixture, id: ClientId, from: (u32, u32), to: (u32, u32), start_move: bool) {
     let pointer = f.client(id).state.virtual_pointer();
     pointer.motion_absolute(0, from.0, from.1, 1920, 1080);
     pointer.frame();
     pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
     pointer.frame();
     f.double_roundtrip(id);
+
+    if start_move {
+        let state = f.niri_state();
+        let window = state.niri.window_under_cursor().unwrap().window.clone();
+        let pointer = state.niri.seat.get_pointer().unwrap();
+        let start_data = PointerGrabStartData {
+            focus: None,
+            button: 0x110,
+            location: pointer.current_location(),
+        };
+        let start_data = AnyStartData::Pointer(start_data);
+        let grab = MoveGrab::new(state, start_data, window, false, None).unwrap();
+        pointer.set_grab(state, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
+    }
 
     let pointer = f.client(id).state.virtual_pointer();
     pointer.motion_absolute(0, to.0, to.1, 1920, 1080);
@@ -96,7 +117,8 @@ fn pointer_drag(f: &mut Fixture, id: ClientId, from: (u32, u32), to: (u32, u32))
 fn pointer_drags_a_workspace_window_into_the_drawer_in_the_overview() {
     let (mut f, id) = set_up();
 
-    pointer_drag(&mut f, id, (500, 300), (1800, 500));
+    // In the overview, a press on a workspace window starts a move.
+    pointer_drag(&mut f, id, (500, 300), (1800, 500), false);
 
     assert_eq!(drawer_titles(&mut f), ["in-drawer", "on-workspace"]);
     assert_eq!(workspace_titles(&mut f), [] as [&str; 0]);
@@ -108,7 +130,8 @@ fn pointer_drags_a_workspace_window_into_the_drawer_in_the_overview() {
 fn pointer_drags_a_drawer_window_onto_the_workspace_in_the_overview() {
     let (mut f, id) = set_up();
 
-    pointer_drag(&mut f, id, (1340, 60), (900, 500));
+    // A press on a Drawer window goes to the window, in the overview as in the normal view.
+    pointer_drag(&mut f, id, (1340, 60), (900, 500), true);
 
     assert_eq!(drawer_titles(&mut f), [] as [&str; 0]);
     assert_eq!(workspace_titles(&mut f), ["on-workspace", "in-drawer"]);

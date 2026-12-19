@@ -297,6 +297,7 @@ You can drag a window of the Drawer out the same way, and drop it on a workspace
 It has focus there, and gets the default column width of that workspace.
 
 All of this works in the [overview](./Overview.md) too, where the Drawer keeps its full size.
+There, a plain press on a workspace window starts the drag, and a Drawer window is dragged as in the normal view.
 
 A floating window that you drag stays floating on its workspace, also when you drop it over the Drawer.
 A floating [dialog](#dialogs) of a Drawer window cannot be dragged.
