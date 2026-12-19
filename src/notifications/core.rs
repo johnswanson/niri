@@ -143,7 +143,11 @@ mod tests {
         let mut notifications = Notifications::new();
         assert_eq!(notifications.popups().len(), 0);
 
-        notifications.notify(notification("Build done", "0 errors"), Duration::ZERO, TIMEOUT);
+        notifications.notify(
+            notification("Build done", "0 errors"),
+            Duration::ZERO,
+            TIMEOUT,
+        );
 
         assert_eq!(texts(&notifications), [("Build done", "0 errors")]);
     }
@@ -169,7 +173,10 @@ mod tests {
         let arrival = Duration::from_millis(1000);
         let id = notifications.notify(notification("hi", ""), arrival, TIMEOUT);
 
-        assert_eq!(notifications.next_deadline(), Some(Duration::from_millis(6000)));
+        assert_eq!(
+            notifications.next_deadline(),
+            Some(Duration::from_millis(6000))
+        );
 
         assert_eq!(notifications.expire(Duration::from_millis(5999)), [0u32; 0]);
         assert_eq!(notifications.popups().len(), 1);
@@ -189,11 +196,17 @@ mod tests {
             TIMEOUT,
         );
 
-        assert_eq!(notifications.next_deadline(), Some(Duration::from_millis(5000)));
+        assert_eq!(
+            notifications.next_deadline(),
+            Some(Duration::from_millis(5000))
+        );
         assert_eq!(notifications.expire(Duration::from_millis(5000)), [first]);
         assert_eq!(texts(&notifications), [("second", "")]);
 
-        assert_eq!(notifications.next_deadline(), Some(Duration::from_millis(7000)));
+        assert_eq!(
+            notifications.next_deadline(),
+            Some(Duration::from_millis(7000))
+        );
         assert_eq!(notifications.expire(Duration::from_millis(9000)), [second]);
         assert_eq!(notifications.popups().len(), 0);
     }
@@ -204,7 +217,10 @@ mod tests {
         notifications.notify(notification("hi", ""), Duration::ZERO, None);
 
         assert_eq!(notifications.next_deadline(), None);
-        assert_eq!(notifications.expire(Duration::from_secs(1_000_000)), [0u32; 0]);
+        assert_eq!(
+            notifications.expire(Duration::from_secs(1_000_000)),
+            [0u32; 0]
+        );
         assert_eq!(notifications.popups().len(), 1);
     }
 
