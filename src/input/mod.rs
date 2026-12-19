@@ -1316,12 +1316,21 @@ impl State {
                 if let Some(window) = layout
                     .windows()
                     .filter(|(_, win)| Some(win.id()) != current.map(|win| win.id()))
-                    .filter(|(mon, win)| match scope {
-                        MruScope::All => true,
-                        MruScope::Output => mon.map(|mon| mon.output()) == layout.active_output(),
-                        MruScope::Workspace => layout
-                            .active_workspace()
-                            .is_some_and(|ws| ws.has_window(&win.window)),
+                    .filter(|(mon, win)| {
+                        // As in the recent-windows switcher, Drawer windows are in every scope.
+                        if layout.drawer().has_window(&win.window) {
+                            return true;
+                        }
+
+                        match scope {
+                            MruScope::All => true,
+                            MruScope::Output => {
+                                mon.map(|mon| mon.output()) == layout.active_output()
+                            }
+                            MruScope::Workspace => layout
+                                .active_workspace()
+                                .is_some_and(|ws| ws.has_window(&win.window)),
+                        }
                     })
                     .filter(|(_, win)| {
                         current_app_id
