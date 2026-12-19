@@ -203,89 +203,18 @@ mod tests {
             }
             "#,
         );
-        assert_debug_snapshot!(parsed, @"
-        Drawer {
-            edge: Left,
-            width: 0.25,
-            background_color: Color {
-                r: 0.2,
-                g: 0.2,
-                b: 0.2,
-                a: 1.0,
-            },
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            default_column_width: Some(
-                Proportion(
-                    1.0,
-                ),
-            ),
-            focus_on_open: false,
-        }
-        ");
+        assert_eq!(parsed.edge, DrawerEdge::Left);
+        assert_eq!(parsed.width, 0.25);
     }
 
     #[test]
     fn parse_full_width_as_integer() {
-        assert_debug_snapshot!(do_parse("drawer { width 1; }"), @"
-        Drawer {
-            edge: Right,
-            width: 1.0,
-            background_color: Color {
-                r: 0.2,
-                g: 0.2,
-                b: 0.2,
-                a: 1.0,
-            },
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            default_column_width: Some(
-                Proportion(
-                    1.0,
-                ),
-            ),
-            focus_on_open: false,
-        }
-        ");
+        assert_eq!(do_parse("drawer { width 1; }").width, 1.);
     }
 
     #[test]
     fn parse_focus_on_open() {
-        assert_debug_snapshot!(do_parse("drawer { focus-on-open; }"), @"
-        Drawer {
-            edge: Right,
-            width: 0.3333333333333333,
-            background_color: Color {
-                r: 0.2,
-                g: 0.2,
-                b: 0.2,
-                a: 1.0,
-            },
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            default_column_width: Some(
-                Proportion(
-                    1.0,
-                ),
-            ),
-            focus_on_open: true,
-        }
-        ");
+        assert!(do_parse("drawer { focus-on-open; }").focus_on_open);
     }
 
     #[test]

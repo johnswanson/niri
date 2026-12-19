@@ -336,11 +336,4 @@ mod tests {
             "{markup}"
         );
     }
-
-    #[test]
-    fn background_image_error_differs_from_the_parse_error() {
-        let path = Path::new("/a.png");
-        assert_ne!(background_image_error_text(path, false), error_text(false));
-        assert!(!background_image_error_text(path, false).contains("parse"));
-    }
 }

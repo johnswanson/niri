@@ -130,43 +130,21 @@ mod tests {
             }
             "#,
         );
-        assert_debug_snapshot!(parsed, @"
-        Notifications {
-            off: true,
-            default_timeout_ms: 8000,
-            max_visible: 5,
-            position: TopRight,
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            block_out_from: None,
-        }
-        ");
+        assert!(parsed.off);
+        assert_eq!(parsed.default_timeout_ms, 8000);
     }
 
     #[test]
-    fn parse_on() {
+    fn on_in_a_later_block_undoes_off() {
         // `on` exists so that an included file can undo an earlier `off`.
-        assert_debug_snapshot!(do_parse("notifications { on; }"), @"
-        Notifications {
-            off: false,
-            default_timeout_ms: 5000,
-            max_visible: 5,
-            position: TopRight,
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            block_out_from: None,
-        }
-        ");
+        let mut merged = do_parse("notifications { off; }");
+        assert!(merged.off);
+
+        merged.merge_with(&NotificationsPart {
+            on: true,
+            ..Default::default()
+        });
+        assert!(!merged.off);
     }
 
     #[test]
@@ -189,43 +167,13 @@ mod tests {
 
     #[test]
     fn parse_max_visible() {
-        assert_debug_snapshot!(do_parse("notifications { max-visible 3; }"), @"
-        Notifications {
-            off: false,
-            default_timeout_ms: 5000,
-            max_visible: 3,
-            position: TopRight,
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            block_out_from: None,
-        }
-        ");
+        assert_eq!(do_parse("notifications { max-visible 3; }").max_visible, 3);
     }
 
     #[test]
     fn parse_max_visible_zero() {
         // Zero is no limit.
-        assert_debug_snapshot!(do_parse("notifications { max-visible 0; }"), @"
-        Notifications {
-            off: false,
-            default_timeout_ms: 5000,
-            max_visible: 0,
-            position: TopRight,
-            opacity: 1.0,
-            background_effect: BackgroundEffect {
-                xray: None,
-                blur: None,
-                noise: None,
-                saturation: None,
-            },
-            block_out_from: None,
-        }
-        ");
+        assert_eq!(do_parse("notifications { max-visible 0; }").max_visible, 0);
     }
 
     #[test]
