@@ -1745,6 +1745,13 @@ mod tests {
             drawer {
                 edge "left"
                 width 0.25
+                background-color "#33445580"
+                opacity 0.9
+                background-effect {
+                    xray false
+                    blur true
+                }
+                default-column-width { proportion 0.5; }
             }
 
             recent-windows {
@@ -3491,20 +3498,24 @@ mod tests {
                 width: 0.25,
                 background_color: Color {
                     r: 0.2,
-                    g: 0.2,
-                    b: 0.2,
-                    a: 1.0,
+                    g: 0.26666668,
+                    b: 0.33333334,
+                    a: 0.5019608,
                 },
-                opacity: 1.0,
+                opacity: 0.9,
                 background_effect: BackgroundEffect {
-                    xray: None,
-                    blur: None,
+                    xray: Some(
+                        false,
+                    ),
+                    blur: Some(
+                        true,
+                    ),
                     noise: None,
                     saturation: None,
                 },
                 default_column_width: Some(
                     Proportion(
-                        1.0,
+                        0.5,
                     ),
                 ),
             },
