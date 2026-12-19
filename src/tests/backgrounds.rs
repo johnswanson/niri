@@ -38,6 +38,7 @@ fn config_with_images(images: &[PathBuf]) -> Config {
             name: WorkspaceName(name.to_owned()),
             open_on_output: vec![],
             layout: None,
+            background_image: None,
         });
     }
     config

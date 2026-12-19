@@ -1230,6 +1230,64 @@ mod tests {
     }
 
     #[test]
+    fn parse_workspace_background_image() {
+        // A workspace has no image of its own unless it sets one.
+        assert_debug_snapshot!(do_parse(r#"workspace "a""#).workspaces[0].background_image, @"None");
+
+        let parsed = do_parse(
+            r#"
+            workspace "a" {
+                background-image "/usr/share/backgrounds/a.png"
+            }
+            workspace "b" {
+                open-on-output "DP-1"
+                background-image "pictures/b.jpg"
+            }
+            "#,
+        );
+        let images: Vec<_> = parsed
+            .workspaces
+            .iter()
+            .map(|ws| &ws.background_image)
+            .collect();
+        assert_debug_snapshot!(images, @r#"
+        [
+            Some(
+                BackgroundImagePath(
+                    "/usr/share/backgrounds/a.png",
+                ),
+            ),
+            Some(
+                BackgroundImagePath(
+                    "pictures/b.jpg",
+                ),
+            ),
+        ]
+        "#);
+
+        assert_parse_error(
+            r#"workspace "a" { background-image; }"#,
+            "additional argument `background_image` is required",
+        );
+        assert_parse_error(
+            r#"workspace "a" { background-image ""; }"#,
+            "image path must not be empty",
+        );
+        assert_parse_error(
+            r#"workspace "a" { background-image 1; }"#,
+            "expected string",
+        );
+        assert_parse_error(
+            r#"workspace "a" { background-image "/a.png" "/b.png"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"workspace "a" { background-image "/a.png"; background-image "/b.png"; }"#,
+            "duplicate node `background-image`",
+        );
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"
@@ -1535,7 +1593,9 @@ mod tests {
                 open-on-output "eDP-1"
                 open-on-output "DP-1"
             }
-            workspace "workspace-2"
+            workspace "workspace-2" {
+                background-image "pictures/two.png"
+            }
             workspace "workspace-3"
 
             notifications {
@@ -3005,6 +3065,7 @@ mod tests {
                         "DP-1",
                     ],
                     layout: None,
+                    background_image: None,
                 },
                 Workspace {
                     name: WorkspaceName(
@@ -3012,6 +3073,11 @@ mod tests {
                     ),
                     open_on_output: [],
                     layout: None,
+                    background_image: Some(
+                        BackgroundImagePath(
+                            "pictures/two.png",
+                        ),
+                    ),
                 },
                 Workspace {
                     name: WorkspaceName(
@@ -3019,6 +3085,7 @@ mod tests {
                     ),
                     open_on_output: [],
                     layout: None,
+                    background_image: None,
                 },
             ],
             recent_windows: RecentWindows {

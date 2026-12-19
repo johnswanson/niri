@@ -1,6 +1,6 @@
 use knuffel::errors::DecodeError;
 
-use crate::LayoutPart;
+use crate::{BackgroundImagePath, LayoutPart};
 
 #[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub struct Workspace {
@@ -10,6 +10,9 @@ pub struct Workspace {
     pub open_on_output: Vec<String>,
     #[knuffel(child)]
     pub layout: Option<WorkspaceLayoutPart>,
+    /// The workspace's own background image, shown in place of the image for its position.
+    #[knuffel(child, unwrap(argument))]
+    pub background_image: Option<BackgroundImagePath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

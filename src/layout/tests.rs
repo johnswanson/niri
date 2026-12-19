@@ -941,6 +941,7 @@ impl Op {
                         .map(|name| format!("output{name}"))
                         .collect(),
                     layout: layout_config.map(|x| niri_config::WorkspaceLayoutPart(*x)),
+                    background_image: None,
                 });
             }
             Op::UnnameWorkspace { ws_name } => {
