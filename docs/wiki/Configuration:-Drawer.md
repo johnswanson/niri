@@ -293,6 +293,12 @@ You can drag a tiled window into the open Drawer with the mouse or with touch, t
 While you hold the window over the Drawer, the insert hint shows where it will go: between two columns of the Drawer, or into one of them.
 The dropped window has focus in the Drawer, and a window that comes from a workspace gets the Drawer's [`default-column-width`](#default-column-width).
 
+To drop a window into the closed Drawer, hold the dragged window at the Drawer's screen edge: the Drawer opens after a short delay.
+If you then drop the window in the Drawer, the Drawer stays open.
+If you drop the window anywhere else, or the drag is cancelled, the Drawer closes again.
+The width of the area at the screen edge and the delay are the `trigger-width` and the `delay-ms` of [`dnd-edge-view-scroll`](./Configuration:-Gestures.md#dnd-edge-view-scroll), and a `trigger-width` of 0 turns this off.
+While the Drawer is closed, a window held at that edge opens the Drawer and does not scroll the workspace.
+
 You can drag a window of the Drawer out the same way, and drop it on a workspace as a new column or into a column.
 It has focus there, and gets the default column width of that workspace.
 

@@ -138,3 +138,73 @@ fn pointer_drags_a_drawer_window_onto_the_workspace_in_the_overview() {
     assert!(!f.niri().layout.drawer_has_focus());
     assert_eq!(focused_title(&mut f).as_deref(), Some("in-drawer"));
 }
+
+// Presses the left pointer button on the workspace window, which starts a move in the overview,
+// and holds the window at the right edge of the output, where the closed Drawer is, for the
+// delay of the edge hold.
+fn drag_to_the_closed_drawer_edge_and_hold(f: &mut Fixture, id: ClientId) {
+    do_action(f, Action::CloseDrawer);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, 500, 300, 1920, 1080);
+    pointer.frame();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    pointer.frame();
+    f.double_roundtrip(id);
+
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, 1915, 500, 1920, 1080);
+    pointer.frame();
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.interactive_move_is_moving());
+    assert!(!f.niri().layout.drawer().is_open());
+
+    let niri = f.niri();
+    niri.advance_animations();
+    assert!(!niri.layout.drawer().is_open());
+    let now = niri.clock.now_unadjusted();
+    niri.clock
+        .set_unadjusted(now + std::time::Duration::from_millis(100));
+    niri.advance_animations();
+    assert!(niri.layout.drawer().is_open());
+
+    f.niri_complete_animations();
+}
+
+fn release(f: &mut Fixture, id: ClientId) {
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
+    pointer.frame();
+    f.double_roundtrip(id);
+    assert!(!f.niri().layout.interactive_move_is_moving());
+}
+
+#[test]
+fn pointer_drag_held_at_the_closed_drawer_edge_opens_it_for_a_drop_in_the_overview() {
+    let (mut f, id) = set_up();
+    drag_to_the_closed_drawer_edge_and_hold(&mut f, id);
+
+    release(&mut f, id);
+
+    assert!(f.niri().layout.drawer().is_open());
+    assert_eq!(drawer_titles(&mut f), ["in-drawer", "on-workspace"]);
+    assert_eq!(workspace_titles(&mut f), [] as [&str; 0]);
+}
+
+#[test]
+fn drawer_opened_by_pointer_drag_closes_on_a_drop_on_the_workspace_in_the_overview() {
+    let (mut f, id) = set_up();
+    drag_to_the_closed_drawer_edge_and_hold(&mut f, id);
+
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, 900, 500, 1920, 1080);
+    pointer.frame();
+    f.double_roundtrip(id);
+    release(&mut f, id);
+
+    assert!(!f.niri().layout.drawer().is_open());
+    assert_eq!(drawer_titles(&mut f), ["in-drawer"]);
+    assert_eq!(workspace_titles(&mut f), ["on-workspace"]);
+}

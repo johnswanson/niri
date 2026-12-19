@@ -483,6 +483,15 @@ struct InteractiveMoveData<W: LayoutElement> {
     /// A window that changes between the Drawer and a workspace gets the default column width
     /// of the place it is dropped in.
     pub(self) from_drawer: bool,
+    /// Time when the window started to be held at the screen edge of the closed Drawer.
+    ///
+    /// The Drawer opens once the hold has lasted for the delay.
+    pub(self) drawer_hold_start: Option<Duration>,
+    /// Whether the hold of this move opened the Drawer, and nothing has opened or closed the
+    /// Drawer since.
+    ///
+    /// The end of the move closes such a Drawer again, unless the window is dropped in it.
+    pub(self) opened_drawer: bool,
 }
 
 /// Where an interactively moved window lands when it is dropped.
@@ -1328,6 +1337,11 @@ impl<W: LayoutElement> Layout<W> {
 
                         // Unlock the view on the workspaces.
                         self.dnd_scroll_gesture_end_on_spaces();
+
+                        // The move is cancelled, so the Drawer that it opened closes again.
+                        if move_.opened_drawer {
+                            self.close_drawer();
+                        }
 
                         return Some(RemovedTile {
                             tile: move_.tile,
@@ -3176,6 +3190,15 @@ impl<W: LayoutElement> Layout<W> {
         }
         self.drawer
             .verify_invariants(&self.clock, &self.options, move_win_id.as_ref());
+        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+            if move_.opened_drawer {
+                assert!(
+                    self.drawer.is_open(),
+                    "the Drawer that an interactive move opened must be open: \
+                     opening or closing it by other means takes it from the move"
+                );
+            }
+        }
         if self.focus_target == FocusTarget::Drawer {
             assert!(
                 self.drawer.is_open(),
@@ -3370,6 +3393,10 @@ impl<W: LayoutElement> Layout<W> {
 
         let is_overview_open = self.overview_open;
 
+        // A window held at the closed Drawer's edge opens the Drawer, and does not scroll the
+        // workspace below.
+        let is_at_closed_drawer_edge = self.advance_drawer_hold();
+
         // Scroll the view if needed.
         if let Some((output, pos_within_output, is_scrolling)) = dnd_scroll {
             // The Drawer hides the workspace windows below it from the DnD hold.
@@ -3387,7 +3414,7 @@ impl<W: LayoutElement> Layout<W> {
                 let zoom = mon.overview_zoom();
                 scrolled |= mon.dnd_scroll_gesture_scroll(pos_within_output, 1. / zoom);
 
-                if is_scrolling && !is_over_drawer {
+                if is_scrolling && !is_over_drawer && !is_at_closed_drawer_edge {
                     if let Some((ws, geo)) = mon.workspace_under(pos_within_output) {
                         let idx = mon.idx_of_ws(ws.id()).unwrap();
                         let ws = &mut mon.workspaces[idx];
@@ -4917,6 +4944,8 @@ impl<W: LayoutElement> Layout<W> {
                     output_config,
                     workspace_config,
                     from_drawer,
+                    drawer_hold_start: None,
+                    opened_drawer: false,
                 };
 
                 if let Some((tile_pos, zoom)) = tile_pos {
@@ -5063,6 +5092,11 @@ impl<W: LayoutElement> Layout<W> {
                 1.,
                 self.options.animations.window_movement.0,
             );
+        }
+
+        // The Drawer that this move opened stays open only for a drop in it.
+        if move_.opened_drawer && !matches!(target, Some(MoveDropTarget::Drawer(_))) {
+            self.close_drawer();
         }
 
         if let Some(MoveDropTarget::Drawer(position)) = target {
@@ -5501,7 +5535,14 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Opens or closes the Drawer, and scrolls the workspace views together with its slide.
+    ///
+    /// A Drawer that the ongoing interactive move opened is from now on as this call leaves it:
+    /// the end of the move does not close it.
     fn toggle_drawer_and_view(&mut self) {
+        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
+            move_.opened_drawer = false;
+        }
+
         self.drawer.toggle();
 
         let config = if self.drawer.is_open() {
@@ -5510,6 +5551,54 @@ impl<W: LayoutElement> Layout<W> {
             self.options.animations.drawer_close.0
         };
         self.update_drawer_view_inset(Some(config));
+    }
+
+    /// Advances the hold that opens the closed Drawer for an interactively moved window.
+    ///
+    /// The hold runs while a tiled window is dragged at the screen edge of the closed Drawer, on
+    /// an output that shows the Drawer. It restarts when the window leaves the edge. Once it has
+    /// lasted for the `delay-ms` of `dnd-edge-view-scroll`, the Drawer opens, and focus stays
+    /// where it is.
+    ///
+    /// Returns whether the hold is running.
+    fn advance_drawer_hold(&mut self) -> bool {
+        let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move else {
+            return false;
+        };
+
+        let is_held = !move_.is_floating
+            && !self.drawer.is_open()
+            && self.is_drawer_layer_shown(&move_.output)
+            && self
+                .drawer
+                .is_at_screen_edge(move_.pointer_pos_within_output);
+
+        let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move else {
+            unreachable!()
+        };
+
+        if !is_held {
+            move_.drawer_hold_start = None;
+            return false;
+        }
+
+        let now = self.clock.now_unadjusted();
+        let start_time = *move_.drawer_hold_start.get_or_insert(now);
+
+        let config = &self.options.gestures.dnd_edge_view_scroll;
+        let delay = Duration::from_millis(u64::from(config.delay_ms));
+        if delay <= now.saturating_sub(start_time) {
+            move_.drawer_hold_start = None;
+
+            self.toggle_drawer_and_view();
+
+            let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move else {
+                unreachable!()
+            };
+            move_.opened_drawer = true;
+        }
+
+        true
     }
 
     /// Opens the Drawer if it is closed, and closes it if it is open.

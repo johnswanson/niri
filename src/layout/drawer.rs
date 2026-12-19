@@ -956,6 +956,27 @@ impl<W: LayoutElement> Drawer<W> {
         }
     }
 
+    /// Returns whether the point, given in output coordinates, is at the screen edge that the
+    /// Drawer slides in from: within the `trigger-width` of `dnd-edge-view-scroll` of the outer
+    /// edge of the Drawer's area, or beyond that edge.
+    ///
+    /// Returns `false` everywhere when the trigger width is zero.
+    pub(super) fn is_at_screen_edge(&self, pos_within_output: Point<f64, Logical>) -> bool {
+        let area = self.area();
+
+        let trigger_width = self.options.gestures.dnd_edge_view_scroll.trigger_width;
+        let trigger_width = trigger_width.clamp(0., area.size.w);
+        if trigger_width < 0.01 {
+            return false;
+        }
+
+        let x = pos_within_output.x;
+        match self.options.drawer.edge {
+            DrawerEdge::Left => x < area.loc.x + trigger_width,
+            DrawerEdge::Right => area.loc.x + area.size.w - trigger_width <= x,
+        }
+    }
+
     /// Scrolls the Drawer's columns while a dragged window is held near the left or the right
     /// edge of the Drawer. `pos_within_output` is the pointer position.
     ///

@@ -584,3 +584,291 @@ fn dialog_of_a_drawer_window_cannot_be_dragged_out_of_the_drawer() {
     assert!(layout.window_holder(&4).unwrap().is_floating(&4));
     assert_eq!(workspace_columns(&layout), [[3]]);
 }
+
+// As `two_in_open_drawer_one_on_workspace()`, with the Drawer closed.
+fn two_in_closed_drawer_one_on_workspace() -> Layout<TestWindow> {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert!(!layout.drawer().is_open());
+    layout
+}
+
+/// Keeps the dragged window where it is for the given time.
+fn hold(msec: i32) -> [Op; 2] {
+    [
+        Op::AdvanceAnimations { msec_delta: 0 },
+        Op::AdvanceAnimations { msec_delta: msec },
+    ]
+}
+
+// The Drawer is at the right edge of the output, which is at x = 1280. The pointer is held 5
+// px from that edge.
+const AT_DRAWER_EDGE: (f64, f64) = (1275., 360.);
+
+#[test]
+fn window_held_at_the_edge_of_the_closed_drawer_opens_the_drawer() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    assert!(!layout.drawer().is_open());
+
+    check_ops_on_layout(&mut layout, hold(100));
+
+    assert!(layout.drawer().is_open());
+    assert!(layout.interactive_move_is_moving());
+    assert!(!layout.drawer_has_focus());
+}
+
+// Window 3 is in the air at the edge of the Drawer, which was closed and which the hold opened.
+fn drawer_opened_by_drag() -> Layout<TestWindow> {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    assert!(layout.drawer().is_open());
+    layout
+}
+
+fn move_to(window: usize, to: (f64, f64)) -> Op {
+    Op::InteractiveMoveUpdate {
+        window,
+        dx: 0.,
+        dy: 0.,
+        output_idx: 1,
+        px: to.0,
+        py: to.1,
+    }
+}
+
+#[test]
+fn drawer_opened_by_drag_closes_when_the_window_is_dropped_elsewhere() {
+    let mut layout = drawer_opened_by_drag();
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CompleteAnimations,
+            move_to(3, (100., 360.)),
+            Op::InteractiveMoveEnd { window: 3 },
+        ],
+    );
+
+    assert!(!layout.drawer().is_open());
+    assert_eq!(drawer_columns(&layout), [[1], [2]]);
+    assert_eq!(workspace_columns(&layout), [[3]]);
+    assert_eq!(focused_id(&layout), Some(3));
+}
+
+#[test]
+fn drawer_opened_by_drag_closes_when_the_dragged_window_closes() {
+    let mut layout = drawer_opened_by_drag();
+
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+
+    assert!(!layout.interactive_move_is_moving());
+    assert!(!layout.drawer().is_open());
+}
+
+#[test]
+fn drawer_opened_by_drag_stays_open_when_the_window_is_dropped_in_it() {
+    let mut layout = drawer_opened_by_drag();
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::CompleteAnimations, Op::InteractiveMoveEnd { window: 3 }],
+    );
+
+    assert!(layout.drawer().is_open());
+    assert_eq!(drawer_columns(&layout), [[1], [2], [3]]);
+    assert_eq!(workspace_columns(&layout), [] as [Vec<usize>; 0]);
+    assert!(layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(3));
+}
+
+#[test]
+fn drawer_open_before_the_drag_stays_open_when_the_window_is_dropped_elsewhere() {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            move_to(3, (100., 360.)),
+            Op::InteractiveMoveEnd { window: 3 },
+        ],
+    );
+
+    assert!(layout.drawer().is_open());
+    assert_eq!(workspace_columns(&layout), [[3]]);
+}
+
+#[test]
+fn drawer_open_before_the_drag_stays_open_when_the_dragged_window_closes() {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+
+    assert!(layout.drawer().is_open());
+}
+
+#[test]
+fn drawer_open_before_the_drag_stays_open_when_the_window_is_dropped_in_it() {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 3 }]);
+
+    assert!(layout.drawer().is_open());
+    assert_eq!(drawer_columns(&layout), [[1], [2], [3]]);
+}
+
+#[test]
+fn window_that_passes_the_edge_of_the_closed_drawer_does_not_open_the_drawer() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+
+    // Twice at the edge for 60 ms, which is 120 ms in all, with a time away from it between.
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(60));
+    check_ops_on_layout(&mut layout, [move_to(3, (1000., 360.))]);
+    check_ops_on_layout(&mut layout, hold(500));
+    check_ops_on_layout(&mut layout, [move_to(3, AT_DRAWER_EDGE)]);
+    check_ops_on_layout(&mut layout, hold(60));
+
+    assert!(!layout.drawer().is_open());
+
+    check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 3 }]);
+
+    assert!(!layout.drawer().is_open());
+    assert_eq!(workspace_columns(&layout), [[3]]);
+}
+
+#[test]
+fn window_held_away_from_the_edge_of_the_closed_drawer_does_not_open_the_drawer() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+
+    // Where the open Drawer would be, and 40 px from the edge.
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), (1240., 360.)));
+    check_ops_on_layout(&mut layout, hold(1000));
+
+    assert!(!layout.drawer().is_open());
+}
+
+#[test]
+fn window_held_at_the_edge_of_the_closed_drawer_does_not_scroll_the_workspace() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+    // More columns than fit on the output.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            add_window(4),
+            add_window(5),
+            add_window(6),
+            Op::FocusColumnFirst,
+            Op::CompleteAnimations,
+        ],
+    );
+    let view_pos = |layout: &Layout<TestWindow>| {
+        let (_, _, ws) = layout.workspaces().next().unwrap();
+        ws.scrolling().view_pos()
+    };
+
+    check_ops_on_layout(&mut layout, drag(3, (100., 360.), AT_DRAWER_EDGE));
+    let before = view_pos(&layout);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AdvanceAnimations { msec_delta: 0 },
+            Op::AdvanceAnimations { msec_delta: 99 },
+            Op::AdvanceAnimations { msec_delta: 1 },
+        ],
+    );
+
+    assert!(layout.drawer().is_open());
+    assert_eq!(view_pos(&layout), before);
+}
+
+#[test]
+fn dragged_floating_window_does_not_open_the_closed_drawer() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AddWindow {
+                params: TestWindowParams {
+                    is_floating: true,
+                    ..TestWindowParams::new(4)
+                },
+            },
+            Op::Communicate(4),
+        ],
+    );
+
+    check_ops_on_layout(&mut layout, drag(4, (640., 360.), AT_DRAWER_EDGE));
+    assert!(layout.interactive_move_is_moving());
+    check_ops_on_layout(&mut layout, hold(1000));
+
+    assert!(!layout.drawer().is_open());
+}
+
+#[test]
+fn window_held_at_the_edge_of_the_closed_drawer_opens_the_drawer_in_the_overview() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+    check_ops_on_layout(&mut layout, overview());
+
+    check_ops_on_layout(&mut layout, drag(3, (330., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    assert!(layout.drawer().is_open());
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::CompleteAnimations, Op::InteractiveMoveEnd { window: 3 }],
+    );
+
+    assert!(layout.drawer().is_open());
+    assert_eq!(drawer_columns(&layout), [[1], [2], [3]]);
+    assert!(layout.is_overview_open());
+}
+
+#[test]
+fn drawer_opened_by_drag_closes_when_the_window_is_dropped_elsewhere_in_the_overview() {
+    let mut layout = two_in_closed_drawer_one_on_workspace();
+    check_ops_on_layout(&mut layout, overview());
+
+    check_ops_on_layout(&mut layout, drag(3, (330., 360.), AT_DRAWER_EDGE));
+    check_ops_on_layout(&mut layout, hold(100));
+    assert!(layout.drawer().is_open());
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CompleteAnimations,
+            move_to(3, (330., 360.)),
+            Op::InteractiveMoveEnd { window: 3 },
+        ],
+    );
+
+    assert!(!layout.drawer().is_open());
+    assert_eq!(workspace_columns(&layout), [[3]]);
+    assert!(layout.is_overview_open());
+}
+
+#[test]
+fn drawer_closed_by_bind_during_the_drag_that_opened_it_stays_as_the_bind_left_it() {
+    let mut layout = drawer_opened_by_drag();
+
+    // Closed and opened again by the user, away from the edge: the drag no longer owns it.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            move_to(3, (100., 360.)),
+            Op::CloseDrawer,
+            Op::OpenDrawer,
+            Op::InteractiveMoveEnd { window: 3 },
+        ],
+    );
+
+    assert!(layout.drawer().is_open());
+}
