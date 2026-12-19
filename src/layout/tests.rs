@@ -20,6 +20,7 @@ use crate::render_helpers::memory::MemoryBuffer;
 mod animations;
 mod backgrounds;
 mod drawer;
+mod drawer_fullscreen;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
@@ -46,6 +47,7 @@ struct TestWindowInner {
     is_pending_windowed_fullscreen: Cell<bool>,
     animate_next_configure: Cell<bool>,
     animation_snapshot: RefCell<Option<LayoutElementRenderSnapshot>>,
+    is_urgent: Cell<bool>,
     rules: ResolvedWindowRules,
 }
 
@@ -98,6 +100,7 @@ impl TestWindow {
             is_pending_windowed_fullscreen: Cell::new(false),
             animate_next_configure: Cell::new(false),
             animation_snapshot: RefCell::new(None),
+            is_urgent: Cell::new(false),
             rules: params.rules.unwrap_or_default(),
         }))
     }
@@ -259,6 +262,12 @@ impl LayoutElement for TestWindow {
 
     fn request_windowed_fullscreen(&mut self, value: bool) {
         self.0.is_pending_windowed_fullscreen.set(value);
+
+        // Like a real window: a window pending windowed fullscreen is not pending true
+        // fullscreen.
+        if value && self.0.pending_sizing_mode.get().is_fullscreen() {
+            self.0.pending_sizing_mode.set(SizingMode::Normal);
+        }
     }
 
     fn is_child_of(&self, parent: &Self) -> bool {
@@ -286,7 +295,7 @@ impl LayoutElement for TestWindow {
     }
 
     fn is_urgent(&self) -> bool {
-        false
+        self.0.is_urgent.get()
     }
 }
 
@@ -300,6 +309,13 @@ fn arbitrary_bbox() -> impl Strategy<Value = Rectangle<i32, Logical>> {
         let size: Size<i32, _> = Size::from((w.max(1).into(), h.max(1).into()));
         Rectangle::new(loc, size)
     })
+}
+
+fn arbitrary_drawer_column_width() -> impl Strategy<Value = PresetSize> {
+    prop_oneof![
+        (0.01f64..=2.).prop_map(PresetSize::Proportion),
+        (1..=2000).prop_map(PresetSize::Fixed),
+    ]
 }
 
 fn arbitrary_size_change() -> impl Strategy<Value = SizeChange> {
@@ -694,6 +710,11 @@ enum Op {
         size: Option<Size<i32, Logical>>,
     },
     Communicate(#[proptest(strategy = "1..=5usize")] usize),
+    SetWindowUrgent {
+        #[proptest(strategy = "1..=5usize")]
+        id: usize,
+        urgent: bool,
+    },
     Refresh {
         is_active: bool,
     },
@@ -816,6 +837,8 @@ enum Op {
         left: bool,
         #[proptest(strategy = "0.01f64..=1.")]
         width: f64,
+        #[proptest(strategy = "proptest::option::of(arbitrary_drawer_column_width())")]
+        default_column_width: Option<PresetSize>,
         focus_on_open: bool,
     },
     SetBackgroundImages {
@@ -1508,6 +1531,14 @@ impl Op {
                     }
                 }
             }
+            Op::SetWindowUrgent { id, urgent } => {
+                for (_mon, win) in layout.windows() {
+                    if win.0.id == id {
+                        win.0.is_urgent.set(urgent);
+                        return;
+                    }
+                }
+            }
             Op::Communicate(id) => {
                 let update = layout
                     .windows()
@@ -1666,6 +1697,7 @@ impl Op {
             Op::UpdateDrawerConfig {
                 left,
                 width,
+                default_column_width,
                 focus_on_open,
             } => {
                 let mut options = Options::clone(&layout.options);
@@ -1676,7 +1708,9 @@ impl Op {
                         niri_config::DrawerEdge::Right
                     },
                     width,
+                    default_column_width,
                     focus_on_open,
+                    ..options.drawer
                 };
                 layout.update_options(options);
             }
@@ -1992,6 +2026,10 @@ fn operations_dont_panic() {
         },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetWindowUrgent {
+            id: 8,
+            urgent: true,
+        },
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
@@ -2219,6 +2257,10 @@ fn operations_from_starting_state_dont_panic() {
         },
         Op::MoveWindowToDrawer { id: None },
         Op::MoveWindowOutOfDrawer { id: None },
+        Op::SetWindowUrgent {
+            id: 8,
+            urgent: true,
+        },
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];

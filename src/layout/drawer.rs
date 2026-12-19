@@ -5,35 +5,41 @@
 //! and out over the edge of that output's working area, and lays out its windows as its own
 //! scrolling strip of columns.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use niri_config::layout::DefaultPresetSize;
-use niri_config::{DrawerEdge, LayoutPart, PresetSize, Struts};
+use niri_config::{Color, CornerRadius, DrawerEdge, LayoutPart, PresetSize, Struts};
 use niri_ipc::{SizeChange, WindowLayout};
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement,
 };
+use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 
-use super::scrolling::{Column, ColumnWidth, ViewInset};
+use super::scrolling::{Column, ViewInset};
 use super::tile::Tile;
 use super::workspace::{
-    compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceBackgroundRenderElement,
-    WorkspaceRenderElement,
+    compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceRenderElement,
 };
 use super::{ActivateWindow, HitType, LayoutElement, Options, RemovedTile, RenderLayer};
 use crate::animation::{Animation, Clock};
 use crate::niri_render_elements;
+use crate::render_helpers::background_effect::{self, BackgroundEffect, BackgroundEffectElement};
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
 use crate::utils::{output_size, round_logical_in_physical};
 use crate::window::ResolvedWindowRules;
+
+/// Thickness of the line that the closed Drawer draws while one of its windows is urgent.
+const URGENT_LINE_WIDTH: f64 = 3.;
 
 #[derive(Debug)]
 pub struct Drawer<W: LayoutElement> {
@@ -62,16 +68,39 @@ pub struct Drawer<W: LayoutElement> {
     is_open: bool,
     /// Ongoing slide between closed (0) and open (1).
     open_anim: Option<Animation>,
+    /// Buffer for the urgent line.
+    urgent_line_buffer: SolidColorBuffer,
+    /// The Drawer's panel: a rectangle of the configured color and opacity, of the size of the
+    /// Drawer's area.
+    panel_buffer: SolidColorBuffer,
+    /// Effect drawn behind the panel.
+    ///
+    /// In a `RefCell` because drawing it updates its damage tracking.
+    background_effect: RefCell<BackgroundEffect>,
     /// Clock for driving animations.
     clock: Clock,
     /// Configurable properties of the layout as received from the layout.
     options: Rc<Options>,
 }
 
+/// How the Drawer's panel is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Panel {
+    /// Color of the panel.
+    pub color: Color,
+    /// Opacity that the color is drawn with, from 0 to 1.
+    pub alpha: f32,
+    /// Effect drawn behind the panel.
+    ///
+    /// `None` when the config sets no effect, and when the panel is opaque and so would hide it.
+    pub background_effect: Option<niri_config::BackgroundEffect>,
+}
+
 niri_render_elements! {
     DrawerInnerRenderElement<R> => {
         Window = CropRenderElement<WorkspaceRenderElement<R>>,
-        Background = CropRenderElement<WorkspaceBackgroundRenderElement>,
+        Panel = CropRenderElement<SolidColorRenderElement>,
+        BackgroundEffect = CropRenderElement<BackgroundEffectElement>,
     }
 }
 
@@ -89,7 +118,7 @@ pub enum DrawerHit<'a, W: LayoutElement> {
 impl<W: LayoutElement> Drawer<W> {
     pub fn new(clock: Clock, options: Rc<Options>) -> Self {
         let mut space = Workspace::new_no_outputs(clock.clone(), options.clone());
-        space.update_layout_config(Some(Self::layout_config()));
+        space.update_layout_config(Some(Self::layout_config(&options.drawer)));
 
         // Until the first output connects, lay out for the same size as a workspace does.
         let output_size = space.view_size();
@@ -103,23 +132,61 @@ impl<W: LayoutElement> Drawer<W> {
             output_working_area: Rectangle::from_size(output_size),
             is_open: false,
             open_anim: None,
+            urgent_line_buffer: SolidColorBuffer::default(),
+            panel_buffer: SolidColorBuffer::new(output_size, Self::panel_color(&options.drawer)),
+            background_effect: RefCell::new(BackgroundEffect::new()),
             clock,
             options,
         };
+        rv.update_background_effect();
         rv.update_space_geometry();
         rv
     }
 
     /// Layout config overrides for the Drawer's windows.
-    fn layout_config() -> LayoutPart {
+    ///
+    /// The Drawer's spaces get their own options with these overrides, so a proportional column
+    /// width is a proportion of the Drawer's width.
+    fn layout_config(config: &niri_config::Drawer) -> LayoutPart {
         LayoutPart {
-            // Each column takes the full width of the Drawer.
-            default_column_width: Some(DefaultPresetSize(Some(PresetSize::Proportion(1.)))),
+            default_column_width: Some(DefaultPresetSize(config.default_column_width)),
             // Struts keep workspace columns away from the screen edges; the Drawer has none.
             struts: Some(Struts::default()),
-            background_color: Some(niri_config::drawer::DEFAULT_BACKGROUND_COLOR),
             ..Default::default()
         }
+    }
+
+    /// Returns the color of the panel with the opacity applied.
+    ///
+    /// The panel's buffer holds this color, so that a change of the opacity damages the panel.
+    fn panel_color(config: &niri_config::Drawer) -> Color {
+        config.background_color * config.opacity.clamp(0., 1.)
+    }
+
+    /// Returns how the Drawer's panel is drawn.
+    pub fn panel(&self) -> Panel {
+        let config = &self.options.drawer;
+        let alpha = config.opacity.clamp(0., 1.);
+
+        let is_opaque = config.background_color.a * alpha >= 1.;
+        let background_effect = (!is_opaque && self.background_effect.borrow().is_visible())
+            .then_some(config.background_effect);
+
+        Panel {
+            color: config.background_color,
+            alpha,
+            background_effect,
+        }
+    }
+
+    fn update_background_effect(&mut self) {
+        let background_effect = self.background_effect.get_mut();
+        background_effect.update_config(self.options.blur);
+        background_effect.update_render_elements(
+            CornerRadius::default(),
+            self.options.drawer.background_effect,
+            false,
+        );
     }
 
     /// Returns the area that the open Drawer covers, in output coordinates.
@@ -236,6 +303,60 @@ impl<W: LayoutElement> Drawer<W> {
         self.output.as_ref().filter(|_| self.is_visible())
     }
 
+    /// Returns whether the Drawer draws its urgent line: it is closed, and one of its windows is
+    /// urgent.
+    ///
+    /// The line goes away as soon as the Drawer starts to open, and comes back as soon as it
+    /// starts to close.
+    pub fn is_urgent_line_shown(&self) -> bool {
+        !self.is_open && self.space.windows().any(|win| win.is_urgent())
+    }
+
+    /// Returns the rectangle of the urgent line, in output coordinates.
+    ///
+    /// The line runs along the outer edge of `area()`, over its full height.
+    pub fn urgent_line_area(&self) -> Rectangle<f64, Logical> {
+        let scale = self.scale.fractional_scale();
+        let area = self.area();
+
+        let width = round_logical_in_physical(scale, URGENT_LINE_WIDTH);
+        let width = width.clamp(1. / scale, area.size.w);
+
+        let x = match self.options.drawer.edge {
+            DrawerEdge::Left => area.loc.x,
+            DrawerEdge::Right => area.loc.x + area.size.w - width,
+        };
+
+        Rectangle::new(Point::new(x, area.loc.y), Size::new(width, area.size.h))
+    }
+
+    /// Returns the color of the urgent line: the urgent color of the border when the border is
+    /// on, and of the focus ring otherwise.
+    fn urgent_line_color(&self) -> niri_config::Color {
+        let layout = &self.options.layout;
+        if layout.border.off {
+            layout.focus_ring.urgent_color
+        } else {
+            layout.border.urgent_color
+        }
+    }
+
+    /// Renders the urgent line in output coordinates.
+    ///
+    /// Renders nothing when `is_urgent_line_shown()` is false.
+    pub fn render_urgent_line(&self, push: &mut dyn FnMut(SolidColorRenderElement)) {
+        if !self.is_urgent_line_shown() {
+            return;
+        }
+
+        push(SolidColorRenderElement::from_buffer(
+            &self.urgent_line_buffer,
+            self.urgent_line_area().loc,
+            1.,
+            Kind::Unspecified,
+        ));
+    }
+
     pub fn toggle(&mut self) {
         let from = self.open_progress();
         self.is_open = !self.is_open;
@@ -289,12 +410,18 @@ impl<W: LayoutElement> Drawer<W> {
     pub(super) fn update_config(&mut self, options: Rc<Options>) {
         self.options = options;
         self.space.update_config(self.options.clone());
+        self.space
+            .update_layout_config(Some(Self::layout_config(&self.options.drawer)));
+        self.panel_buffer
+            .set_color(Self::panel_color(&self.options.drawer));
+        self.update_background_effect();
         self.update_space_geometry();
     }
 
     /// Gives the Drawer's spaces the size of the Drawer's area.
     fn update_space_geometry(&mut self) {
         let size = self.area().size;
+        self.panel_buffer.resize(size);
         self.space
             .set_view_size(self.scale, self.transform, size, Rectangle::from_size(size));
     }
@@ -306,34 +433,54 @@ impl<W: LayoutElement> Drawer<W> {
         }
     }
 
-    /// Adds a tile as a new column of the full width of the Drawer, and makes it the Drawer's
-    /// active window.
+    /// Adds a tile as a new column of the Drawer's default column width, and makes it the
+    /// Drawer's active window.
+    ///
+    /// A tile that arrives truly fullscreen leaves fullscreen here, whoever the caller is: no
+    /// Drawer window covers the output.
     pub(super) fn add_tile(&mut self, tile: Tile<W>) {
         self.enter_output_for_window(tile.window());
+
+        let width = self
+            .space
+            .resolve_scrolling_width(tile.window(), self.space.resolve_default_width(None, false));
+
+        let id = tile.window().id().clone();
+        let is_fullscreen = tile.window().pending_sizing_mode().is_fullscreen();
 
         self.space.add_tile(
             tile,
             WorkspaceAddWindowTarget::Auto,
             ActivateWindow::Yes,
-            ColumnWidth::Proportion(1.),
+            width,
             false,
             false,
             None,
         );
+
+        if is_fullscreen {
+            self.space.set_fullscreen(&id, false);
+        }
     }
 
     /// Adds a newly opened window as a new column of the Drawer.
     ///
     /// The window is tiled even when it would open floating on a workspace. `activate` decides
     /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    ///
+    /// A window that was told to open fullscreen opens in windowed fullscreen.
     pub(super) fn add_window(
         &mut self,
-        window: W,
+        mut window: W,
         activate: ActivateWindow,
         width: Option<PresetSize>,
         height: Option<SizeChange>,
         is_full_width: bool,
     ) {
+        if window.pending_sizing_mode().is_fullscreen() {
+            window.request_windowed_fullscreen(true);
+        }
+
         let id = window.id().clone();
         let width = self.space.resolve_scrolling_width(&window, width);
 
@@ -386,6 +533,27 @@ impl<W: LayoutElement> Drawer<W> {
     ) {
         self.space
             .configure_new_window(window, width, height, false, rules);
+    }
+
+    /// Puts a Drawer window in or out of fullscreen.
+    ///
+    /// Fullscreen in the Drawer is windowed fullscreen: the window is told that it is
+    /// fullscreen, and it stays a tile of its column.
+    pub(super) fn set_fullscreen(&mut self, id: &W::Id, is_fullscreen: bool) {
+        if is_fullscreen {
+            if let Some(window) = self.space.windows_mut().find(|win| win.id() == id) {
+                window.request_windowed_fullscreen(true);
+            }
+        } else {
+            self.space.set_fullscreen(id, false);
+        }
+    }
+
+    /// Toggles windowed fullscreen on a Drawer window.
+    pub(super) fn toggle_fullscreen(&mut self, id: &W::Id) {
+        if let Some(window) = self.space.windows_mut().find(|win| win.id() == id) {
+            window.request_windowed_fullscreen(!window.is_pending_windowed_fullscreen());
+        }
     }
 
     pub(super) fn remove_tile(&mut self, id: &W::Id, transaction: Transaction) -> RemovedTile<W> {
@@ -488,6 +656,9 @@ impl<W: LayoutElement> Drawer<W> {
     }
 
     pub(super) fn update_render_elements(&mut self, is_active: bool) {
+        self.urgent_line_buffer
+            .update(self.urgent_line_area().size, self.urgent_line_color());
+
         self.space
             .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
         self.space
@@ -558,8 +729,30 @@ impl<W: LayoutElement> Drawer<W> {
                 .render_scrolling(ctx.r(), xray_pos, focus_ring, layer, push!());
         }
 
-        // The Drawer's space is on no output, so it has no background image, only its color.
-        self.space.render_background(ctx.renderer, push!());
+        let elem = SolidColorRenderElement::from_buffer(
+            &self.panel_buffer,
+            Point::new(0., 0.),
+            1.,
+            Kind::Unspecified,
+        );
+        push!()(elem);
+
+        // The effect goes below the panel, and shows through it. Workspace columns pass under
+        // the Drawer, so without xray the effect shows the windows beneath.
+        if let Some(effect) = self.panel().background_effect {
+            background_effect::render_for_panel(
+                &mut self.background_effect.borrow_mut(),
+                ctx.as_gles(),
+                None,
+                Rectangle::from_size(area.size),
+                scale,
+                self.options.blur,
+                CornerRadius::default(),
+                effect,
+                xray_pos,
+                push!(),
+            );
+        }
     }
 
     /// Returns what the Drawer has under the point, given in output coordinates.
@@ -600,7 +793,7 @@ impl<W: LayoutElement> Drawer<W> {
         assert_eq!(self.clock, self.space.clock);
         assert_eq!(
             self.space.layout_config(),
-            Some(&Self::layout_config()),
+            Some(&Self::layout_config(&self.options.drawer)),
             "the Drawer's spaces must keep the Drawer's layout overrides"
         );
 
@@ -637,6 +830,22 @@ impl<W: LayoutElement> Drawer<W> {
             "the Drawer's spaces must have the size of the Drawer's area"
         );
         assert_eq!(self.space.working_area(), Rectangle::from_size(area.size));
+        assert_eq!(
+            self.space.options.layout.default_column_width,
+            self.options.drawer.default_column_width,
+            "the Drawer's spaces must use the Drawer's default column width"
+        );
+
+        assert_eq!(
+            self.panel_buffer.size(),
+            area.size,
+            "the Drawer's panel must have the size of the Drawer's area"
+        );
+        assert_eq!(
+            self.panel_buffer.color(),
+            smithay::backend::renderer::Color32F::from(Self::panel_color(&self.options.drawer)),
+            "the Drawer's panel must have the configured color and opacity"
+        );
 
         if let Some(anim) = &self.open_anim {
             let to = if self.is_open { 1. } else { 0. };

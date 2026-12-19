@@ -3041,6 +3041,17 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        // Checked before the Drawer's own invariants, which assume it.
+        //
+        // Windowed fullscreen is committed only when the client acks it, and a window moved into
+        // the Drawer while fullscreen stays committed fullscreen until its client commits, so
+        // only the pending state is certain.
+        for win in self.drawer.windows() {
+            assert!(
+                !win.pending_sizing_mode().is_fullscreen(),
+                "a Drawer window must not be pending true fullscreen"
+            );
+        }
         self.drawer.verify_invariants(&self.clock, &self.options);
         if self.focus_target == FocusTarget::Drawer {
             assert!(
@@ -5539,6 +5550,27 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         self.drawer.render(ctx, focus_ring, push);
+    }
+
+    /// Returns whether the given output draws the Drawer's urgent line now.
+    ///
+    /// The line is on the output that the Drawer would open on, while the Drawer is closed and
+    /// one of its windows is urgent.
+    pub fn is_drawer_urgent_line_shown(&self, output: &Output) -> bool {
+        self.drawer.output() == Some(output) && self.drawer.is_urgent_line_shown()
+    }
+
+    /// Renders the Drawer's urgent line if the given output draws it now.
+    pub fn render_drawer_urgent_line_for_output(
+        &self,
+        output: &Output,
+        push: &mut dyn FnMut(SolidColorRenderElement),
+    ) {
+        if !self.is_drawer_urgent_line_shown(output) {
+            return;
+        }
+
+        self.drawer.render_urgent_line(push);
     }
 
     pub fn set_monitors_overview_state(&mut self) {
