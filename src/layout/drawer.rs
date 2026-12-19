@@ -518,37 +518,44 @@ impl<W: LayoutElement> Drawer<W> {
         }
     }
 
-    /// Returns the width that a new Drawer window opens with.
+    /// Returns the width that a new Drawer window opens with: as a column, or floating as a
+    /// dialog of a Drawer window when `is_floating` is true.
     ///
     /// `default_width` is the window's `default-column-width` rule, if any.
     pub fn resolve_default_width(
         &self,
         default_width: Option<Option<PresetSize>>,
+        is_floating: bool,
     ) -> Option<PresetSize> {
-        self.space.resolve_default_width(default_width, false)
+        self.space.resolve_default_width(default_width, is_floating)
     }
 
-    /// Returns the height that a new Drawer window opens with.
+    /// Returns the height that a new Drawer window opens with: as a column, or floating as a
+    /// dialog of a Drawer window when `is_floating` is true.
     ///
     /// `default_height` is the window's `default-window-height` rule, if any.
     pub fn resolve_default_height(
         &self,
         default_height: Option<Option<PresetSize>>,
+        is_floating: bool,
     ) -> Option<PresetSize> {
-        self.space.resolve_default_height(default_height, false)
+        self.space
+            .resolve_default_height(default_height, is_floating)
     }
 
     /// Sets the size, the bounds and the scale for the initial configure of a window that will
-    /// open in the Drawer.
+    /// open in the Drawer: as a column, or floating as a dialog of a Drawer window when
+    /// `is_floating` is true.
     pub fn configure_new_window(
         &self,
         window: &Window,
         width: Option<PresetSize>,
         height: Option<PresetSize>,
+        is_floating: bool,
         rules: &ResolvedWindowRules,
     ) {
         self.space
-            .configure_new_window(window, width, height, false, rules);
+            .configure_new_window(window, width, height, is_floating, rules);
     }
 
     /// Puts a Drawer window in or out of fullscreen.
