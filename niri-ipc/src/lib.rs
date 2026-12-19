@@ -1259,6 +1259,13 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         id: u64,
     },
+    /// Focus the window that was marked urgent most recently.
+    ///
+    /// Switches to the window's output and workspace. For a window in the Drawer, opens the
+    /// Drawer. Focusing a window removes its urgent mark, so repeating the action goes through
+    /// the urgent windows from the newest mark to the oldest. Does nothing when no window is
+    /// urgent.
+    FocusUrgentWindow {},
     /// Dismiss all notifications: those that show a popup and those that wait to show one.
     DismissNotifications {},
     /// Reload the config file.

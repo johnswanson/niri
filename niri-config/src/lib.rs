@@ -1709,6 +1709,7 @@ mod tests {
                 Mod+Shift+Z { open-drawer; }
                 Mod+Ctrl+Z { close-drawer; }
                 Mod+Alt+Z { focus-drawer-toggle; }
+                Mod+U { focus-urgent-window; }
                 Mod+X { move-window-to-drawer; }
                 Mod+Shift+X { move-window-out-of-drawer; }
             }
@@ -3260,6 +3261,25 @@ mod tests {
                         },
                         action: Press(
                             FocusDrawerToggle,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_u,
+                            ),
+                            modifiers: Modifiers(
+                                COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            FocusUrgentWindow,
                         ),
                         repeat: true,
                         pass_through: None,

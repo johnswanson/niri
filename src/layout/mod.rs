@@ -56,6 +56,7 @@ use self::drawer::{Drawer, DrawerHit, DrawerRenderElement};
 use self::holder::{FocusTarget, HolderLocation, HolderMut, HolderRef};
 pub use self::monitor::MonitorRenderElement;
 use self::monitor::{Monitor, WorkspaceSwitch};
+use self::urgency::Urgency;
 use self::workspace::{OutputId, Workspace};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
@@ -90,6 +91,7 @@ pub mod scrolling;
 pub mod shadow;
 pub mod tab_indicator;
 pub mod tile;
+pub mod urgency;
 pub mod workspace;
 
 #[cfg(test)]
@@ -248,7 +250,11 @@ pub trait LayoutElement {
     fn set_bounds(&self, bounds: Size<i32, Logical>);
     fn is_ignoring_opacity_window_rule(&self) -> bool;
 
-    fn is_urgent(&self) -> bool;
+    fn urgency(&self) -> Urgency;
+
+    fn is_urgent(&self) -> bool {
+        self.urgency().is_urgent()
+    }
 
     fn configure_intent(&self) -> ConfigureIntent;
     fn send_pending_configure(&mut self);
@@ -6101,6 +6107,14 @@ impl<W: LayoutElement> Layout<W> {
             .flat_map(|ws| ws.windows_mut());
 
         workspace_windows.chain(self.drawer.windows_mut())
+    }
+
+    /// Returns the urgent window that was marked urgent most recently.
+    pub fn most_recent_urgent_window(&self) -> Option<&W> {
+        self.windows()
+            .filter_map(|(_, win)| Some((win.urgency().serial()?, win)))
+            .max_by_key(|(serial, _)| *serial)
+            .map(|(_, win)| win)
     }
 
     pub fn has_window(&self, window: &W::Id) -> bool {

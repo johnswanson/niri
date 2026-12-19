@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::cmp::{max, min};
 use std::rc::Rc;
 
+use niri::layout::urgency::Urgency;
 use niri::layout::{
     ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
     LayoutElementRenderSnapshot, SizingMode,
@@ -263,7 +264,7 @@ impl LayoutElement for TestWindow {
         None
     }
 
-    fn is_urgent(&self) -> bool {
-        false
+    fn urgency(&self) -> Urgency {
+        Urgency::default()
     }
 }

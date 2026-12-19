@@ -42,6 +42,7 @@ When that process has no window, niri looks for a window whose app ID is the `de
 App IDs are compared without regard to case and to a `.desktop` suffix.
 When several windows match, niri marks only the one that had focus most recently.
 The focused window is never marked, and the popup shows whether or not a window was found.
+The [`focus-urgent-window`](./Configuration:-Key-Bindings.md#focus-urgent-window) action takes you to the window that was marked last.
 
 While the session is locked, a notification still marks its window, but it gets no popup, not even after you unlock.
 

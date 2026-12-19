@@ -2887,6 +2887,14 @@ impl State {
                 }
                 self.niri.queue_redraw_all();
             }
+            Action::FocusUrgentWindow => {
+                let window = self.niri.layout.most_recent_urgent_window();
+                if let Some(window) = window.map(|mapped| mapped.window.clone()) {
+                    // The window loses its urgent mark when it gets the keyboard focus.
+                    self.focus_window(&window);
+                    self.niri.layer_shell_on_demand_focus = None;
+                }
+            }
             Action::DismissNotifications => {
                 self.dismiss_notifications();
             }

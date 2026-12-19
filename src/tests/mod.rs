@@ -19,5 +19,6 @@ mod notifications;
 mod pointer_warping;
 mod remove_output;
 mod transactions;
+mod urgent;
 mod virtual_pointer;
 mod window_opening;
