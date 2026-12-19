@@ -37,7 +37,7 @@ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderEleme
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
-use crate::utils::{output_size, round_logical_in_physical};
+use crate::utils::{output_size, round_logical_in_physical, ResizeEdge};
 use crate::window::ResolvedWindowRules;
 
 /// Thickness of the line that the closed Drawer draws while one of its windows is urgent.
@@ -964,6 +964,16 @@ impl<W: LayoutElement> Drawer<W> {
 
         let hit = self.space.scrolling_window_under(pos).map(window);
         Some(hit.unwrap_or(DrawerHit::Panel))
+    }
+
+    /// Returns the edges that a resize from the point, given in output coordinates, moves:
+    /// those of the Drawer window that `hit()` finds there.
+    pub(super) fn resize_edges_under(
+        &self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<ResizeEdge> {
+        self.space
+            .resize_edges_under(pos_within_output - self.render_loc())
     }
 
     /// Returns where a tiled window dropped at the point, given in output coordinates, would

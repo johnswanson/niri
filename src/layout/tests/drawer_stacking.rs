@@ -48,8 +48,13 @@ fn under(layout: &Layout<TestWindow>, x: f64, y: f64) -> Under {
     assert_eq!(layout.drawer_under(&output, pos).is_some(), over_drawer);
     if over_drawer {
         assert!(layout.workspace_under(true, &output, pos).is_none());
-        assert!(layout.resize_edges_under(&output, pos).is_none());
     }
+    // A window that takes real input at the point can be resized from there.
+    let takes_input = matches!(rv, WorkspaceWindow(_, Input) | DrawerWindow(_, Input));
+    assert_eq!(
+        layout.resize_edges_under(&output, pos).is_some(),
+        takes_input
+    );
 
     rv
 }
@@ -503,4 +508,61 @@ fn dialog_wider_than_the_drawer_leaves_the_screen_with_the_drawer() {
     );
 
     assert_eq!(under(&layout, 700., 400.), WorkspaceWindow(1, Input));
+}
+
+#[test]
+fn drawer_window_is_resized_with_the_pointer_from_the_edge_under_it() {
+    // Two half-width columns in the Drawer, so that the first one has room to grow.
+    let mut ops = vec![
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: false,
+            width: 0.5,
+            focus_on_open: false,
+            default_column_width: Some(PresetSize::Proportion(0.5)),
+        },
+    ];
+    ops.extend(drawer_window(1));
+    ops.extend(drawer_window(2));
+    ops.extend([
+        Op::OpenDrawer,
+        Op::FocusDrawerToggle,
+        Op::FocusColumnFirst,
+        Op::CompleteAnimations,
+    ]);
+    let mut layout = check_ops(ops);
+    let output = layout.outputs().next().unwrap().clone();
+
+    // The Drawer spans x 640..1280. Window 1 spans (656, 16) to (952, 704).
+    assert_eq!(under(&layout, 660., 360.), DrawerWindow(1, Input));
+    assert_eq!(under(&layout, 950., 360.), DrawerWindow(1, Input));
+    let edges = |x, y| layout.resize_edges_under(&output, Point::from((x, y)));
+    assert_eq!(edges(660., 360.), Some(ResizeEdge::LEFT));
+    assert_eq!(edges(950., 700.), Some(ResizeEdge::BOTTOM_RIGHT));
+    // The panel beside the windows has no edge to resize.
+    assert_eq!(edges(960., 360.), None);
+
+    let width = |layout: &Layout<TestWindow>| {
+        let (_, win) = layout.windows().find(|(_, win)| *win.id() == 1).unwrap();
+        win.requested_size().unwrap().w
+    };
+    let before = width(&layout);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::InteractiveResizeBegin {
+                window: 1,
+                edges: ResizeEdge::RIGHT,
+            },
+            Op::InteractiveResizeUpdate {
+                window: 1,
+                dx: 100.,
+                dy: 0.,
+            },
+            Op::InteractiveResizeEnd { window: 1 },
+        ],
+    );
+
+    assert_eq!(width(&layout), before + 100);
 }

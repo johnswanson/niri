@@ -3055,13 +3055,17 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<ResizeEdge> {
-        // Only a workspace window that is on top at the point can be resized from there.
-        let Some(LayoutHit::Window(..)) = self.hit_under(output, pos_within_output) else {
-            return None;
-        };
-
-        let mon = self.monitor_for_output(output)?;
-        mon.resize_edges_under(pos_within_output)
+        // Only the window that is on top at the point can be resized from there.
+        match self.hit_under(output, pos_within_output)? {
+            LayoutHit::Window(..) => {
+                let mon = self.monitor_for_output(output)?;
+                mon.resize_edges_under(pos_within_output)
+            }
+            LayoutHit::Drawer(DrawerHit::Window(..)) => {
+                self.drawer.resize_edges_under(pos_within_output)
+            }
+            LayoutHit::Drawer(DrawerHit::Panel) => None,
+        }
     }
 
     pub fn workspace_under(
