@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use calloop::LoopHandle;
 use futures_util::StreamExt as _;
 use zbus::blocking::Connection;
 use zbus::fdo::{self, RequestNameFlags, RequestNameReply};
@@ -11,6 +12,7 @@ use crate::niri::State;
 pub mod freedesktop_a11y;
 pub mod freedesktop_locale1;
 pub mod freedesktop_login1;
+pub mod freedesktop_notifications;
 pub mod freedesktop_screensaver;
 pub mod gnome_shell;
 pub mod gnome_shell_introspect;
@@ -23,6 +25,7 @@ pub mod mutter_screen_cast;
 #[cfg(feature = "xdp-gnome-screencast")]
 use mutter_screen_cast::ScreenCast;
 
+use self::freedesktop_notifications::{Notifications, NotificationsToNiri};
 use self::freedesktop_screensaver::ScreenSaver;
 use self::gnome_shell_introspect::Introspect;
 use self::mutter_display_config::DisplayConfig;
@@ -45,6 +48,7 @@ pub struct DBusServers {
     pub conn_login1: Option<Connection>,
     pub conn_locale1: Option<Connection>,
     pub conn_a11y_manager: Option<Connection>,
+    pub conn_notifications: Option<Connection>,
 }
 
 impl DBusServers {
@@ -168,6 +172,8 @@ impl DBusServers {
                     warn!("error starting a11y manager: {err:?}");
                 }
             }
+
+            dbus.conn_notifications = start_notifications(&niri.event_loop, &config.notifications);
         }
 
         let (to_niri, from_login1) = calloop::channel::channel();
@@ -204,6 +210,35 @@ impl DBusServers {
 
         niri.dbus = Some(dbus);
     }
+}
+
+/// Starts the notification server and connects it to niri's event loop, unless the config turns
+/// the server off.
+///
+/// Returns `None`, after a warning, if the server cannot start: for example, when another
+/// notification daemon owns the name.
+pub(crate) fn start_notifications(
+    event_loop: &LoopHandle<'static, State>,
+    config: &niri_config::Notifications,
+) -> Option<Connection> {
+    if config.off {
+        return None;
+    }
+
+    let (to_niri, from_notifications) = calloop::channel::channel();
+    let notifications = Notifications::new(to_niri);
+    let conn = try_start(notifications, false)?;
+
+    event_loop
+        .insert_source(from_notifications, move |event, _, state| match event {
+            calloop::channel::Event::Msg(NotificationsToNiri::Notify { notification, id }) => {
+                let _ = id.send_blocking(state.notify(notification));
+            }
+            calloop::channel::Event::Closed => (),
+        })
+        .unwrap();
+
+    Some(conn)
 }
 
 fn request_name(conn: &Connection, name: &'static str, monitor: bool) -> zbus::Result<()> {
