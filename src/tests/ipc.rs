@@ -5,7 +5,6 @@ use async_channel::Receiver;
 use futures_util::poll;
 use niri_config::Action;
 use niri_ipc::{Event, Request, Response};
-use smithay::backend::input::InputTime;
 
 use super::*;
 use crate::ipc::server::{self, event_stream};
@@ -31,7 +30,7 @@ fn set_up() -> Fixture {
 }
 
 fn do_action(f: &mut Fixture, action: Action) {
-    f.niri_state().do_action(action, false, InputTime::now());
+    helpers::do_action(f, action);
     f.niri_state().refresh_and_flush_clients();
 }
 

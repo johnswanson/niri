@@ -2,6 +2,7 @@ use fixture::Fixture;
 
 mod client;
 mod fixture;
+mod helpers;
 mod screen;
 mod server;
 mod test_input_backend;

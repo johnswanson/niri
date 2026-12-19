@@ -5,13 +5,12 @@ use image::{Rgba, RgbaImage};
 use niri_config::animations::{Curve, EasingParams, Kind};
 use niri_config::workspace::WorkspaceName;
 use niri_config::{BackgroundImagePath, Color, Config, FloatOrInt};
-use smithay::backend::allocator::Fourcc;
-use smithay::utils::{Logical, Point, Rectangle, Scale, Transform};
+use smithay::utils::{Logical, Point, Rectangle};
 
+use super::screen::{render_output, Screen};
 use super::*;
 use crate::niri::Niri;
 use crate::render_helpers::background_image::testing::TempDir;
-use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -51,64 +50,9 @@ fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
     f
 }
 
-struct Screen {
-    pixels: Vec<u8>,
-    width: usize,
-    /// How many render elements the output had.
-    elements: usize,
-}
-
-impl Screen {
-    /// The color of the pixel at the given position, as RGBA.
-    fn at(&self, x: usize, y: usize) -> [u8; 4] {
-        let idx = (y * self.width + x) * 4;
-        self.pixels[idx..idx + 4].try_into().unwrap()
-    }
-}
-
 /// Renders output 1 as it would appear on screen.
 fn render(f: &mut Fixture) -> Screen {
     render_output(f, 1)
-}
-
-/// Renders the output with the given number as it would appear on screen.
-fn render_output(f: &mut Fixture, n: u8) -> Screen {
-    let output = f.niri_output(n);
-    let state = f.niri_state();
-    let niri = &mut state.niri;
-    niri.update_render_elements(Some(&output));
-
-    let size = output.current_mode().unwrap().size;
-    let scale = Scale::from(output.current_scale().fractional_scale());
-
-    let mut count = 0;
-    let pixels = state
-        .backend
-        .with_primary_renderer(|renderer| {
-            let ctx = RenderCtx {
-                renderer,
-                target: RenderTarget::Output,
-                xray: None,
-            };
-            let elements = niri.render_to_vec(ctx, &output, false);
-            count = elements.len();
-            render_to_vec(
-                renderer,
-                size,
-                scale,
-                Transform::Normal,
-                Fourcc::Abgr8888,
-                elements.iter().rev(),
-            )
-            .unwrap()
-        })
-        .unwrap();
-
-    Screen {
-        pixels,
-        width: size.w as usize,
-        elements: count,
-    }
 }
 
 fn switch_workspace(f: &mut Fixture, idx: usize) {

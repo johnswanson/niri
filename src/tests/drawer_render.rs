@@ -1,6 +1,5 @@
 use client::ClientId;
 use niri_config::{Action, Config};
-use smithay::backend::input::InputTime;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::screen::{render_output, Screen};
@@ -18,7 +17,7 @@ fn rgb([r, g, b, _]: [u8; 4]) -> [u8; 3] {
 }
 
 fn do_action(f: &mut Fixture, id: ClientId, action: Action) {
-    f.niri_state().do_action(action, false, InputTime::now());
+    helpers::do_action(f, action);
     f.niri_complete_animations();
     f.double_roundtrip(id);
 }

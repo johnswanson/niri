@@ -1,7 +1,7 @@
 use client::ClientId;
 use niri_config::Action;
-use smithay::backend::input::InputTime;
 
+use super::helpers::{focused_title, window_title};
 use super::*;
 use crate::niri::KeyboardFocus;
 
@@ -30,33 +30,23 @@ fn set_up() -> (Fixture, ClientId) {
 }
 
 fn do_action(f: &mut Fixture, id: ClientId, action: Action) {
-    f.niri_state().do_action(action, false, InputTime::now());
+    helpers::do_action(f, action);
     f.double_roundtrip(id);
-}
-
-fn title(mapped: &crate::window::Mapped) -> String {
-    crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone()).unwrap()
 }
 
 fn window_id(f: &mut Fixture, wanted: &str) -> u64 {
     let mut windows = f.niri().layout.windows();
-    let (_, mapped) = windows.find(|(_, mapped)| title(mapped) == wanted).unwrap();
+    let (_, mapped) = windows
+        .find(|(_, mapped)| window_title(mapped) == wanted)
+        .unwrap();
     mapped.id().get()
-}
-
-fn focused_title(f: &mut Fixture) -> Option<String> {
-    let KeyboardFocus::Layout { surface } = f.niri().keyboard_focus.clone() else {
-        panic!("keyboard focus must be on the layout");
-    };
-    let (mapped, _) = f.niri().layout.find_window_and_output(&surface?)?;
-    Some(title(mapped))
 }
 
 fn urgent_titles(f: &mut Fixture) -> Vec<String> {
     let windows = f.niri().layout.windows();
     let mut titles: Vec<_> = windows
         .filter(|(_, mapped)| mapped.is_urgent())
-        .map(|(_, mapped)| title(mapped))
+        .map(|(_, mapped)| window_title(mapped))
         .collect();
     titles.sort();
     titles
@@ -130,7 +120,7 @@ fn any_change_of_keyboard_focus_takes_the_window_out_of_the_order() {
 }
 
 fn layout_focus_title(f: &mut Fixture) -> Option<String> {
-    f.niri().layout.focus().map(title)
+    f.niri().layout.focus().map(window_title)
 }
 
 #[test]

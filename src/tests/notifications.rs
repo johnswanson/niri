@@ -6,7 +6,6 @@ use niri_config::{Action, Config, PopupPosition};
 use smithay::backend::input::InputTime;
 use smithay::utils::Point;
 use smithay::wayland::xdg_activation::XdgActivationToken;
-use wayland_client::protocol::wl_pointer;
 
 use super::*;
 use crate::notifications::core::{CloseReason, Notification, Timeout};
@@ -479,17 +478,9 @@ fn with_default_action(notification: Notification) -> Notification {
 const IN_FIRST_POPUP: (u32, u32) = (1800, 20);
 
 /// Presses and releases the left mouse button at this point of a 1920 × 1080 output.
-fn click(f: &mut Fixture, (x, y): (u32, u32)) {
+fn click(f: &mut Fixture, position: (u32, u32)) {
     let id = f.add_client();
-    let pointer = f.client(id).state.virtual_pointer();
-    pointer.motion_absolute(0, x, y, 1920, 1080);
-    pointer.frame();
-    // BTN_LEFT.
-    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
-    pointer.frame();
-    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
-    pointer.frame();
-    f.roundtrip(id);
+    helpers::click(f, id, position, (1920, 1080));
     // Let the keyboard focus follow the layout.
     f.dispatch();
 }

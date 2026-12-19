@@ -1,13 +1,11 @@
 use client::ClientId;
 use insta::assert_snapshot;
 use niri_config::{Action, Config, WorkspaceReference};
-use smithay::backend::input::InputTime;
 use smithay::utils::Point;
-use wayland_client::protocol::wl_pointer;
 use wayland_client::protocol::wl_surface::WlSurface;
 
+use super::helpers::{click, do_action, focused_title, open_window};
 use super::*;
-use crate::niri::KeyboardFocus;
 
 // Sets up three outputs:
 //
@@ -48,15 +46,15 @@ fn set_up(extra_config: &str) -> (Fixture, ClientId, WlSurface) {
     let id = f.add_client();
 
     f.niri_focus_output(3);
-    open_window(&mut f, id, "narrow", 100);
+    open_window(&mut f, id, "narrow", (100, 100), |_| ());
     // Each column is as wide as its window, so the second column starts at x = 148. This window
     // reaches into the right third of the output, where the Drawer is when it is on this output.
-    open_window(&mut f, id, "wide", 1400);
+    open_window(&mut f, id, "wide", (1400, 100), |_| ());
     do_action(&mut f, Action::FocusColumnLeft);
 
     f.niri_focus_output(1);
-    open_window(&mut f, id, "first", 100);
-    let second = open_window(&mut f, id, "second", 100);
+    open_window(&mut f, id, "first", (100, 100), |_| ());
+    let second = open_window(&mut f, id, "second", (100, 100), |_| ());
 
     do_action(&mut f, Action::MoveWindowToDrawer);
     do_action(&mut f, Action::FocusDrawerToggle);
@@ -67,35 +65,6 @@ fn set_up(extra_config: &str) -> (Fixture, ClientId, WlSurface) {
     assert_drawer_has_focus_on_output(&mut f, 1);
 
     (f, id, second)
-}
-
-fn open_window(f: &mut Fixture, id: ClientId, title: &str, width: u16) -> WlSurface {
-    let window = f.client(id).create_window();
-    let surface = window.surface.clone();
-    window.set_title(title);
-    window.commit();
-    f.roundtrip(id);
-
-    let window = f.client(id).window(&surface);
-    window.attach_new_buffer();
-    window.set_size(width, 100);
-    window.ack_last_and_commit();
-    f.double_roundtrip(id);
-
-    surface
-}
-
-fn do_action(f: &mut Fixture, action: Action) {
-    f.niri_state().do_action(action, false, InputTime::now());
-}
-
-fn focused_title(f: &mut Fixture) -> Option<String> {
-    let KeyboardFocus::Layout { surface } = f.niri().keyboard_focus.clone() else {
-        panic!("keyboard focus must be on the layout");
-    };
-    let surface = surface?;
-    let (mapped, _) = f.niri().layout.find_window_and_output(&surface)?;
-    crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone())
 }
 
 fn active_workspace_idx(f: &mut Fixture, output: u8) -> usize {
@@ -262,16 +231,6 @@ fn move_pointer(f: &mut Fixture, id: ClientId, x: u32, y: u32) {
     f.double_roundtrip(id);
 }
 
-fn click(f: &mut Fixture, id: ClientId, x: u32, y: u32) {
-    move_pointer(f, id, x, y);
-    let pointer = f.client(id).state.virtual_pointer();
-    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
-    pointer.frame();
-    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
-    pointer.frame();
-    f.double_roundtrip(id);
-}
-
 const FOCUS_FOLLOWS_MOUSE: &str = "input { focus-follows-mouse; }";
 
 #[test]
@@ -287,7 +246,7 @@ fn click_on_an_empty_part_of_another_output_moves_the_focused_drawer_there() {
     let (mut f, id, _second) = set_up("");
 
     // Output 2 has no windows.
-    click(&mut f, id, 2000, 400);
+    click(&mut f, id, (2000, 400), (3200, 2160));
     assert_drawer_has_focus_on_output(&mut f, 2);
 }
 
@@ -296,7 +255,7 @@ fn click_on_a_workspace_window_of_another_output_moves_the_drawer_and_focuses_th
     let (mut f, id, _second) = set_up("");
 
     // "narrow" is 100 × 100 at the top-left corner of the first column of output 3.
-    click(&mut f, id, 60, 1080 + 60);
+    click(&mut f, id, (60, 1080 + 60), (3200, 2160));
 
     let layout = &f.niri().layout;
     assert_eq!(

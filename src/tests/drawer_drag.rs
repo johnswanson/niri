@@ -1,10 +1,10 @@
 use client::ClientId;
 use niri_config::Action;
-use smithay::backend::input::InputTime;
 use smithay::input::pointer::{Focus, GrabStartData as PointerGrabStartData};
 use smithay::utils::SERIAL_COUNTER;
 use wayland_client::protocol::wl_pointer;
 
+use super::helpers::{do_action, titles};
 use super::*;
 use crate::input::move_grab::MoveGrab;
 use crate::input::AnyStartData;
@@ -44,18 +44,6 @@ fn set_up() -> (Fixture, ClientId) {
     assert_eq!(workspace_titles(&mut f), ["on-workspace"]);
 
     (f, id)
-}
-
-fn do_action(f: &mut Fixture, action: Action) {
-    f.niri_state().do_action(action, false, InputTime::now());
-}
-
-fn titles<'a>(windows: impl Iterator<Item = &'a crate::window::Mapped>) -> Vec<String> {
-    windows
-        .map(|mapped| {
-            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone()).unwrap()
-        })
-        .collect()
 }
 
 fn drawer_titles(f: &mut Fixture) -> Vec<String> {
