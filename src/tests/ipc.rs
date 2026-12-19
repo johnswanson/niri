@@ -195,3 +195,22 @@ fn drawer_actions_run_through_the_ipc_action_request() {
     );
     assert!(!windows(&mut f)[0].is_in_drawer);
 }
+
+#[test]
+fn focus_urgent_window_runs_through_the_ipc_action_request() {
+    let mut f = set_up();
+    let id = windows(&mut f)[0].id;
+
+    ipc_action(&mut f, niri_ipc::Action::MoveWindowToDrawer { id: None });
+    ipc_action(&mut f, niri_ipc::Action::SetWindowUrgent { id });
+    let window = &windows(&mut f)[0];
+    assert!(window.is_urgent);
+    assert!(!window.is_focused);
+    assert!(!is_drawer_open(&mut f));
+
+    ipc_action(&mut f, niri_ipc::Action::FocusUrgentWindow {});
+    let window = &windows(&mut f)[0];
+    assert!(window.is_focused);
+    assert!(!window.is_urgent);
+    assert!(is_drawer_open(&mut f));
+}
