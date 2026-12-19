@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use anyhow::Context as _;
 use calloop::LoopHandle;
 use futures_util::StreamExt as _;
@@ -218,7 +220,7 @@ impl DBusServers {
 /// Returns `None`, after a warning, if the server cannot start: for example, when another
 /// notification daemon owns the name.
 ///
-/// Niri's notification state gets a hook that emits the closed signal. The hook keeps the
+/// Niri's notification state gets hooks that emit the signals. The hooks keep the
 /// connection alive, so dropping the returned connection alone does not release the name.
 pub(crate) fn start_notifications(
     event_loop: &LoopHandle<'static, State>,
@@ -239,8 +241,13 @@ pub(crate) fn start_notifications(
         Ok(iface) => {
             event_loop.insert_idle(move |state| {
                 let notifications = &mut state.niri.notifications;
+                let iface = Rc::new(iface);
+                let iface_ = iface.clone();
                 notifications.set_on_closed(move |id, reason| {
-                    freedesktop_notifications::emit_closed(&iface, id, reason);
+                    freedesktop_notifications::emit_closed(&iface_, id, reason);
+                });
+                notifications.set_on_default_action(move |id, token| {
+                    freedesktop_notifications::emit_default_action_invoked(&iface, id, token);
                 });
             });
         }

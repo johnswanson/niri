@@ -8,7 +8,8 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 /// What the server tells apps it supports.
 ///
-/// Markup, actions, icons, sounds, and persistence are absent because niri does none of them.
+/// Markup, icons, sounds, and persistence are absent because niri does none of them. Actions are
+/// absent because niri shows no action buttons: it invokes only the default action, on a click.
 pub const CAPABILITIES: &[&str] = &["body"];
 
 /// Distance between the popups and the edges of the area they are placed in, in logical pixels.

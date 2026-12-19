@@ -8,9 +8,9 @@ use pangocairo::cairo::{self, ImageSurface};
 use pangocairo::pango::{self, AttrInt, AttrList, EllipsizeMode, FontDescription, WrapMode};
 use smithay::backend::renderer::element::Kind;
 use smithay::reexports::gbm::Format as Fourcc;
-use smithay::utils::{Logical, Rectangle, Transform};
+use smithay::utils::{Logical, Point, Rectangle, Transform};
 
-use super::core::{place_popups, Popup};
+use super::core::{place_popups, popup_at, Popup};
 use crate::render_helpers::memory::MemoryBuffer;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
@@ -54,29 +54,14 @@ impl PopupRenderer {
         let _span = tracy_client::span!("PopupRenderer::render");
 
         let mut cache = self.buffers.borrow_mut();
-        let scale_key = NotNan::new(scale).unwrap();
 
         let mut ids = Vec::new();
         let mut buffers = Vec::new();
         for popup in popups {
             ids.push(popup.id);
 
-            let key = (popup.id, scale_key);
-            if cache
-                .get(&key)
-                .is_some_and(|c| c.summary != popup.summary || c.body != popup.body)
-            {
-                cache.remove(&key);
-            }
-            let cached = cache.entry(key).or_insert_with(|| CachedBuffer {
-                summary: popup.summary.clone(),
-                body: popup.body.clone(),
-                buffer: draw_popup(&popup.summary, &popup.body, scale)
-                    .map_err(|err| warn!("error drawing notification popup: {err:?}"))
-                    .ok(),
-            });
-            if let Some(buffer) = &cached.buffer {
-                buffers.push(buffer.clone());
+            if let Some(buffer) = cached_buffer(&mut cache, popup, scale) {
+                buffers.push(buffer);
             }
         }
         cache.retain(|(id, _), _| ids.contains(id));
@@ -106,6 +91,54 @@ impl PopupRenderer {
             push(PrimaryGpuTextureRenderElement(elem));
         }
     }
+}
+
+impl PopupRenderer {
+    /// Finds the popup that is drawn at `pos`, when [`Self::render`] gets the same `scale`,
+    /// `area`, and `popups`. Returns its id.
+    pub fn popup_under<'a>(
+        &self,
+        scale: f64,
+        area: Rectangle<f64, Logical>,
+        popups: impl Iterator<Item = &'a Popup>,
+        pos: Point<f64, Logical>,
+    ) -> Option<u32> {
+        let mut cache = self.buffers.borrow_mut();
+
+        // As in render(), a popup that cannot be drawn takes no room.
+        let (ids, sizes): (Vec<_>, Vec<_>) = popups
+            .filter_map(|popup| {
+                let buffer = cached_buffer(&mut cache, popup, scale)?;
+                Some((popup.id, buffer.logical_size()))
+            })
+            .unzip();
+
+        popup_at(area, &sizes, pos).map(|idx| ids[idx])
+    }
+}
+
+/// Returns the drawing of `popup` at this scale: from the cache when the text is the same, drawn
+/// anew otherwise.
+fn cached_buffer(
+    cache: &mut HashMap<(u32, NotNan<f64>), CachedBuffer>,
+    popup: &Popup,
+    scale: f64,
+) -> Option<MemoryBuffer> {
+    let key = (popup.id, NotNan::new(scale).unwrap());
+    if cache
+        .get(&key)
+        .is_some_and(|c| c.summary != popup.summary || c.body != popup.body)
+    {
+        cache.remove(&key);
+    }
+    let cached = cache.entry(key).or_insert_with(|| CachedBuffer {
+        summary: popup.summary.clone(),
+        body: popup.body.clone(),
+        buffer: draw_popup(&popup.summary, &popup.body, scale)
+            .map_err(|err| warn!("error drawing notification popup: {err:?}"))
+            .ok(),
+    });
+    cached.buffer.clone()
 }
 
 /// Draws one popup: the summary in bold, then the body, both as plain text.

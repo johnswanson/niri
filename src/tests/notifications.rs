@@ -3,7 +3,11 @@ use std::rc::Rc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use niri_config::Config;
+use niri_config::{Action, Config};
+use smithay::backend::input::InputTime;
+use smithay::utils::Point;
+use smithay::wayland::xdg_activation::XdgActivationToken;
+use wayland_client::protocol::wl_pointer;
 
 use super::*;
 use crate::notifications::core::{CloseReason, Notification, Timeout};
@@ -185,17 +189,12 @@ fn config_reload_applies_max_visible() {
     assert_eq!(popup_summaries(&mut f), ["a", "b", "c"]);
 }
 
-/// Checks the D-Bus layer against the real session bus, with `gdbus` as the app.
-///
-/// Ignored because it owns `org.freedesktop.Notifications` on the session bus for a moment, and
-/// fails when a notification daemon is running. Run it by hand:
-///
-/// ```sh
-/// cargo test --lib tests::notifications::session_bus -- --ignored
-/// ```
-#[cfg(feature = "dbus")]
 /// Opens a window with this app id. It gets the focus.
 fn open_window(f: &mut Fixture, app_id: &str) {
+    open_window_of_size(f, app_id, (100, 100));
+}
+
+fn open_window_of_size(f: &mut Fixture, app_id: &str, (width, height): (u16, u16)) {
     let id = f.add_client();
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
@@ -205,7 +204,7 @@ fn open_window(f: &mut Fixture, app_id: &str) {
 
     let window = f.client(id).window(&surface);
     window.attach_new_buffer();
-    window.set_size(100, 100);
+    window.set_size(width, height);
     window.ack_last_and_commit();
     f.double_roundtrip(id);
 }
@@ -341,6 +340,179 @@ fn notification_is_matched_by_the_process_of_its_sender() {
     );
 }
 
+/// Records what niri would tell the apps about invoked default actions: the id of the
+/// notification and the activation token.
+fn record_default_actions(f: &mut Fixture) -> Rc<RefCell<Vec<(u32, String)>>> {
+    let invoked = Rc::new(RefCell::new(Vec::new()));
+    let record = invoked.clone();
+    f.niri()
+        .notifications
+        .set_on_default_action(move |id, token| record.borrow_mut().push((id, token.to_owned())));
+    invoked
+}
+
+fn with_default_action(notification: Notification) -> Notification {
+    Notification {
+        has_default_action: true,
+        ..notification
+    }
+}
+
+/// A point inside the first popup on a 1920 × 1080 output: popups are in the top right corner.
+const IN_FIRST_POPUP: (u32, u32) = (1800, 20);
+
+/// Presses and releases the left mouse button at this point of a 1920 × 1080 output.
+fn click(f: &mut Fixture, (x, y): (u32, u32)) {
+    let id = f.add_client();
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, x, y, 1920, 1080);
+    pointer.frame();
+    // BTN_LEFT.
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    pointer.frame();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
+    pointer.frame();
+    f.roundtrip(id);
+    // Let the keyboard focus follow the layout.
+    f.dispatch();
+}
+
+#[test]
+fn click_on_popup_focuses_its_window_invokes_the_default_action_and_dismisses() {
+    let mut f = set_up_windows();
+    let closed = record_closed(&mut f);
+    let invoked = record_default_actions(&mut f);
+    let id = f
+        .niri_state()
+        .notify(with_default_action(with_desktop_entry("mail")));
+    f.niri_state().notify(notification("other"));
+
+    click(&mut f, IN_FIRST_POPUP);
+
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["mail"]);
+    assert_eq!(popup_summaries(&mut f), ["other"]);
+    assert_eq!(*closed.borrow(), [(id, CloseReason::Dismissed)]);
+
+    // The app gets a token that niri accepts for activating a window.
+    let invoked = invoked.borrow();
+    assert_eq!(invoked.len(), 1);
+    assert_eq!(invoked[0].0, id);
+    let token = XdgActivationToken::from(invoked[0].1.clone());
+    assert!(f.niri().activation_state.data_for_token(&token).is_some());
+}
+
+#[test]
+fn click_on_popup_without_a_window_invokes_the_default_action_and_dismisses() {
+    let mut f = set_up_windows();
+    let closed = record_closed(&mut f);
+    let invoked = record_default_actions(&mut f);
+    let id = f
+        .niri_state()
+        .notify(with_default_action(notification("hello")));
+
+    click(&mut f, IN_FIRST_POPUP);
+
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["editor"]);
+    assert_eq!(popup_summaries(&mut f), [""; 0]);
+    assert_eq!(*closed.borrow(), [(id, CloseReason::Dismissed)]);
+    assert_eq!(invoked.borrow().len(), 1);
+    assert_eq!(invoked.borrow()[0].0, id);
+}
+
+#[test]
+fn click_on_popup_without_a_default_action_invokes_none() {
+    let mut f = set_up_windows();
+    let closed = record_closed(&mut f);
+    let invoked = record_default_actions(&mut f);
+    let id = f.niri_state().notify(with_desktop_entry("mail"));
+
+    click(&mut f, IN_FIRST_POPUP);
+
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["mail"]);
+    assert_eq!(*closed.borrow(), [(id, CloseReason::Dismissed)]);
+    assert_eq!(*invoked.borrow(), []);
+}
+
+#[test]
+fn click_outside_the_popups_leaves_them() {
+    let mut f = set_up_windows();
+    let closed = record_closed(&mut f);
+    let invoked = record_default_actions(&mut f);
+    f.niri_state()
+        .notify(with_default_action(with_desktop_entry("mail")));
+
+    // Left of the popup, in the margin above it, and far below it.
+    for point in [(1500, 20), (1800, 3), (1800, 900)] {
+        click(&mut f, point);
+    }
+
+    assert_eq!(popup_summaries(&mut f), ["hello"]);
+    assert_eq!(*closed.borrow(), []);
+    assert_eq!(*invoked.borrow(), []);
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["editor"]);
+}
+
+#[test]
+fn popup_keeps_the_pointer_from_the_window_under_it() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    // The window covers the corner with the popups.
+    open_window_of_size(&mut f, "editor", (1920, 1080));
+    f.niri_complete_animations();
+
+    let in_popup = Point::from((1800., 20.));
+    let beside_popup = Point::from((1500., 20.));
+    assert!(f.niri().window_under(in_popup).is_some());
+    assert!(f.niri().contents_under(in_popup).window.is_some());
+
+    f.niri_state().notify(notification("hello"));
+
+    assert!(f.niri().window_under(in_popup).is_none());
+    let contents = f.niri().contents_under(in_popup);
+    assert!(contents.window.is_none());
+    assert!(contents.surface.is_none());
+    // Beside the popup, the window is still there.
+    assert!(f.niri().window_under(beside_popup).is_some());
+    assert!(f.niri().contents_under(beside_popup).window.is_some());
+}
+
+#[test]
+fn dismiss_action_removes_the_popups_and_the_queue() {
+    let mut config = Config::default();
+    config.notifications.max_visible = 2;
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let closed = record_closed(&mut f);
+    let invoked = record_default_actions(&mut f);
+
+    let ids = ["a", "b", "c"].map(|summary| {
+        f.niri_state()
+            .notify(with_default_action(notification(summary)))
+    });
+    assert_eq!(popup_summaries(&mut f), ["a", "b"]);
+
+    f.niri_state()
+        .do_action(Action::DismissNotifications, false, InputTime::now());
+
+    assert_eq!(popup_summaries(&mut f), [""; 0]);
+    assert_eq!(*closed.borrow(), ids.map(|id| (id, CloseReason::Dismissed)));
+    assert_eq!(*invoked.borrow(), []);
+
+    // The queue is empty: nothing shows later.
+    f.niri_state().close_notification(ids[2]);
+    assert_eq!(popup_summaries(&mut f), [""; 0]);
+    assert_eq!(closed.borrow().len(), 3);
+}
+
+/// Checks the D-Bus layer against the real session bus, with `gdbus` as the app.
+///
+/// Ignored because it owns `org.freedesktop.Notifications` on the session bus for a moment, and
+/// fails when a notification daemon is running. Run it by hand:
+///
+/// ```sh
+/// cargo test --lib tests::notifications::session_bus -- --ignored
+/// ```
+#[cfg(feature = "dbus")]
 #[test]
 #[ignore = "owns org.freedesktop.Notifications on the session bus"]
 fn session_bus() {
@@ -396,21 +568,26 @@ fn session_bus() {
     let conn = start_notifications(&event_loop, &on).expect("the server must start");
     assert!(has_owner());
 
-    // Someone on the bus listens for the closed signal.
+    // Someone on the bus listens for the signals: each is recorded as its name, the id of the
+    // notification, and the rest of its arguments.
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface(NAME)
         .unwrap()
-        .member("NotificationClosed")
-        .unwrap()
         .build();
     let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &observer, None).unwrap();
     let listener = thread::spawn(move || {
-        let closed = signals.take(2).map(|msg| {
+        let signals = signals.take(5).map(|msg| {
             let msg = msg.unwrap();
-            msg.body().deserialize::<(u32, u32)>().unwrap()
+            let member = msg.header().member().unwrap().to_string();
+            let body = msg.body();
+            let (id, rest) = match body.deserialize::<(u32, u32)>() {
+                Ok((id, reason)) => (id, reason.to_string()),
+                Err(_) => body.deserialize::<(u32, String)>().unwrap(),
+            };
+            (member, id, rest)
         });
-        closed.collect::<Vec<_>>()
+        signals.collect::<Vec<_>>()
     });
 
     // An app makes the standard calls while niri's loop runs.
@@ -470,16 +647,61 @@ fn session_bus() {
         // Closing an id that is not in use is not an error.
         call("CloseNotification", &["12345"]);
 
-        [capabilities, information, first, replaced, short, to_close].map(|reply| reply.to_owned())
+        // A notification with a default action and one without, for the user to click.
+        let actions = "['open', 'Open', 'default', 'Show']";
+        let with_action = call(
+            "Notify",
+            &["app", "0", "", "With action", "", actions, "{}", "-1"],
+        );
+        let without_action = call(
+            "Notify",
+            &[
+                "app",
+                "0",
+                "",
+                "No action",
+                "",
+                "['open', 'Open']",
+                "{}",
+                "-1",
+            ],
+        );
+
+        [
+            capabilities,
+            information,
+            first,
+            replaced,
+            short,
+            to_close,
+            with_action,
+            without_action,
+        ]
+        .map(|reply| reply.to_owned())
     });
     let start = std::time::Instant::now();
+    let mut clicked = false;
     while !(app.is_finished() && listener.is_finished()) {
         assert!(start.elapsed() < Duration::from_secs(20), "timed out");
         f.state.server.dispatch();
         sleep(Duration::from_millis(5));
+
+        // Once the app is done, the user clicks the last two popups.
+        if app.is_finished() && !clicked {
+            clicked = true;
+            f.state.server.dispatch();
+            let popups: Vec<_> = f.niri().notifications.core.popups().cloned().collect();
+            let id_of = |summary: &str| {
+                let popup = popups.iter().find(|popup| popup.summary == summary);
+                popup.unwrap().id
+            };
+            f.niri_state().click_notification(id_of("No action"));
+            f.niri_state().click_notification(id_of("With action"));
+        }
     }
-    let [capabilities, information, first, replaced, short, to_close] = app.join().unwrap();
-    let closed = listener.join().unwrap();
+    let [capabilities, information, first, replaced, short, to_close, with_action, without_action] =
+        app.join().unwrap();
+    let signals = listener.join().unwrap();
 
     assert_eq!(capabilities, "(['body'],)");
     let version = crate::utils::version();
@@ -500,7 +722,22 @@ fn session_bus() {
         let id = reply.trim_start_matches("(uint32 ").trim_end_matches(",)");
         id.parse().unwrap()
     };
-    assert_eq!(closed, [(id(&short), 1), (id(&to_close), 3)]);
+    let closed = |reply: &str, reason: u32| {
+        let name = "NotificationClosed".to_owned();
+        (name, id(reply), reason.to_string())
+    };
+    assert_eq!(signals[0], closed(&short, 1));
+    assert_eq!(signals[1], closed(&to_close, 3));
+
+    // A click without a default action only dismisses: reason 2. A click with one sends the
+    // token, then the action, then dismisses.
+    assert_eq!(signals[2], closed(&without_action, 2));
+    assert_eq!(signals[3].0, "ActivationToken");
+    assert_eq!(signals[3].1, id(&with_action));
+    let token = XdgActivationToken::from(signals[3].2.clone());
+    assert!(f.niri().activation_state.data_for_token(&token).is_some());
+    let invoked = ("ActionInvoked".to_owned(), id(&with_action), "default");
+    assert_eq!(signals[4], (invoked.0, invoked.1, invoked.2.to_owned()));
 
     // The name goes back when niri lets go of the connection. The closed-signal hook in niri's
     // state holds it too.
