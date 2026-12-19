@@ -556,3 +556,31 @@ fn window_held_at_the_edge_of_the_drawer_scrolls_the_drawer_columns() {
     );
     assert_eq!(workspace_view_pos(&layout), workspace_before);
 }
+
+#[test]
+fn dialog_of_a_drawer_window_cannot_be_dragged_out_of_the_drawer() {
+    let mut layout = two_in_open_drawer_one_on_workspace();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AddWindowNextTo {
+                params: TestWindowParams {
+                    parent_id: Some(1),
+                    is_floating: true,
+                    ..TestWindowParams::new(4)
+                },
+                next_to_id: 1,
+            },
+            Op::Communicate(4),
+        ],
+    );
+    assert!(layout.drawer().has_window(&4));
+    assert!(layout.window_holder(&4).unwrap().is_floating(&4));
+
+    // The dialog is centered on window 1, which is centered on (804, 360).
+    check_ops_on_layout(&mut layout, drag_and_drop(4, (804., 360.), (100., 360.)));
+
+    assert!(layout.drawer().has_window(&4));
+    assert!(layout.window_holder(&4).unwrap().is_floating(&4));
+    assert_eq!(workspace_columns(&layout), [[3]]);
+}
