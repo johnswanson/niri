@@ -55,6 +55,17 @@ layer-rule {
 }
 ```
 
+<sup>Since: next release</sup>
+Niri's own [notification popups](./Configuration:-Notifications.md#block-out-from) appear in screencasts by default.
+To hide them, set `block-out-from` in the `notifications {}` section:
+
+```kdl
+// Block out niri's notification popups from screencasts.
+notifications {
+    block-out-from "screencast"
+}
+```
+
 Check [the corresponding wiki section](./Configuration:-Window-Rules.md#block-out-from) for more details and examples.
 
 ### Dynamic screencast target

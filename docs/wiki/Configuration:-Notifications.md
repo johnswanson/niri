@@ -3,7 +3,7 @@
 <sup>Since: next release</sup>
 
 Niri is the desktop notification server: it owns the `org.freedesktop.Notifications` name on the session D-Bus and draws the notification popups itself.
-A popup shows the summary and the body of a notification in the top right corner of the focused output, above windows.
+A popup shows the summary and the body of a notification in a corner of the focused output, above windows.
 Popups are not shown on the lock screen.
 
 Here is the `notifications {}` section with its default values:
@@ -13,6 +13,17 @@ notifications {
     // off
     default-timeout-ms 5000
     max-visible 5
+    position "top-right"
+    opacity 1.0
+
+    background-effect {
+        // xray true
+        // blur true
+        // noise 0.05
+        // saturation 3
+    }
+
+    // block-out-from "screencast"
 }
 ```
 
@@ -82,3 +93,96 @@ notifications {
 
 When a config reload raises the limit, queued notifications show right away.
 When it lowers the limit, the popups on screen stay, and the queue waits until their number is below the new limit.
+
+### `position`
+
+The corner of the focused output where popups show: `"top-left"`, `"top-right"`, `"bottom-left"`, or `"bottom-right"`.
+
+Popups stay inside the working area: the part of the output that bars and other layer-shell surfaces with an exclusive zone leave free.
+The first popup is the one nearest the corner.
+In a top corner the next popups stack downward, and in a bottom corner they stack upward.
+
+```kdl
+notifications {
+    position "bottom-right"
+}
+```
+
+### `opacity`
+
+The opacity of popups, from 0 (invisible) to 1 (opaque).
+It applies to the whole popup: the background, the border, and the text.
+
+```kdl
+notifications {
+    opacity 0.9
+}
+```
+
+### `background-effect`
+
+What niri draws behind popups.
+The effect shows through a popup only when `opacity` is below 1.
+
+The block takes the same properties as the [`background-effect`](./Configuration:-Window-Rules.md#background-effect) window rule:
+
+- `blur`: set to `true` to blur the background behind popups.
+- `xray`: set to `false` to blur the windows under a popup.
+With an effect on and `xray` unset, niri uses the cheaper xray effect, which shows only the wallpaper behind a popup, see [the window effects page](./Window-Effects.md#xray).
+- `noise`: amount of pixel noise added to the background.
+- `saturation`: color saturation of the background.
+
+The global [`blur {}`](./Configuration:-Miscellaneous.md#blur) section sets the strength of the blur.
+
+```kdl
+// Translucent popups that blur the windows under them.
+notifications {
+    opacity 0.8
+
+    background-effect {
+        blur true
+        xray false
+    }
+}
+```
+
+### `block-out-from`
+
+By default, popups appear in screencasts and screenshots like everything else on screen.
+Set `block-out-from` to keep the text of your notifications out of them.
+It takes the same values as the [`block-out-from`](./Configuration:-Window-Rules.md#block-out-from) window rule.
+
+To hide popups from screencasts, set `block-out-from "screencast"`.
+A screencast then shows a solid black rectangle in place of each popup.
+Screenshots still show the popups.
+
+```kdl
+// Hide notification popups from screencasts.
+notifications {
+    block-out-from "screencast"
+}
+```
+
+Add `kind="hide"` to leave popups out of the screencast with no rectangle in their place:
+
+```kdl
+notifications {
+    block-out-from "screencast" kind="hide"
+}
+```
+
+To block popups out of every kind of screen capture, set `block-out-from "screen-capture"`.
+This covers screencasts, third-party screenshot tools, and niri's automatic screenshot actions, such as `screenshot-screen`.
+The interactive screenshot UI still shows the popups, as it does for a window with this rule: see the [window rule](./Configuration:-Window-Rules.md#block-out-from) for the reasoning.
+
+```kdl
+notifications {
+    block-out-from "screen-capture"
+}
+```
+
+To check the result on your own screen, use the [`preview-render`](./Configuration:-Debug-Options.md#preview-render) debug option.
+
+### Config reload
+
+A change of `position`, `opacity`, `background-effect`, or `block-out-from` applies to the popups on screen as soon as niri reloads the config.
