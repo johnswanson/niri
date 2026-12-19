@@ -11,6 +11,7 @@ mod binds;
 mod floating;
 mod fullscreen;
 mod layer_shell;
+mod notifications;
 mod pointer_warping;
 mod remove_output;
 mod transactions;

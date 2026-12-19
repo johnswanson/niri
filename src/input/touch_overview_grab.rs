@@ -14,9 +14,9 @@ use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 
 use crate::input::AnyStartData;
-use crate::layout::workspace::{Workspace, WorkspaceId};
+use crate::layout::holder::HolderRef;
+use crate::layout::workspace::WorkspaceId;
 use crate::niri::State;
-use crate::window::Mapped;
 
 // When the touch is stationary for this much time, it becomes an interactive move.
 const INTERACTIVE_MOVE_THRESHOLD: Duration = Duration::from_millis(500);
@@ -186,19 +186,24 @@ impl TouchOverviewGrab {
                 if self.window.is_some() || self.workspace_matched_narrow {
                     // When activating a window, we want to activate the window's current
                     // workspace. Otherwise, find the workspace that we tapped on.
-                    let ws_matches = |ws: &Workspace<Mapped>| {
-                        if let Some(window) = &self.window {
-                            ws.has_window(window)
-                        } else if let Some(ws_id) = self.workspace_id {
-                            ws.id() == ws_id
-                        } else {
-                            false
-                        }
+                    let found = if let Some(window) = &self.window {
+                        layout.window_holder(window).map(|holder| match holder {
+                            HolderRef::Workspace {
+                                monitor,
+                                workspace_idx,
+                                ..
+                            } => (monitor, workspace_idx),
+                        })
+                    } else if let Some(ws_id) = self.workspace_id {
+                        layout
+                            .workspaces()
+                            .find(|(_, _, ws)| ws.id() == ws_id)
+                            .map(|(mon, ws_idx, _)| (mon, ws_idx))
+                    } else {
+                        None
                     };
 
-                    let ws_idx = if let Some((Some(mon), ws_idx, _)) =
-                        layout.workspaces().find(|(_, _, ws)| ws_matches(ws))
-                    {
+                    let ws_idx = if let Some((Some(mon), ws_idx)) = found {
                         // The workspace could've moved to a different output in the meantime.
                         (*mon.output() == self.output).then_some(ws_idx)
                     } else {

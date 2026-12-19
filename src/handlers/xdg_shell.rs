@@ -1325,7 +1325,9 @@ impl State {
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = self.niri.layout.popup_target_rect(window, ime);
+        let Some(mut target) = self.niri.layout.popup_target_rect(window, ime) else {
+            return;
+        };
         target.loc -= get_popup_toplevel_coords(popup).to_f64();
 
         let geo_off = window.geometry().loc.to_f64();

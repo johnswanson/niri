@@ -161,6 +161,7 @@ use crate::layout::{
     HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
 };
 use crate::niri_render_elements;
+use crate::notifications::NotificationState;
 use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
 use crate::protocols::gamma_control::GammaControlManagerState;
@@ -463,6 +464,7 @@ pub struct Niri {
     pub global_shortcuts_portal_binds: GlobalShortcutsPortalBinds,
 
     pub window_mru_ui: WindowMruUi,
+    pub notifications: NotificationState,
     pub pending_mru_commit: Option<PendingMruCommit>,
 
     pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
@@ -3158,6 +3160,7 @@ impl Niri {
             global_shortcuts_portal_binds: global_shortcuts,
 
             window_mru_ui,
+            notifications: NotificationState::default(),
             pending_mru_commit: None,
 
             pick_window: None,
@@ -5053,12 +5056,24 @@ impl Niri {
         self.window_mru_ui
             .render_output(self, output, ctx.r(), &mut |elem| push(elem.into()));
 
+        // Get monitor elements.
+        let mon = self.layout.monitor_for_output(output).unwrap();
+
+        // Then, the notification popups, on the focused output only. They are drawn after the
+        // lock screen check above, so that they do not show while the session is locked.
+        if self.layout.active_output() == Some(output) {
+            self.notifications.popups.render(
+                ctx.renderer,
+                output.current_scale().fractional_scale(),
+                mon.working_area(),
+                self.notifications.core.popups(),
+                &mut |elem| push(elem.into()),
+            );
+        }
+
         // Don't draw the focus ring on the workspaces while interactively moving above those
         // workspaces, since the interactively-moved window already has a focus ring.
         let focus_ring = !self.layout.interactive_move_is_moving_above_output(output);
-
-        // Get monitor elements.
-        let mon = self.layout.monitor_for_output(output).unwrap();
         let zoom = mon.overview_zoom();
 
         // Get layer-shell elements.
@@ -8023,8 +8038,7 @@ impl Niri {
 
         if let Some(window) = self
             .layout
-            .workspaces_mut()
-            .flat_map(|ws| ws.windows_mut())
+            .held_windows_mut()
             .find(|w| w.id() == pending.id)
         {
             window.set_focus_timestamp(pending.stamp);

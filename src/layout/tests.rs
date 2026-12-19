@@ -1003,56 +1003,15 @@ impl Op {
                 mut params,
                 next_to_id,
             } => {
-                let mut found_next_to = false;
-
-                if let Some(InteractiveMoveState::Moving(move_)) = &layout.interactive_move {
-                    let win_id = move_.tile.window().0.id;
-                    if win_id == params.id {
-                        return;
-                    }
-                    if win_id == next_to_id {
-                        found_next_to = true;
-                    }
-                }
-
-                let mut workspace: Option<&Workspace<_>> = None;
-
-                match &mut layout.monitor_set {
-                    MonitorSet::Normal { monitors, .. } => {
-                        for mon in monitors {
-                            for ws in &mut mon.workspaces {
-                                for win in ws.windows() {
-                                    if win.0.id == params.id {
-                                        return;
-                                    }
-
-                                    if win.0.id == next_to_id {
-                                        found_next_to = true;
-                                        workspace = Some(ws);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    MonitorSet::NoOutputs { workspaces, .. } => {
-                        for ws in workspaces {
-                            for win in ws.windows() {
-                                if win.0.id == params.id {
-                                    return;
-                                }
-
-                                if win.0.id == next_to_id {
-                                    found_next_to = true;
-                                    workspace = Some(ws);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !found_next_to {
+                if layout.has_window(&params.id) || !layout.has_window(&next_to_id) {
                     return;
                 }
+
+                let workspace = layout
+                    .window_holder(&next_to_id)
+                    .map(|holder| match holder {
+                        HolderRef::Workspace { workspace, .. } => workspace,
+                    });
 
                 let width = workspace.and_then(|ws| ws.resolve_default_width(None, false));
 
@@ -1079,56 +1038,14 @@ impl Op {
                 ws_name,
             } => {
                 let ws_name = format!("ws{ws_name}");
-                let mut ws_id = None;
-
-                if let Some(InteractiveMoveState::Moving(move_)) = &layout.interactive_move {
-                    if move_.tile.window().0.id == params.id {
-                        return;
-                    }
+                if layout.has_window(&params.id) {
+                    return;
                 }
 
-                match &mut layout.monitor_set {
-                    MonitorSet::Normal { monitors, .. } => {
-                        for mon in monitors {
-                            for ws in &mut mon.workspaces {
-                                for win in ws.windows() {
-                                    if win.0.id == params.id {
-                                        return;
-                                    }
-                                }
-
-                                if ws
-                                    .name
-                                    .as_ref()
-                                    .is_some_and(|name| name.eq_ignore_ascii_case(&ws_name))
-                                {
-                                    ws_id = Some(ws.id());
-                                }
-                            }
-                        }
-                    }
-                    MonitorSet::NoOutputs { workspaces, .. } => {
-                        for ws in workspaces {
-                            for win in ws.windows() {
-                                if win.0.id == params.id {
-                                    return;
-                                }
-                            }
-
-                            if ws
-                                .name
-                                .as_ref()
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&ws_name))
-                            {
-                                ws_id = Some(ws.id());
-                            }
-                        }
-                    }
-                }
-
-                let Some(ws_id) = ws_id else {
+                let Some((_, ws)) = layout.find_workspace_by_name(&ws_name) else {
                     return;
                 };
+                let ws_id = ws.id();
 
                 if let Some(parent_id) = params.parent_id {
                     if parent_id_causes_loop(layout, params.id, parent_id) {
@@ -1503,38 +1420,9 @@ impl Op {
 
                 let mut update = false;
 
-                if let Some(InteractiveMoveState::Moving(move_)) = &layout.interactive_move {
-                    if move_.tile.window().0.id == id {
-                        move_.tile.window().0.parent_id.set(new_parent_id);
-                        update = true;
-                    }
-                }
-
-                match &mut layout.monitor_set {
-                    MonitorSet::Normal { monitors, .. } => {
-                        'outer: for mon in monitors {
-                            for ws in &mut mon.workspaces {
-                                for win in ws.windows() {
-                                    if win.0.id == id {
-                                        win.0.parent_id.set(new_parent_id);
-                                        update = true;
-                                        break 'outer;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    MonitorSet::NoOutputs { workspaces, .. } => {
-                        'outer: for ws in workspaces {
-                            for win in ws.windows() {
-                                if win.0.id == id {
-                                    win.0.parent_id.set(new_parent_id);
-                                    update = true;
-                                    break 'outer;
-                                }
-                            }
-                        }
-                    }
+                if let Some((_, win)) = layout.windows().find(|(_, win)| win.0.id == id) {
+                    win.0.parent_id.set(new_parent_id);
+                    update = true;
                 }
 
                 if update {
@@ -1552,50 +1440,10 @@ impl Op {
                 }
             }
             Op::Communicate(id) => {
-                let mut update = false;
-
-                if let Some(InteractiveMoveState::Moving(move_)) = &layout.interactive_move {
-                    if move_.tile.window().0.id == id {
-                        if move_.tile.window().communicate() {
-                            update = true;
-                        }
-
-                        if update {
-                            // FIXME: serial.
-                            layout.update_window(&id, None);
-                        }
-                        return;
-                    }
-                }
-
-                match &mut layout.monitor_set {
-                    MonitorSet::Normal { monitors, .. } => {
-                        'outer: for mon in monitors {
-                            for ws in &mut mon.workspaces {
-                                for win in ws.windows() {
-                                    if win.0.id == id {
-                                        if win.communicate() {
-                                            update = true;
-                                        }
-                                        break 'outer;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    MonitorSet::NoOutputs { workspaces, .. } => {
-                        'outer: for ws in workspaces {
-                            for win in ws.windows() {
-                                if win.0.id == id {
-                                    if win.communicate() {
-                                        update = true;
-                                    }
-                                    break 'outer;
-                                }
-                            }
-                        }
-                    }
-                }
+                let update = layout
+                    .windows()
+                    .find(|(_, win)| win.0.id == id)
+                    .is_some_and(|(_, win)| win.communicate());
 
                 if update {
                     // FIXME: serial.
@@ -4943,6 +4791,58 @@ prop_compose! {
             ..Default::default()
         }
     }
+}
+
+#[test]
+fn window_actions_ignore_window_not_in_layout() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+    ]);
+
+    let missing = 2;
+    layout.consume_or_expel_window_left(Some(&missing));
+    layout.consume_or_expel_window_right(Some(&missing));
+    layout.center_window(Some(&missing));
+    layout.toggle_window_width(Some(&missing), true);
+    layout.toggle_window_height(Some(&missing), true);
+    layout.set_window_width(Some(&missing), SizeChange::AdjustFixed(10));
+    layout.set_window_height(Some(&missing), SizeChange::AdjustFixed(10));
+    layout.reset_window_height(Some(&missing));
+    layout.toggle_window_floating(Some(&missing));
+    layout.set_window_floating(Some(&missing), true);
+    layout.move_floating_window(
+        Some(&missing),
+        PositionChange::AdjustFixed(10.),
+        PositionChange::AdjustFixed(10.),
+        false,
+    );
+
+    let output = layout.active_output().unwrap().clone();
+    layout.move_to_workspace(Some(&missing), 1, ActivateWindow::Smart);
+    layout.move_to_output(Some(&missing), &output, None, ActivateWindow::Smart);
+    layout.set_windowed_fullscreen(&missing, true);
+    layout.toggle_windowed_fullscreen(&missing);
+    assert!(!layout.should_trigger_focus_follows_mouse_on(&missing));
+    assert_eq!(layout.popup_target_rect(&missing, false), None);
+
+    // A window that asks to open next to a missing window opens as if it asked for nothing.
+    layout.add_window(
+        TestWindow::new(TestWindowParams::new(3)),
+        AddWindowTarget::NextTo(&missing),
+        None,
+        None,
+        false,
+        false,
+        ActivateWindow::default(),
+    );
+    assert!(layout.has_window(&3));
+
+    layout.verify_invariants();
+    assert!(layout.has_window(&1));
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(3));
 }
 
 proptest! {

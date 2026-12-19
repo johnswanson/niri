@@ -38,6 +38,7 @@ pub mod input;
 pub mod layer_rule;
 pub mod layout;
 pub mod misc;
+pub mod notifications;
 pub mod output;
 pub mod recent_windows;
 pub mod utils;
@@ -55,6 +56,7 @@ pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocu
 pub use crate::layer_rule::LayerRule;
 pub use crate::layout::*;
 pub use crate::misc::*;
+pub use crate::notifications::Notifications;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
@@ -95,6 +97,7 @@ pub struct Config {
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
     pub recent_windows: RecentWindows,
+    pub notifications: Notifications,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +206,7 @@ where
                 "clipboard" => m_merge!(clipboard),
                 "hotkey-overlay" => m_merge!(hotkey_overlay),
                 "config-notification" => m_merge!(config_notification),
+                "notifications" => m_merge!(notifications),
                 "animations" => m_merge!(animations),
                 "blur" => m_merge!(blur),
                 "gestures" => m_merge!(gestures),
@@ -1533,6 +1537,10 @@ mod tests {
             }
             workspace "workspace-2"
             workspace "workspace-3"
+
+            notifications {
+                default-timeout-ms 7000
+            }
 
             recent-windows {
                 off
@@ -3115,6 +3123,10 @@ mod tests {
                         hotkey_overlay_title: None,
                     },
                 ],
+            },
+            notifications: Notifications {
+                off: false,
+                default_timeout_ms: 7000,
             },
         }
         "#);
