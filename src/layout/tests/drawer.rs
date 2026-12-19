@@ -1107,44 +1107,150 @@ fn move_column_to_the_drawer_output_puts_a_drawer_column_on_its_active_workspace
 }
 
 #[test]
-fn window_moves_to_a_workspace_or_output_do_nothing_while_the_drawer_has_focus() {
+fn move_window_to_workspace_takes_the_focused_drawer_window_out_with_focus() {
+    // Each move, and the workspace of output 1 that the window lands on.
     let moves = [
-        Op::MoveWindowToWorkspaceDown(true),
-        Op::MoveWindowToWorkspaceUp(true),
-        Op::MoveWindowToWorkspace {
-            window_id: None,
-            workspace_idx: 1,
-        },
-        // This one left an empty workspace above the active one.
-        Op::MoveWindowToNewWorkspace {
-            ws_name: None,
-            ws_idx: None,
-            below: false,
-            focus: false,
-        },
+        (Op::MoveWindowToWorkspaceDown(true), 1),
+        // The active workspace is the first: the window lands on it.
+        (Op::MoveWindowToWorkspaceUp(true), 0),
+        (
+            Op::MoveWindowToWorkspace {
+                window_id: None,
+                workspace_idx: 1,
+            },
+            1,
+        ),
+        (
+            Op::MoveWindowToNewWorkspace {
+                ws_name: None,
+                ws_idx: None,
+                below: true,
+                focus: true,
+            },
+            1,
+        ),
+        (
+            Op::MoveWindowToNewWorkspace {
+                ws_name: None,
+                ws_idx: None,
+                below: false,
+                focus: true,
+            },
+            0,
+        ),
+    ];
+
+    for (op, workspace_idx) in moves {
+        let mut layout = focused_drawer_and_two_outputs();
+        let name = format!("{op:?}");
+
+        check_ops_on_layout(&mut layout, [op]);
+
+        assert_eq!(drawer_window_ids(&layout), [1], "{name}");
+        assert_eq!(
+            workspace_of(&layout, 2),
+            Some(("output1".to_owned(), workspace_idx)),
+            "{name}"
+        );
+        assert!(!layout.drawer_has_focus(), "{name}");
+        assert_eq!(focused_id(&layout), Some(2), "{name}");
+        assert_eq!(active_workspace_idx(&layout), workspace_idx, "{name}");
+    }
+}
+
+#[test]
+fn move_window_to_workspace_without_focus_leaves_focus_in_the_drawer() {
+    let moves = [
+        Op::MoveWindowToWorkspaceDown(false),
         Op::MoveWindowToNewWorkspace {
             ws_name: None,
             ws_idx: None,
             below: true,
-            focus: true,
-        },
-        Op::MoveWindowToOutput {
-            window_id: None,
-            output_id: 2,
-            target_ws_idx: None,
+            focus: false,
         },
     ];
 
     for op in moves {
         let mut layout = focused_drawer_and_two_outputs();
-        let workspace_count = layout.workspaces().count();
+        let name = format!("{op:?}");
 
         check_ops_on_layout(&mut layout, [op]);
 
-        assert_eq!(drawer_window_ids(&layout), [1, 2]);
-        assert_eq!(focused_id(&layout), Some(2));
-        assert_eq!(layout.workspaces().count(), workspace_count);
+        assert_eq!(drawer_window_ids(&layout), [1], "{name}");
+        assert_eq!(
+            workspace_of(&layout, 2),
+            Some(("output1".to_owned(), 1)),
+            "{name}"
+        );
+        assert!(layout.drawer_has_focus(), "{name}");
+        assert_eq!(focused_id(&layout), Some(1), "{name}");
+        assert_eq!(active_workspace_idx(&layout), 0, "{name}");
     }
+}
+
+#[test]
+fn move_window_to_output_takes_the_focused_drawer_window_out_with_focus() {
+    for (target_ws_idx, workspace_idx) in [(None, 0), (Some(1), 1)] {
+        let mut layout = focused_drawer_and_two_outputs();
+
+        check_ops_on_layout(
+            &mut layout,
+            [Op::MoveWindowToOutput {
+                window_id: None,
+                output_id: 2,
+                target_ws_idx,
+            }],
+        );
+
+        assert_eq!(drawer_window_ids(&layout), [1]);
+        assert_eq!(
+            workspace_of(&layout, 2),
+            Some(("output2".to_owned(), workspace_idx))
+        );
+        assert!(!layout.drawer_has_focus());
+        assert_eq!(focused_id(&layout), Some(2));
+        assert_eq!(layout.active_output().unwrap().name(), "output2");
+        // The open Drawer goes with the user.
+        assert_eq!(layout.drawer().output().unwrap().name(), "output2");
+    }
+}
+
+#[test]
+fn drawer_window_moved_to_a_workspace_gets_the_width_of_a_window_moved_out() {
+    let mut moved_out = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(
+        &mut moved_out,
+        [
+            Op::FocusDrawerToggle,
+            Op::MoveWindowOutOfDrawer { id: None },
+            Op::Communicate(2),
+        ],
+    );
+
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(&mut layout, [Op::FocusDrawerToggle, Op::Communicate(2)]);
+    let width_in_drawer = window(&layout, 2).size().w;
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveWindowToWorkspaceDown(true), Op::Communicate(2)],
+    );
+
+    let width = window(&layout, 2).size().w;
+    assert_eq!(width, window(&moved_out, 2).size().w);
+    assert_ne!(width, width_in_drawer);
+}
+
+#[test]
+fn window_moves_out_of_the_drawer_need_the_drawer_to_have_focus() {
+    // The Drawer is open, and focus is on the workspace: the binds act on the workspace window.
+    let mut layout = two_in_drawer_two_on_workspace();
+    check_ops_on_layout(
+        &mut layout,
+        [Op::OpenDrawer, Op::MoveWindowToWorkspaceDown(true)],
+    );
+
+    assert_eq!(drawer_window_ids(&layout), [1, 2]);
+    assert_eq!(workspace_of(&layout, 4), Some(("output1".to_owned(), 1)));
 }
 
 #[test]
@@ -2269,46 +2375,41 @@ fn drawer_is_inside_the_working_area() {
 }
 
 #[test]
-fn move_to_new_workspace_from_the_drawer_adds_a_workspace_only_for_a_column() {
-    let mut layout = check_ops([
-        Op::AddOutput(1),
-        add_window(1),
-        Op::FocusWorkspaceDown,
-        add_window(2),
-        add_window_to_drawer(3),
-        Op::ToggleDrawer,
-        Op::FocusDrawerToggle,
-    ]);
-    assert_eq!(layout.workspaces().count(), 3);
+fn move_to_new_workspace_from_the_drawer_adds_the_workspace_that_takes_the_window() {
+    for column_form in [false, true] {
+        let mut layout = check_ops([
+            Op::AddOutput(1),
+            add_window(1),
+            Op::FocusWorkspaceDown,
+            add_window(2),
+            add_window_to_drawer(3),
+            Op::ToggleDrawer,
+            Op::FocusDrawerToggle,
+        ]);
+        assert_eq!(layout.workspaces().count(), 3);
 
-    // The reference is the first workspace: a new workspace would go above it.
-    check_ops_on_layout(
-        &mut layout,
-        [Op::MoveWindowToNewWorkspace {
-            ws_name: None,
-            ws_idx: Some(0),
-            below: false,
-            focus: false,
-        }],
-    );
+        // The reference is the first workspace: the new workspace goes above it.
+        let op = if column_form {
+            Op::MoveColumnToNewWorkspace {
+                ws_name: None,
+                ws_idx: Some(0),
+                below: false,
+                focus: false,
+            }
+        } else {
+            Op::MoveWindowToNewWorkspace {
+                ws_name: None,
+                ws_idx: Some(0),
+                below: false,
+                focus: false,
+            }
+        };
+        check_ops_on_layout(&mut layout, [op]);
 
-    assert_eq!(layout.workspaces().count(), 3);
-    assert_eq!(drawer_window_ids(&layout), [3]);
-
-    // The column form takes the Drawer's column out, so it does add the workspace.
-    check_ops_on_layout(
-        &mut layout,
-        [Op::MoveColumnToNewWorkspace {
-            ws_name: None,
-            ws_idx: Some(0),
-            below: false,
-            focus: false,
-        }],
-    );
-
-    assert_eq!(layout.workspaces().count(), 4);
-    assert!(drawer_window_ids(&layout).is_empty());
-    assert_eq!(workspace_of(&layout, 3), Some(("output1".to_owned(), 0)));
+        assert_eq!(layout.workspaces().count(), 4);
+        assert!(drawer_window_ids(&layout).is_empty());
+        assert_eq!(workspace_of(&layout, 3), Some(("output1".to_owned(), 0)));
+    }
 }
 
 fn drawer_window_widths(layout: &Layout<TestWindow>) -> Vec<i32> {
@@ -2696,4 +2797,41 @@ fn drawer_dialog_works_without_outputs() {
 
     assert_eq!(drawer_columns(&layout), [[1]]);
     assert_eq!(drawer_floating_ids(&layout), [2]);
+}
+
+#[test]
+fn window_moves_by_id_take_a_drawer_window_out_without_focus() {
+    let moves = [
+        (
+            Op::MoveWindowToWorkspace {
+                window_id: Some(1),
+                workspace_idx: 1,
+            },
+            ("output1", 1),
+        ),
+        (
+            Op::MoveWindowToOutput {
+                window_id: Some(1),
+                output_id: 2,
+                target_ws_idx: None,
+            },
+            ("output2", 0),
+        ),
+    ];
+
+    for (op, (output, workspace_idx)) in moves {
+        let mut layout = focused_drawer_and_two_outputs();
+
+        check_ops_on_layout(&mut layout, [op]);
+
+        // Window 1 was not the focused one, so focus stays where it was.
+        assert_eq!(drawer_window_ids(&layout), [2]);
+        assert_eq!(
+            workspace_of(&layout, 1),
+            Some((output.to_owned(), workspace_idx))
+        );
+        assert!(layout.drawer_has_focus());
+        assert_eq!(focused_id(&layout), Some(2));
+        assert_eq!(layout.active_output().unwrap().name(), "output1");
+    }
 }

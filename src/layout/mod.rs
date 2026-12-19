@@ -572,8 +572,8 @@ pub enum ActivateWindow {
     No,
 }
 
-/// Where a column taken out of the Drawer goes.
-enum DrawerColumnTarget<'a> {
+/// Where a column or a window taken out of the Drawer goes.
+enum DrawerMoveTarget<'a> {
     /// The workspace at this index on the active output.
     Workspace(usize),
     /// The workspace above the active one, or the active one when it is the first.
@@ -2582,6 +2582,11 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn move_to_workspace_up(&mut self, focus: bool) {
+        if self.drawer_has_focus() {
+            self.move_drawer_window_out(None, DrawerMoveTarget::WorkspaceUp, focus);
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2594,6 +2599,11 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn move_to_workspace_down(&mut self, focus: bool) {
+        if self.drawer_has_focus() {
+            self.move_drawer_window_out(None, DrawerMoveTarget::WorkspaceDown, focus);
+            return;
+        }
+
         let Some(monitor) = self.focus_target_monitor() else {
             return;
         };
@@ -2615,6 +2625,12 @@ impl<W: LayoutElement> Layout<W> {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 return;
             }
+        }
+
+        if self.is_drawer_move_source(window) {
+            let activate = self.activate_drawer_window_moved_out(window, activate);
+            self.move_drawer_window_out(window, DrawerMoveTarget::Workspace(idx), activate);
+            return;
         }
 
         let monitor = if let Some(window) = window {
@@ -2648,11 +2664,6 @@ impl<W: LayoutElement> Layout<W> {
         below: bool,
         focus: bool,
     ) {
-        // A Drawer window does not move to a workspace alone, so add no workspace for it.
-        if self.drawer_has_focus() {
-            return;
-        }
-
         let Some((output, idx)) = self.add_workspace_for_move(reference, below) else {
             return;
         };
@@ -2665,6 +2676,8 @@ impl<W: LayoutElement> Layout<W> {
 
         if let Some(output) = output {
             self.move_to_output(None, &output, Some(idx), activate);
+        } else if self.drawer_has_focus() {
+            self.move_drawer_window_out(None, DrawerMoveTarget::Workspace(idx), focus);
         } else {
             // This animates the window and the view the same way as move-window-to-workspace,
             // since the new workspace is a regular workspace by now.
@@ -2692,7 +2705,7 @@ impl<W: LayoutElement> Layout<W> {
         if let Some(output) = output {
             self.move_column_to_output(&output, Some(idx), focus);
         } else if self.drawer_has_focus() {
-            self.move_drawer_column_out(DrawerColumnTarget::Workspace(idx), focus);
+            self.move_drawer_column_out(DrawerMoveTarget::Workspace(idx), focus);
         } else {
             let Some(monitor) = self.focus_target_monitor() else {
                 return;
@@ -2750,7 +2763,7 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn move_column_to_workspace_up(&mut self, activate: bool) {
         if self.drawer_has_focus() {
-            self.move_drawer_column_out(DrawerColumnTarget::WorkspaceUp, activate);
+            self.move_drawer_column_out(DrawerMoveTarget::WorkspaceUp, activate);
             return;
         }
 
@@ -2762,7 +2775,7 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn move_column_to_workspace_down(&mut self, activate: bool) {
         if self.drawer_has_focus() {
-            self.move_drawer_column_out(DrawerColumnTarget::WorkspaceDown, activate);
+            self.move_drawer_column_out(DrawerMoveTarget::WorkspaceDown, activate);
             return;
         }
 
@@ -2774,7 +2787,7 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn move_column_to_workspace(&mut self, idx: usize, activate: bool) {
         if self.drawer_has_focus() {
-            self.move_drawer_column_out(DrawerColumnTarget::Workspace(idx), activate);
+            self.move_drawer_column_out(DrawerMoveTarget::Workspace(idx), activate);
             return;
         }
 
@@ -4151,6 +4164,13 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        if self.is_drawer_move_source(window) {
+            let target = DrawerMoveTarget::Output(output, target_ws_idx);
+            let activate = self.activate_drawer_window_moved_out(window, activate);
+            self.move_drawer_window_out(window, target, activate);
+            return;
+        }
+
         // The window to move comes from its holder, or from the focus target.
         let source = match window {
             Some(window) => self.window_location(window),
@@ -4245,7 +4265,7 @@ impl<W: LayoutElement> Layout<W> {
         activate: bool,
     ) {
         if self.drawer_has_focus() {
-            let target = DrawerColumnTarget::Output(output, target_ws_idx);
+            let target = DrawerMoveTarget::Output(output, target_ws_idx);
             self.move_drawer_column_out(target, activate);
             return;
         }
@@ -5824,6 +5844,39 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
+    /// Returns the indexes of the monitor and of the workspace that the target of a move out of
+    /// the Drawer names now.
+    fn resolve_drawer_move_target(&self, target: DrawerMoveTarget<'_>) -> Option<(usize, usize)> {
+        let MonitorSet::Normal {
+            monitors,
+            active_monitor_idx,
+            ..
+        } = &self.monitor_set
+        else {
+            return None;
+        };
+
+        let active = &monitors[*active_monitor_idx];
+        let (monitor_idx, workspace_idx) = match target {
+            DrawerMoveTarget::Workspace(idx) => (*active_monitor_idx, idx),
+            DrawerMoveTarget::WorkspaceUp => (
+                *active_monitor_idx,
+                active.active_workspace_idx.saturating_sub(1),
+            ),
+            DrawerMoveTarget::WorkspaceDown => {
+                (*active_monitor_idx, active.active_workspace_idx + 1)
+            }
+            DrawerMoveTarget::Output(output, idx) => {
+                let monitor_idx = monitors.iter().position(|mon| &mon.output == output)?;
+                let idx = idx.unwrap_or(monitors[monitor_idx].active_workspace_idx);
+                (monitor_idx, idx)
+            }
+        };
+        let mon = &monitors[monitor_idx];
+        let workspace_idx = workspace_idx.min(mon.workspaces.len() - 1);
+        Some((monitor_idx, workspace_idx))
+    }
+
     /// Takes the Drawer's active column out to a workspace, as its new column next to that
     /// workspace's active column.
     ///
@@ -5831,38 +5884,14 @@ impl<W: LayoutElement> Layout<W> {
     /// Drawer does. With `activate`, focus follows the column: its workspace and output become
     /// the active ones, and the workspace becomes the focus target. Without it, focus stays in
     /// the Drawer for as long as the Drawer holds a window.
-    fn move_drawer_column_out(&mut self, target: DrawerColumnTarget<'_>, activate: bool) {
-        let MonitorSet::Normal {
-            monitors,
-            active_monitor_idx,
-            ..
-        } = &self.monitor_set
-        else {
+    fn move_drawer_column_out(&mut self, target: DrawerMoveTarget<'_>, activate: bool) {
+        let Some((monitor_idx, workspace_idx)) = self.resolve_drawer_move_target(target) else {
             return;
         };
-
-        let active = &monitors[*active_monitor_idx];
-        let (monitor_idx, workspace_idx) = match target {
-            DrawerColumnTarget::Workspace(idx) => (*active_monitor_idx, idx),
-            DrawerColumnTarget::WorkspaceUp => (
-                *active_monitor_idx,
-                active.active_workspace_idx.saturating_sub(1),
-            ),
-            DrawerColumnTarget::WorkspaceDown => {
-                (*active_monitor_idx, active.active_workspace_idx + 1)
-            }
-            DrawerColumnTarget::Output(output, idx) => {
-                let Some(monitor_idx) = monitors.iter().position(|mon| &mon.output == output)
-                else {
-                    return;
-                };
-                let idx = idx.unwrap_or(monitors[monitor_idx].active_workspace_idx);
-                (monitor_idx, idx)
-            }
+        let MonitorSet::Normal { monitors, .. } = &self.monitor_set else {
+            return;
         };
-        let mon = &monitors[monitor_idx];
-        let workspace_idx = workspace_idx.min(mon.workspaces.len() - 1);
-        let ws = &mon.workspaces[workspace_idx];
+        let ws = &monitors[monitor_idx].workspaces[workspace_idx];
 
         let Some(mut column) = self.drawer.remove_active_column() else {
             return;
@@ -5879,6 +5908,104 @@ impl<W: LayoutElement> Layout<W> {
             self.focus_target = FocusTarget::Workspace;
         }
         self.update_focus_target();
+    }
+
+    /// Returns whether a window move with this `window` argument takes its window from the
+    /// Drawer: the given window is a Drawer window, or no window is given and the Drawer has
+    /// focus.
+    fn is_drawer_move_source(&self, window: Option<&W::Id>) -> bool {
+        match window {
+            Some(window) => self.drawer.has_window(window),
+            None => self.drawer_has_focus(),
+        }
+    }
+
+    /// Returns whether focus follows a window that a window move takes out of the Drawer.
+    ///
+    /// With `ActivateWindow::Smart`, focus follows the window that has focus.
+    fn activate_drawer_window_moved_out(
+        &self,
+        window: Option<&W::Id>,
+        activate: ActivateWindow,
+    ) -> bool {
+        activate.map_smart(|| {
+            self.drawer_has_focus()
+                && window.is_none_or(|window| {
+                    self.drawer.active_window().map(|win| win.id()) == Some(window)
+                })
+        })
+    }
+
+    /// Takes a window out of the Drawer to a workspace, as its new column next to that
+    /// workspace's active column: the given window, or the Drawer's active window when `window`
+    /// is `None`.
+    ///
+    /// The width and the focus are as in `move_drawer_column_out()`. A dialog of a Drawer window
+    /// stays floating on the workspace.
+    fn move_drawer_window_out(
+        &mut self,
+        window: Option<&W::Id>,
+        target: DrawerMoveTarget<'_>,
+        activate: bool,
+    ) {
+        let Some((monitor_idx, workspace_idx)) = self.resolve_drawer_move_target(target) else {
+            return;
+        };
+
+        let Some(window) = window.or_else(|| self.drawer.active_window().map(|win| win.id()))
+        else {
+            return;
+        };
+        if !self.drawer.has_window(window) {
+            return;
+        }
+        let window = window.clone();
+
+        let mut removed = self.drawer.remove_tile(&window, Transaction::new());
+        removed.tile.stop_move_animations();
+
+        let MonitorSet::Normal {
+            monitors,
+            active_monitor_idx,
+            ..
+        } = &mut self.monitor_set
+        else {
+            unreachable!()
+        };
+
+        let mon = &mut monitors[monitor_idx];
+        let ws = &mon.workspaces[workspace_idx];
+        let ws_id = ws.id();
+        let width = ws.resolve_scrolling_width(
+            removed.tile.window(),
+            ws.resolve_default_width(None, removed.is_floating),
+        );
+
+        let activate_window = if activate {
+            ActivateWindow::Yes
+        } else {
+            ActivateWindow::No
+        };
+        mon.add_tile(
+            removed.tile,
+            MonitorAddWindowTarget::Workspace {
+                id: ws_id,
+                column_idx: None,
+            },
+            activate_window,
+            true,
+            width,
+            false,
+            removed.is_floating,
+            None,
+        );
+
+        if activate {
+            *active_monitor_idx = monitor_idx;
+            self.focus_target = FocusTarget::Workspace;
+        }
+        self.update_focus_target();
+        self.update_drawer_output();
     }
 
     /// Renders the Drawer if the given output shows it now at the given place.
