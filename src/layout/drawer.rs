@@ -842,6 +842,9 @@ impl<W: LayoutElement> Drawer<W> {
 
         let xray_pos = XrayPos::new(loc, 1.);
 
+        // The Drawer's floating layer goes here, above the Drawer's columns. The floating
+        // windows of the workspace are above it: see DrawerPlace::BelowFloating. hit() matches
+        // this order.
         for layer in [RenderLayer::MovingBetweenWorkspaces, RenderLayer::Normal] {
             self.space
                 .render_floating(ctx.r(), xray_pos, focus_ring, layer, push!());
@@ -893,6 +896,7 @@ impl<W: LayoutElement> Drawer<W> {
         }
 
         let loc = self.render_loc();
+        // The Drawer's floating layer first, then its columns, as render() draws them.
         let hit = match self.space.window_under(pos_within_output - loc) {
             Some((window, hit)) => DrawerHit::Window(window, hit.offset_win_pos(loc)),
             None => DrawerHit::Panel,

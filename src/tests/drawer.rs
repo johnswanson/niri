@@ -789,6 +789,108 @@ fn fullscreen_window_with_the_drawer_in_focus_gives_its_window_windowed_fullscre
     assert_eq!(workspace_titles(&mut f), ["first"]);
 }
 
+fn pointer_window_title(f: &mut Fixture) -> Option<String> {
+    let (window, _) = f.niri().pointer_contents.window.clone()?;
+    let toplevel = window.toplevel().unwrap();
+    crate::utils::with_toplevel_role(toplevel, |role| role.title.clone())
+}
+
+#[test]
+fn click_on_a_drawer_window_in_the_overview_is_real_input() {
+    let (mut f, id, _first, _second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    do_action(&mut f, Action::OpenDrawer);
+    do_action(&mut f, Action::ToggleOverview);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.is_overview_open());
+    assert_eq!(f.niri().keyboard_focus, KeyboardFocus::Overview);
+
+    // The Drawer is not zoomed out: its window is where it is in the normal view.
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, 1340, 60, 1920, 1080);
+    pointer.frame();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    pointer.frame();
+    f.double_roundtrip(id);
+    // The press went to the window: no grab took the pointer focus away from it.
+    let seat_pointer = f.niri().seat.get_pointer().unwrap();
+    assert!(seat_pointer.current_focus().is_some());
+    assert!(f.niri().layout.drawer_has_focus());
+
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.button(0, 0x110, wl_pointer::ButtonState::Released);
+    pointer.frame();
+    f.double_roundtrip(id);
+
+    assert!(f.niri().layout.is_overview_open());
+    assert!(f.niri().layout.drawer_has_focus());
+    assert_eq!(pointer_window_title(&mut f).as_deref(), Some("second"));
+    let contents = &f.niri().pointer_contents;
+    assert!(contents.surface.is_some());
+    assert!(!contents.overview);
+    // Keys go to the Drawer window too.
+    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+
+    // At zoom 0.5 the miniature of the workspace starts at (480, 270), and `first` is 8 px
+    // inside it. A click there only activates the window, which closes the overview.
+    let pointer = f.client(id).state.virtual_pointer();
+    pointer.motion_absolute(0, 500, 290, 1920, 1080);
+    pointer.frame();
+    f.double_roundtrip(id);
+    assert_eq!(pointer_window_title(&mut f).as_deref(), Some("first"));
+    let contents = &f.niri().pointer_contents;
+    assert!(contents.surface.is_none());
+    assert!(contents.overview);
+
+    click(&mut f, id, 500, 290);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert!(!f.niri().layout.is_overview_open());
+    assert!(!f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+}
+
+#[test]
+fn focused_fullscreen_window_takes_the_clicks_where_the_open_drawer_is_hidden() {
+    let (mut f, id, first, _second) = set_up();
+
+    do_action(&mut f, Action::MoveWindowToDrawer);
+    do_action(&mut f, Action::FullscreenWindow);
+    f.double_roundtrip(id);
+    let window = f.client(id).window(&first);
+    window.set_size(1920, 1080);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+
+    do_action(&mut f, Action::OpenDrawer);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.drawer().is_open());
+
+    click(&mut f, id, 1340, 60);
+    assert_eq!(pointer_window_title(&mut f).as_deref(), Some("first"));
+    assert!(!f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert!(f.niri().layout.drawer().is_open());
+
+    // With focus the Drawer shows over the fullscreen window and takes the click.
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.double_roundtrip(id);
+    click(&mut f, id, 1340, 60);
+    assert_eq!(pointer_window_title(&mut f).as_deref(), Some("second"));
+    assert!(f.niri().layout.drawer_has_focus());
+
+    // A click on the fullscreen window beside the Drawer hides the Drawer again.
+    click(&mut f, id, 60, 60);
+    assert!(!f.niri().layout.drawer_has_focus());
+    click(&mut f, id, 1340, 60);
+    assert_eq!(pointer_window_title(&mut f).as_deref(), Some("first"));
+    assert!(!f.niri().layout.drawer_has_focus());
+}
+
 // Opens a window with this title whose parent is `parent`.
 fn open_child(f: &mut Fixture, id: ClientId, title: &str, parent: &WlSurface) -> WlSurface {
     let parent = f.client(id).window(parent).xdg_toplevel.clone();

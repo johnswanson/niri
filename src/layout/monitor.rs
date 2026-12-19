@@ -1,5 +1,6 @@
 use std::cmp::min;
 use std::iter::zip;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1639,17 +1640,43 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn window_under(&self, pos_within_output: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        self.window_under_with(pos_within_output, Workspace::window_under)
+    }
+
+    /// Returns the floating window under the point.
+    ///
+    /// The floating windows are above the Drawer, and the tiled windows are below it.
+    pub fn floating_window_under(
+        &self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<(&W, HitType)> {
+        self.window_under_with(pos_within_output, Workspace::floating_window_under)
+    }
+
+    /// Returns the tiled window under the point, as if no floating window covered it.
+    pub fn scrolling_window_under(
+        &self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<(&W, HitType)> {
+        self.window_under_with(pos_within_output, Workspace::scrolling_window_under)
+    }
+
+    fn window_under_with<'a>(
+        &'a self,
+        pos_within_output: Point<f64, Logical>,
+        window_under: impl FnOnce(&'a Workspace<W>, Point<f64, Logical>) -> Option<(&'a W, HitType)>,
+    ) -> Option<(&'a W, HitType)> {
         let (ws, geo) = self.workspace_under(pos_within_output)?;
 
         if self.overview_progress.is_some() {
             let zoom = self.overview_zoom();
             let pos_within_workspace = (pos_within_output - geo.loc).downscale(zoom);
-            let (win, hit) = ws.window_under(pos_within_workspace)?;
+            let (win, hit) = window_under(ws, pos_within_workspace)?;
             // During the overview animation, we cannot do input hits because we cannot really
             // represent scaled windows properly.
             Some((win, hit.to_activate()))
         } else {
-            let (win, hit) = ws.window_under(pos_within_output - geo.loc)?;
+            let (win, hit) = window_under(ws, pos_within_output - geo.loc)?;
             Some((win, hit.offset_win_pos(geo.loc)))
         }
     }
@@ -1751,10 +1778,31 @@ impl<W: LayoutElement> Monitor<W> {
             });
     }
 
-    pub fn render_workspaces<R: NiriRenderer>(
+    /// Renders the floating windows of the workspaces. They are above the Drawer.
+    pub fn render_workspaces_floating<R: NiriRenderer>(
+        &self,
+        ctx: RenderCtx<R>,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) {
+        self.render_workspaces(ctx, focus_ring, 0..2, push);
+    }
+
+    /// Renders the tiled windows of the workspaces. They are below the Drawer.
+    pub fn render_workspaces_scrolling<R: NiriRenderer>(
+        &self,
+        ctx: RenderCtx<R>,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) {
+        self.render_workspaces(ctx, focus_ring, 2..4, push);
+    }
+
+    fn render_workspaces<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
+        passes: Range<u8>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
@@ -1786,7 +1834,7 @@ impl<W: LayoutElement> Monitor<W> {
         // - normal floating windows
         // - scrolling windows moving between workspaces
         // - normal scrolling windows
-        for pass in 0..4 {
+        for pass in passes {
             // Don't cull when drawing windows moving between workspaces so that windows moving to
             // workspaces off-screen will still render.
             let cull = matches!(pass, 1 | 3);
