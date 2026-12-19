@@ -5208,6 +5208,11 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
+            // The urgent line of the closed Drawer takes no input, so contents_under() has
+            // nothing for it.
+            self.layout
+                .render_drawer_urgent_line_for_output(output, &mut |elem| push(elem.into()));
+
             // The Drawer is above all workspace windows. contents_under() matches this order.
             self.layout
                 .render_drawer_for_output(ctx.r(), output, focus_ring, &mut |elem| {
@@ -5234,6 +5239,11 @@ impl Niri {
 
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+
+            // The urgent line of the closed Drawer takes no input, so contents_under() has
+            // nothing for it.
+            self.layout
+                .render_drawer_urgent_line_for_output(output, &mut |elem| push(elem.into()));
 
             // The Drawer is above all workspace windows. contents_under() matches this order.
             self.layout

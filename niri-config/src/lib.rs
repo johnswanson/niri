@@ -1747,6 +1747,13 @@ mod tests {
             drawer {
                 edge "left"
                 width 0.25
+                background-color "#33445580"
+                opacity 0.9
+                background-effect {
+                    xray false
+                    blur true
+                }
+                default-column-width { proportion 0.5; }
                 focus-on-open
             }
 
@@ -3514,6 +3521,28 @@ mod tests {
             drawer: Drawer {
                 edge: Left,
                 width: 0.25,
+                background_color: Color {
+                    r: 0.2,
+                    g: 0.26666668,
+                    b: 0.33333334,
+                    a: 0.5019608,
+                },
+                opacity: 0.9,
+                background_effect: BackgroundEffect {
+                    xray: Some(
+                        false,
+                    ),
+                    blur: Some(
+                        true,
+                    ),
+                    noise: None,
+                    saturation: None,
+                },
+                default_column_width: Some(
+                    Proportion(
+                        0.5,
+                    ),
+                ),
                 focus_on_open: true,
             },
         }

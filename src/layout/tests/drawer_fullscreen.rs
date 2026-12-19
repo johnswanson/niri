@@ -71,6 +71,29 @@ fn toggle_fullscreen_on_drawer_window_toggles_windowed_fullscreen() {
     assert_ordinary_drawer_column(&layout, 1);
 }
 
+// The `fullscreen-window` bind acts on the window that the layout reports as focused.
+#[test]
+fn toggle_fullscreen_on_the_focused_window_with_the_drawer_in_focus_leaves_the_workspace_alone() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        add_window(2),
+        Op::MoveWindowToDrawer { id: Some(1) },
+        Op::FocusDrawerToggle,
+    ]);
+    assert!(layout.drawer_has_focus());
+
+    let focused = *layout.focus().expect("a window must have focus").id();
+    assert_eq!(focused, 1);
+    layout.toggle_fullscreen(&focused);
+    layout.verify_invariants();
+
+    assert_windowed_fullscreen_in_drawer_column(&layout, 1);
+    let win = workspace_window(&layout, 2);
+    assert!(!win.is_pending_windowed_fullscreen());
+    assert!(!win.pending_sizing_mode().is_fullscreen());
+}
+
 #[test]
 fn unset_fullscreen_returns_drawer_window_to_an_ordinary_tile() {
     let layout = check_ops([

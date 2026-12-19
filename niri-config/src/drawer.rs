@@ -1,5 +1,7 @@
 use knuffel::errors::DecodeError;
 
+use crate::appearance::{BackgroundEffect, BackgroundEffectRule};
+use crate::layout::{DefaultPresetSize, PresetSize};
 use crate::utils::{Flag, MergeWith};
 use crate::Color;
 
@@ -12,6 +14,16 @@ pub struct Drawer {
     pub edge: DrawerEdge,
     /// Width of the Drawer as a proportion of the output width.
     pub width: f64,
+    /// Color of the Drawer's panel.
+    pub background_color: Color,
+    /// Opacity of the Drawer's panel, multiplied with the alpha of `background_color`.
+    pub opacity: f32,
+    /// Effect drawn behind the Drawer's panel, visible when the panel is not opaque.
+    pub background_effect: BackgroundEffect,
+    /// Width of a new column in the Drawer, where a proportion is of the Drawer's width.
+    ///
+    /// `None` leaves the width to the window.
+    pub default_column_width: Option<PresetSize>,
     /// Whether opening the Drawer with the open and toggle actions gives it focus.
     pub focus_on_open: bool,
 }
@@ -21,6 +33,10 @@ impl Default for Drawer {
         Self {
             edge: DrawerEdge::Right,
             width: 1. / 3.,
+            background_color: DEFAULT_BACKGROUND_COLOR,
+            opacity: 1.,
+            background_effect: BackgroundEffect::default(),
+            default_column_width: Some(PresetSize::Proportion(1.)),
             focus_on_open: false,
         }
     }
@@ -44,16 +60,29 @@ pub struct DrawerPart {
     #[knuffel(child, unwrap(argument))]
     pub width: Option<DrawerWidth>,
     #[knuffel(child)]
+    pub background_color: Option<Color>,
+    #[knuffel(child, unwrap(argument))]
+    pub opacity: Option<f32>,
+    #[knuffel(child, default)]
+    pub background_effect: BackgroundEffectRule,
+    #[knuffel(child)]
+    pub default_column_width: Option<DefaultPresetSize>,
+    #[knuffel(child)]
     pub focus_on_open: Option<Flag>,
 }
 
 impl MergeWith<DrawerPart> for Drawer {
     fn merge_with(&mut self, part: &DrawerPart) {
-        merge_clone!((self, part), edge);
+        merge_clone!((self, part), edge, background_color, opacity);
         merge!((self, part), focus_on_open);
+        self.background_effect.merge_with(&part.background_effect);
 
         if let Some(DrawerWidth(width)) = part.width {
             self.width = width;
+        }
+
+        if let Some(DefaultPresetSize(width)) = part.default_column_width {
+            self.default_column_width = width;
         }
     }
 }
@@ -141,6 +170,24 @@ mod tests {
         Drawer {
             edge: Right,
             width: 0.3333333333333333,
+            background_color: Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            },
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            default_column_width: Some(
+                Proportion(
+                    1.0,
+                ),
+            ),
             focus_on_open: false,
         }
         ");
@@ -160,6 +207,24 @@ mod tests {
         Drawer {
             edge: Left,
             width: 0.25,
+            background_color: Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            },
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            default_column_width: Some(
+                Proportion(
+                    1.0,
+                ),
+            ),
             focus_on_open: false,
         }
         ");
@@ -171,6 +236,24 @@ mod tests {
         Drawer {
             edge: Right,
             width: 1.0,
+            background_color: Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            },
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            default_column_width: Some(
+                Proportion(
+                    1.0,
+                ),
+            ),
             focus_on_open: false,
         }
         ");
@@ -182,6 +265,24 @@ mod tests {
         Drawer {
             edge: Right,
             width: 0.3333333333333333,
+            background_color: Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            },
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            default_column_width: Some(
+                Proportion(
+                    1.0,
+                ),
+            ),
             focus_on_open: true,
         }
         ");
@@ -226,5 +327,127 @@ mod tests {
     fn reject_unknown_key() {
         let err = parse_error("drawer { height 3; }");
         assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × unexpected node `height`\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn parse_appearance_and_default_column_width() {
+        let parsed = do_parse(
+            r##"
+            drawer {
+                background-color "#10203080"
+                opacity 0.8
+                background-effect {
+                    xray false
+                    blur true
+                    noise 0.05
+                    saturation 2
+                }
+                default-column-width { proportion 0.5; }
+            }
+            "##,
+        );
+        assert_debug_snapshot!(parsed, @"
+        Drawer {
+            edge: Right,
+            width: 0.3333333333333333,
+            background_color: Color {
+                r: 0.0627451,
+                g: 0.1254902,
+                b: 0.1882353,
+                a: 0.5019608,
+            },
+            opacity: 0.8,
+            background_effect: BackgroundEffect {
+                xray: Some(
+                    false,
+                ),
+                blur: Some(
+                    true,
+                ),
+                noise: Some(
+                    0.05,
+                ),
+                saturation: Some(
+                    2.0,
+                ),
+            },
+            default_column_width: Some(
+                Proportion(
+                    0.5,
+                ),
+            ),
+            focus_on_open: false,
+        }
+        ");
+    }
+
+    #[test]
+    fn parse_fixed_default_column_width() {
+        let parsed = do_parse("drawer { default-column-width { fixed 400; }; }");
+        assert_eq!(parsed.default_column_width, Some(PresetSize::Fixed(400)));
+    }
+
+    #[test]
+    fn parse_empty_default_column_width() {
+        let parsed = do_parse("drawer { default-column-width {}; }");
+        assert_eq!(parsed.default_column_width, None);
+    }
+
+    #[test]
+    fn merged_part_keeps_keys_it_does_not_set() {
+        let mut merged = do_parse(
+            r#"
+            drawer {
+                opacity 0.5
+                background-effect { blur true; }
+                default-column-width { proportion 0.5; }
+            }
+            "#,
+        );
+        merged.merge_with(&DrawerPart {
+            background_effect: BackgroundEffectRule {
+                xray: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(merged.opacity, 0.5);
+        assert_eq!(merged.background_effect.blur, Some(true));
+        assert_eq!(merged.background_effect.xray, Some(false));
+        assert_eq!(
+            merged.default_column_width,
+            Some(PresetSize::Proportion(0.5))
+        );
+    }
+
+    #[test]
+    fn reject_invalid_background_color() {
+        let err = parse_error(r#"drawer { background-color "glass"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × invalid unknown format\n  ╰─▶ invalid unknown format\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_non_numeric_opacity() {
+        let err = parse_error(r#"drawer { opacity "half"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected string scalar, found string\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_unknown_background_effect_key() {
+        let err = parse_error("drawer { background-effect { glow true; }; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × unexpected node `glow`\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_default_column_width_as_argument() {
+        let err = parse_error("drawer { default-column-width 0.5; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × no arguments expected for this node\n] }, includes: [] }""#);
+    }
+
+    #[test]
+    fn reject_default_column_width_with_two_sizes() {
+        let err = parse_error("drawer { default-column-width { proportion 0.5; fixed 400; }; }");
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected no more than one child\n] }, includes: [] }""#);
     }
 }
