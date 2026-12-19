@@ -1455,6 +1455,7 @@ mod tests {
 
             notifications {
                 default-timeout-ms 7000
+                max-visible 3
             }
 
             recent-windows {
@@ -3032,6 +3033,7 @@ mod tests {
             notifications: Notifications {
                 off: false,
                 default_timeout_ms: 7000,
+                max_visible: 3,
             },
         }
         "#);
