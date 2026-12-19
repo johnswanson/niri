@@ -439,12 +439,44 @@ impl<W: LayoutElement> Drawer<W> {
         self.update_space_geometry();
     }
 
+    /// Returns the area that the dialogs of the Drawer's windows are kept in and drawn in, in
+    /// output coordinates: the working area of the output, rounded to physical pixels.
+    ///
+    /// A dialog may be wider than the Drawer, so it may extend over the workspace.
+    fn dialog_area(&self) -> Rectangle<f64, Logical> {
+        let scale = self.scale.fractional_scale();
+        let working_area = self.output_working_area;
+
+        let left = round_logical_in_physical(scale, working_area.loc.x);
+        let right = round_logical_in_physical(scale, working_area.loc.x + working_area.size.w);
+        let top = round_logical_in_physical(scale, working_area.loc.y);
+        let bottom = round_logical_in_physical(scale, working_area.loc.y + working_area.size.h);
+
+        let min_size = 1. / scale;
+        Rectangle::new(
+            Point::new(left, top),
+            Size::new(
+                f64::max(min_size, right - left),
+                f64::max(min_size, bottom - top),
+            ),
+        )
+    }
+
+    /// Returns `dialog_area()` relative to the top-left corner of the open Drawer.
+    fn dialog_area_in_space(&self) -> Rectangle<f64, Logical> {
+        let mut area = self.dialog_area();
+        area.loc -= self.area().loc;
+        area
+    }
+
     /// Gives the Drawer's spaces the size of the Drawer's area.
     fn update_space_geometry(&mut self) {
         let size = self.area().size;
         self.panel_buffer.resize(size);
         self.space
             .set_view_size(self.scale, self.transform, size, Rectangle::from_size(size));
+        self.space
+            .set_floating_area(Some(self.dialog_area_in_space()));
     }
 
     fn enter_output_for_window(&self, window: &W) {
@@ -825,10 +857,24 @@ impl<W: LayoutElement> Drawer<W> {
         );
         let relocate = loc.to_physical_precise_round(scale);
 
+        // A dialog may extend out of the Drawer's area over the workspace: crop it to the area
+        // that dialogs are kept in. While the Drawer slides, this hides the part of the dialog
+        // that has passed the outer edge of the Drawer's area.
+        let dialog_area = self.dialog_area();
+        let dialog_crop_x = ((dialog_area.loc.x - loc.x) * scale).round() as i32;
+        let dialog_crop_width = (dialog_area.size.w * scale).round() as i32;
+        let dialog_crop_bounds = Rectangle::new(
+            Point::from((dialog_crop_x, -i32::MAX / 2)),
+            Size::from((dialog_crop_width, i32::MAX)),
+        );
+
         macro_rules! push {
-            () => {{
+            () => {
+                push!(crop_bounds)
+            };
+            ($crop_bounds:expr) => {{
                 &mut |elem| {
-                    if let Some(elem) = CropRenderElement::from_element(elem, scale, crop_bounds) {
+                    if let Some(elem) = CropRenderElement::from_element(elem, scale, $crop_bounds) {
                         let elem = DrawerInnerRenderElement::from(elem);
                         push(RelocateRenderElement::from_element(
                             elem,
@@ -846,8 +892,13 @@ impl<W: LayoutElement> Drawer<W> {
         // windows of the workspace are above it: see DrawerPlace::BelowFloating. hit() matches
         // this order.
         for layer in [RenderLayer::MovingBetweenWorkspaces, RenderLayer::Normal] {
-            self.space
-                .render_floating(ctx.r(), xray_pos, focus_ring, layer, push!());
+            self.space.render_floating(
+                ctx.r(),
+                xray_pos,
+                focus_ring,
+                layer,
+                push!(dialog_crop_bounds),
+            );
         }
         // As on a workspace, the insert hint goes between the floating and the tiled windows.
         if let Some(loc) = self.insert_hint_render_loc {
@@ -889,19 +940,30 @@ impl<W: LayoutElement> Drawer<W> {
 
     /// Returns what the Drawer has under the point, given in output coordinates.
     ///
-    /// Returns `None` when the Drawer does not cover the point.
+    /// Returns `None` when neither the Drawer nor a dialog of one of its windows covers the
+    /// point.
     pub fn hit(&self, pos_within_output: Point<f64, Logical>) -> Option<DrawerHit<'_, W>> {
-        if !self.visible_area()?.contains(pos_within_output) {
+        let visible_area = self.visible_area()?;
+
+        let loc = self.render_loc();
+        let pos = pos_within_output - loc;
+        let window =
+            |(window, hit): (_, HitType)| DrawerHit::Window(window, hit.offset_win_pos(loc));
+
+        // The Drawer's floating layer first, then its columns, as render() draws them. A dialog
+        // takes the pointer beside the Drawer's area too.
+        if self.dialog_area().contains(pos_within_output) {
+            if let Some(hit) = self.space.floating_window_under(pos) {
+                return Some(window(hit));
+            }
+        }
+
+        if !visible_area.contains(pos_within_output) {
             return None;
         }
 
-        let loc = self.render_loc();
-        // The Drawer's floating layer first, then its columns, as render() draws them.
-        let hit = match self.space.window_under(pos_within_output - loc) {
-            Some((window, hit)) => DrawerHit::Window(window, hit.offset_win_pos(loc)),
-            None => DrawerHit::Panel,
-        };
-        Some(hit)
+        let hit = self.space.scrolling_window_under(pos).map(window);
+        Some(hit.unwrap_or(DrawerHit::Panel))
     }
 
     /// Returns where a tiled window dropped at the point, given in output coordinates, would
@@ -1053,6 +1115,11 @@ impl<W: LayoutElement> Drawer<W> {
             "the Drawer's spaces must have the size of the Drawer's area"
         );
         assert_eq!(self.space.working_area(), Rectangle::from_size(area.size));
+        assert_eq!(
+            self.space.floating().working_area(),
+            self.dialog_area_in_space(),
+            "the dialogs of the Drawer's windows must be kept in the working area of the output"
+        );
         assert_eq!(
             self.space.options.layout.default_column_width,
             self.options.drawer.default_column_width,

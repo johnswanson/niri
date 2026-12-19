@@ -929,8 +929,8 @@ fn dialog_of_a_focused_drawer_window_floats_in_the_drawer_and_takes_focus() {
     assert_snapshot!(
         f.client(id).window(&dialog).format_recent_configures(),
         @"
-    size: 0 × 0, bounds: 640 × 1080, states: []
-    size: 100 × 100, bounds: 640 × 1080, states: [Activated]
+    size: 0 × 0, bounds: 1920 × 1080, states: []
+    size: 100 × 100, bounds: 1920 × 1080, states: [Activated]
     "
     );
     assert_snapshot!(
@@ -1023,8 +1023,8 @@ fn dialog_of_a_drawer_window_that_wants_fullscreen_floats_in_windowed_fullscreen
     assert_snapshot!(
         f.client(id).window(&dialog).format_recent_configures(),
         @"
-    size: 0 × 0, bounds: 640 × 1080, states: [Fullscreen]
-    size: 100 × 100, bounds: 640 × 1080, states: [Fullscreen]
+    size: 0 × 0, bounds: 1920 × 1080, states: [Fullscreen]
+    size: 100 × 100, bounds: 1920 × 1080, states: [Fullscreen]
     "
     );
     use crate::layout::LayoutElement as _;

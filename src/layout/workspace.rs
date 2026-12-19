@@ -93,6 +93,9 @@ pub struct Workspace<W: LayoutElement> {
     /// zones.
     working_area: Rectangle<f64, Logical>,
 
+    /// Area that the floating windows are kept in, when it is not the working area.
+    floating_area: Option<Rectangle<f64, Logical>>,
+
     /// This workspace's shadow in the overview.
     shadow: Shadow,
 
@@ -306,6 +309,7 @@ impl<W: LayoutElement> Workspace<W> {
             transform: output.current_transform(),
             view_size,
             working_area,
+            floating_area: None,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
             background_image: None,
@@ -373,6 +377,7 @@ impl<W: LayoutElement> Workspace<W> {
             original_outputs,
             view_size,
             working_area,
+            floating_area: None,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
             background_image: None,
@@ -472,7 +477,7 @@ impl<W: LayoutElement> Workspace<W> {
 
         self.floating.update_config(
             self.view_size,
-            self.working_area,
+            self.floating_area(),
             self.scale.fractional_scale(),
             options.clone(),
         );
@@ -699,6 +704,27 @@ impl<W: LayoutElement> Workspace<W> {
     /// A workspace with an output takes its geometry from the output, through
     /// `update_output_size()`. Only the owner of a workspace that never has an output (the
     /// Drawer) calls this directly.
+    /// Returns the area that the floating windows are kept in.
+    fn floating_area(&self) -> Rectangle<f64, Logical> {
+        self.floating_area.unwrap_or(self.working_area)
+    }
+
+    /// Sets the area that the floating windows are kept in. With `None`, it is the working
+    /// area.
+    pub(super) fn set_floating_area(&mut self, area: Option<Rectangle<f64, Logical>>) {
+        if self.floating_area == area {
+            return;
+        }
+
+        self.floating_area = area;
+        self.floating.update_config(
+            self.view_size,
+            self.floating_area(),
+            self.scale.fractional_scale(),
+            self.options.clone(),
+        );
+    }
+
     pub(super) fn set_view_size(
         &mut self,
         scale: smithay::output::Scale,
@@ -733,7 +759,7 @@ impl<W: LayoutElement> Workspace<W> {
             );
             self.floating.update_config(
                 size,
-                working_area,
+                self.floating_area(),
                 scale.fractional_scale(),
                 self.options.clone(),
             );
@@ -2273,7 +2299,7 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         assert_eq!(self.view_size, self.floating.view_size());
-        assert_eq!(self.working_area, self.floating.working_area());
+        assert_eq!(self.floating_area(), self.floating.working_area());
         assert_eq!(&self.clock, self.floating.clock());
         assert!(Rc::ptr_eq(&self.options, self.floating.options()));
         self.floating.verify_invariants();

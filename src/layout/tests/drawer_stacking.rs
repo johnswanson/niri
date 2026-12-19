@@ -439,3 +439,68 @@ fn dialog_of_a_drawer_window_is_above_its_columns_and_below_floating_workspace_w
     assert_eq!(under(&layout, 1108., 400.), DrawerWindow(4, Input));
     assert_eq!(under(&layout, 900., 400.), DrawerWindow(2, Input));
 }
+
+#[test]
+fn dialog_wider_than_the_drawer_extends_over_the_workspace_inside_the_working_area() {
+    let mut layout = tiled_drawer_and_floating();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::AddWindowNextTo {
+                params: TestWindowParams {
+                    is_floating: true,
+                    parent_id: Some(2),
+                    bbox: Rectangle::from_size(Size::from((600, 200))),
+                    ..TestWindowParams::new(4)
+                },
+                next_to_id: 2,
+            },
+            Op::Communicate(4),
+            Op::CompleteAnimations,
+        ],
+    );
+
+    // The Drawer spans x 853..1280. Centered on window 2, the dialog would span x 766..1366: it
+    // is moved left to end at the edge of the working area, so it spans (680, 260) to
+    // (1280, 460).
+    assert_eq!(
+        layout.drawer().tile_render_location(&4),
+        Some(Point::from((680., 260.)))
+    );
+
+    // Left of the Drawer, the dialog is above tiled workspace window 1.
+    assert_eq!(under(&layout, 700., 400.), DrawerWindow(4, Input));
+    assert_eq!(under(&layout, 700., 200.), WorkspaceWindow(1, Input));
+    // In the Drawer, it is above the Drawer's column.
+    assert_eq!(under(&layout, 900., 400.), DrawerWindow(4, Input));
+    assert_eq!(under(&layout, 900., 200.), DrawerWindow(2, Input));
+    // Floating workspace window 3 spans (1100, 100) to (1200, 300), and is above the dialog.
+    assert_eq!(under(&layout, 1108., 280.), WorkspaceWindow(3, Input));
+}
+
+#[test]
+fn dialog_wider_than_the_drawer_leaves_the_screen_with_the_drawer() {
+    let mut layout = tiled_drawer_and_floating();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::AddWindowNextTo {
+                params: TestWindowParams {
+                    is_floating: true,
+                    parent_id: Some(2),
+                    bbox: Rectangle::from_size(Size::from((600, 200))),
+                    ..TestWindowParams::new(4)
+                },
+                next_to_id: 2,
+            },
+            Op::Communicate(4),
+            Op::CompleteAnimations,
+            Op::CloseDrawer,
+            Op::CompleteAnimations,
+        ],
+    );
+
+    assert_eq!(under(&layout, 700., 400.), WorkspaceWindow(1, Input));
+}
