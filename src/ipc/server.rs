@@ -155,6 +155,48 @@ fn socket_dir() -> anyhow::Result<PathBuf> {
     Ok(runtime_dir)
 }
 
+impl ClientCtx {
+    fn new(state: &State) -> Self {
+        let ipc_server = state.niri.ipc_server.as_ref().unwrap();
+
+        Self {
+            event_loop: state.niri.event_loop.clone(),
+            scheduler: state.niri.scheduler.clone(),
+            ipc_outputs: state.backend.ipc_outputs(),
+            event_streams: ipc_server.event_streams.clone(),
+            event_stream_state: ipc_server.event_stream_state.clone(),
+        }
+    }
+
+    /// Adds an event stream that starts with the full current state.
+    fn subscribe(&self) -> (Receiver<Event>, Receiver<()>) {
+        let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
+        let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
+
+        // Send the initial state.
+        {
+            let state = self.event_stream_state.borrow();
+            for event in state.replicate() {
+                events_tx
+                    .try_send(event)
+                    .expect("initial event burst had more events than buffer size");
+            }
+        }
+
+        // Add it to the list.
+        {
+            let mut streams = self.event_streams.borrow_mut();
+            let sender = EventStreamSender {
+                events: events_tx,
+                disconnect: disconnect_tx,
+            };
+            streams.push(sender);
+        }
+
+        (events_rx, disconnect_rx)
+    }
+}
+
 fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
     let _span = tracy_client::span!("on_new_ipc_client");
     trace!("new IPC client connected");
@@ -167,15 +209,7 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
         }
     };
 
-    let ipc_server = state.niri.ipc_server.as_ref().unwrap();
-
-    let ctx = ClientCtx {
-        event_loop: state.niri.event_loop.clone(),
-        scheduler: state.niri.scheduler.clone(),
-        ipc_outputs: state.backend.ipc_outputs(),
-        event_streams: ipc_server.event_streams.clone(),
-        event_stream_state: ipc_server.event_stream_state.clone(),
-    };
+    let ctx = ClientCtx::new(state);
 
     let future = async move {
         if let Err(err) = handle_client(ctx, stream).await {
@@ -228,8 +262,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
         write.write_all(&buf).await.context("error writing reply")?;
 
         if requested_event_stream {
-            let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
-            let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
+            let (events_rx, disconnect_rx) = ctx.subscribe();
 
             // Spawn a task for the client.
             let client = EventStreamClient {
@@ -244,26 +277,6 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
             };
             if let Err(err) = ctx.scheduler.schedule(future) {
                 warn!("error scheduling IPC event stream future: {err:?}");
-            }
-
-            // Send the initial state.
-            {
-                let state = ctx.event_stream_state.borrow();
-                for event in state.replicate() {
-                    events_tx
-                        .try_send(event)
-                        .expect("initial event burst had more events than buffer size");
-                }
-            }
-
-            // Add it to the list.
-            {
-                let mut streams = ctx.event_streams.borrow_mut();
-                let sender = EventStreamSender {
-                    events: events_tx,
-                    disconnect: disconnect_tx,
-                };
-                streams.push(sender);
             }
 
             return Ok(());
@@ -520,6 +533,7 @@ async fn handle_event_stream_client(client: EventStreamClient) -> anyhow::Result
 fn make_ipc_window(
     mapped: &Mapped,
     workspace_id: Option<WorkspaceId>,
+    is_in_drawer: bool,
     layout: WindowLayout,
 ) -> niri_ipc::Window {
     with_toplevel_role(mapped.toplevel(), |role| niri_ipc::Window {
@@ -530,6 +544,7 @@ fn make_ipc_window(
         workspace_id: workspace_id.map(|id| id.get()),
         is_focused: mapped.is_focused(),
         is_floating: mapped.is_floating(),
+        is_in_drawer,
         is_urgent: mapped.is_urgent(),
         layout,
         focus_timestamp: mapped.get_focus_timestamp().map(Timestamp::from),
@@ -708,30 +723,33 @@ impl State {
         // Check for window changes.
         let mut seen = HashSet::new();
         let mut focused_id = None;
+        let drawer_ids: HashSet<u64> = layout.drawer().windows().map(|m| m.id().get()).collect();
         layout.with_windows(|mapped, _, ws_id, window_layout| {
             let id = mapped.id().get();
             seen.insert(id);
+            let is_in_drawer = drawer_ids.contains(&id);
 
             if mapped.is_focused() {
                 focused_id = Some(id);
             }
 
             let Some(ipc_win) = state.windows.get(&id) else {
-                let window = make_ipc_window(mapped, ws_id, window_layout);
+                let window = make_ipc_window(mapped, ws_id, is_in_drawer, window_layout);
                 events.push(Event::WindowOpenedOrChanged { window });
                 return;
             };
 
             let workspace_id = ws_id.map(|id| id.get());
-            let mut changed =
-                ipc_win.workspace_id != workspace_id || ipc_win.is_floating != mapped.is_floating();
+            let mut changed = ipc_win.workspace_id != workspace_id
+                || ipc_win.is_floating != mapped.is_floating()
+                || ipc_win.is_in_drawer != is_in_drawer;
 
             changed |= with_toplevel_role(mapped.toplevel(), |role| {
                 ipc_win.title != role.title || ipc_win.app_id != role.app_id
             });
 
             if changed {
-                let window = make_ipc_window(mapped, ws_id, window_layout);
+                let window = make_ipc_window(mapped, ws_id, is_in_drawer, window_layout);
                 events.push(Event::WindowOpenedOrChanged { window });
                 return;
             }
@@ -1030,4 +1048,20 @@ impl State {
         state.apply(event.clone());
         server.send_event(event);
     }
+}
+
+/// Sends a request the way an IPC client does, and returns the response.
+#[cfg(test)]
+pub fn request(state: &State, request: Request) -> Response {
+    let ctx = ClientCtx::new(state);
+    async_io::block_on(process(&ctx, request)).unwrap()
+}
+
+/// Starts an event stream the way an IPC client does, and returns its receiving end.
+#[cfg(test)]
+pub fn event_stream(state: &State) -> Receiver<Event> {
+    let (events, disconnect) = ClientCtx::new(state).subscribe();
+    // The server disconnects a stream by sending on this channel, which nothing reads in tests.
+    std::mem::forget(disconnect);
+    events
 }

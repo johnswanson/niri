@@ -1697,6 +1697,10 @@ pub struct Window {
     ///
     /// If the window isn't floating then it is in the tiling layout.
     pub is_floating: bool,
+    /// Whether this window is in the Drawer.
+    ///
+    /// A window in the Drawer is on no workspace, so its `workspace_id` is `None`.
+    pub is_in_drawer: bool,
     /// Whether this window requests your attention.
     pub is_urgent: bool,
     /// Position- and size-related properties of the window.
