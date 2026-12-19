@@ -891,6 +891,8 @@ impl State {
         // layout.refresh() since this is where these surfaces handle commits.
         self.notify_blocker_cleared();
 
+        self.refresh_notifications();
+
         // These should be called periodically, before flushing the clients.
         self.niri.popups.cleanup();
         self.refresh_popup_grab();

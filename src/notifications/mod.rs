@@ -3,7 +3,10 @@
 //! [`core`] decides everything and knows nothing about D-Bus or rendering. The D-Bus interface
 //! (`crate::dbus::freedesktop_notifications`) and the popup renderer ([`popups`]) are thin layers
 //! on it. This module ties them to the compositor: it feeds the core the time and the config, and
-//! runs the expiry timer.
+//! expires the popups.
+//!
+//! The time is that of the compositor's clock, so one loop iteration sees one time, and tests set
+//! it.
 
 use std::time::Duration;
 
@@ -13,7 +16,7 @@ use calloop::RegistrationToken;
 use self::core::{CloseReason, Notification, Notifications, WindowInfo};
 use self::popups::PopupRenderer;
 use crate::niri::{LockState, State};
-use crate::utils::{get_monotonic_time, with_toplevel_role};
+use crate::utils::with_toplevel_role;
 use crate::window::mapped::MappedId;
 use crate::window::Mapped;
 
@@ -24,8 +27,8 @@ pub mod popups;
 pub struct NotificationState {
     pub core: Notifications,
     pub popups: PopupRenderer,
-    /// Fires at the core's next deadline.
-    expiry_timer: Option<RegistrationToken>,
+    /// Wakes the event loop at the core's next deadline, which is the time stored with it.
+    expiry_timer: Option<(Duration, RegistrationToken)>,
     /// Tells the apps that a notification was closed.
     on_closed: Option<Box<dyn Fn(u32, CloseReason)>>,
     /// Tells the apps that the default action of a notification was invoked.
@@ -58,6 +61,17 @@ impl NotificationState {
     /// of the notification, and with an activation token for the app.
     pub fn set_on_default_action(&mut self, on_default_action: impl Fn(u32, &str) + 'static) {
         self.on_default_action = Some(Box::new(on_default_action));
+    }
+
+    /// Returns the time that the event loop is set to wake up at to expire a popup.
+    fn expiry_wakeup_deadline(&self) -> Option<Duration> {
+        self.expiry_timer.as_ref().map(|(deadline, _)| *deadline)
+    }
+
+    /// Returns the time that the event loop is set to wake up at to expire a popup.
+    #[cfg(test)]
+    pub fn expiry_wakeup(&self) -> Option<Duration> {
+        self.expiry_wakeup_deadline()
     }
 }
 
@@ -103,7 +117,7 @@ impl State {
         // A popup made while the lock screen is on its way would show after the unlock.
         let locked = !matches!(self.niri.lock_state, LockState::Unlocked);
 
-        let now = get_monotonic_time();
+        let now = self.niri.clock.now_unadjusted();
         let core = &mut self.niri.notifications.core;
         let received = core.receive(notification, &windows, locked, now, default_timeout);
 
@@ -120,7 +134,7 @@ impl State {
 
     /// Closes a notification for its app. Returns whether there was one with this id.
     pub fn close_notification(&mut self, id: u32) -> bool {
-        let now = get_monotonic_time();
+        let now = self.niri.clock.now_unadjusted();
         if !self.niri.notifications.core.close(id, now) {
             return false;
         }
@@ -136,7 +150,7 @@ impl State {
     /// default action was invoked, if it offered one, and gets an activation token. The
     /// notification is dismissed.
     pub fn click_notification(&mut self, id: u32) {
-        let now = get_monotonic_time();
+        let now = self.niri.clock.now_unadjusted();
         let Some(clicked) = self.niri.notifications.core.click(id, now) else {
             return;
         };
@@ -169,15 +183,23 @@ impl State {
     /// Applies the notification settings to the notifications that exist.
     pub fn notifications_config_changed(&mut self) {
         let max_visible = max_visible(&self.niri.config.borrow().notifications);
-        let now = get_monotonic_time();
+        let now = self.niri.clock.now_unadjusted();
         let notifications = &mut self.niri.notifications;
         notifications.core.set_max_visible(max_visible, now);
         self.notifications_changed();
     }
 
-    fn expire_notifications(&mut self) {
-        let now = get_monotonic_time();
-        for id in self.niri.notifications.core.expire(now) {
+    /// Removes the popups whose time is up. Call this on every iteration of the event loop.
+    pub fn refresh_notifications(&mut self) {
+        let now = self.niri.clock.now_unadjusted();
+        let core = &mut self.niri.notifications.core;
+        if core.next_deadline().is_none_or(|deadline| now < deadline) {
+            // A timer that fired early leaves nothing to expire: set it again.
+            self.update_expiry_timer();
+            return;
+        }
+
+        for id in core.expire(now) {
             self.notification_closed(id, CloseReason::Expired);
         }
         self.notifications_changed();
@@ -189,28 +211,40 @@ impl State {
         }
     }
 
-    /// Redraws and rearms the expiry timer after the core changed.
+    /// Redraws and sets the expiry timer again after the core changed.
     fn notifications_changed(&mut self) {
-        if let Some(token) = self.niri.notifications.expiry_timer.take() {
+        self.update_expiry_timer();
+
+        // FIXME: redraw only the output with the popups.
+        self.niri.queue_redraw_all();
+    }
+
+    /// Makes the event loop wake up at the core's next deadline, so that
+    /// `refresh_notifications()` runs then.
+    fn update_expiry_timer(&mut self) {
+        let deadline = self.niri.notifications.core.next_deadline();
+        if self.niri.notifications.expiry_wakeup_deadline() == deadline {
+            return;
+        }
+
+        if let Some((_, token)) = self.niri.notifications.expiry_timer.take() {
             self.niri.event_loop.remove(token);
         }
 
-        if let Some(deadline) = self.niri.notifications.core.next_deadline() {
-            let timer = Timer::from_duration(deadline.saturating_sub(get_monotonic_time()));
+        if let Some(deadline) = deadline {
+            let now = self.niri.clock.now_unadjusted();
+            let timer = Timer::from_duration(deadline.saturating_sub(now));
             let token = self
                 .niri
                 .event_loop
                 .insert_source(timer, |_, _, state| {
-                    // The source is dropped on return: forget its token first.
+                    // The source is dropped on return: forget its token first. The refresh at
+                    // the end of this loop iteration expires the popups.
                     state.niri.notifications.expiry_timer = None;
-                    state.expire_notifications();
                     TimeoutAction::Drop
                 })
                 .unwrap();
-            self.niri.notifications.expiry_timer = Some(token);
+            self.niri.notifications.expiry_timer = Some((deadline, token));
         }
-
-        // FIXME: redraw only the output with the popups.
-        self.niri.queue_redraw_all();
     }
 }

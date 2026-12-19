@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::thread::sleep;
 use std::time::Duration;
 
 use niri_config::{Action, Config, PopupPosition};
@@ -13,6 +12,18 @@ use super::*;
 use crate::notifications::core::{CloseReason, Notification, Timeout};
 use crate::utils::with_toplevel_role;
 use crate::window::Mapped;
+
+/// Sets the time that niri reads until the end of its next loop iteration.
+fn set_time(f: &mut Fixture, ms: u64) {
+    f.niri().clock.set_unadjusted(Duration::from_millis(ms));
+}
+
+/// Runs one iteration of niri's loop at the given time.
+fn dispatch_at(f: &mut Fixture, ms: u64) {
+    set_time(f, ms);
+    // Dispatch niri's own loop: the fixture's loop does not wake up for niri's timers.
+    f.state.server.dispatch();
+}
 
 fn notification(summary: &str) -> Notification {
     Notification {
@@ -28,17 +39,16 @@ fn notification_shows_popup_until_default_timeout() {
     let mut f = Fixture::with_config(config);
     f.add_output(1, (1920, 1080));
 
+    set_time(&mut f, 1000);
     let id = f.niri_state().notify(notification("hello"));
-    f.dispatch();
+    dispatch_at(&mut f, 1049);
 
     let popups: Vec<_> = f.niri().notifications.core.popups().cloned().collect();
     assert_eq!(popups.len(), 1);
     assert_eq!(popups[0].id, id);
     assert_eq!(popups[0].summary, "hello");
 
-    sleep(Duration::from_millis(100));
-    // Dispatch niri's own loop: the fixture's loop does not wake up for niri's timers.
-    f.state.server.dispatch();
+    dispatch_at(&mut f, 1050);
 
     assert_eq!(f.niri().notifications.core.popups().len(), 0);
 }
@@ -50,11 +60,13 @@ fn zero_default_timeout_keeps_popup() {
     let mut f = Fixture::with_config(config);
     f.add_output(1, (1920, 1080));
 
+    set_time(&mut f, 1000);
     f.niri_state().notify(notification("hello"));
-    sleep(Duration::from_millis(50));
-    f.state.server.dispatch();
+    // An hour later.
+    dispatch_at(&mut f, 3_601_000);
 
     assert_eq!(f.niri().notifications.core.popups().len(), 1);
+    assert_eq!(f.niri().notifications.expiry_wakeup(), None);
 }
 
 fn popup_summaries(f: &mut Fixture) -> Vec<String> {
@@ -80,11 +92,11 @@ fn app_is_told_when_its_notification_expires() {
     f.add_output(1, (1920, 1080));
     let closed = record_closed(&mut f);
 
+    set_time(&mut f, 1000);
     let id = f.niri_state().notify(notification("hello"));
     assert_eq!(*closed.borrow(), []);
 
-    sleep(Duration::from_millis(100));
-    f.state.server.dispatch();
+    dispatch_at(&mut f, 1100);
 
     assert_eq!(*closed.borrow(), [(id, CloseReason::Expired)]);
 }
@@ -109,7 +121,7 @@ fn app_closes_its_notification() {
 }
 
 #[test]
-fn timeout_given_by_the_app_runs_through_the_timer() {
+fn timeout_given_by_the_app_expires_its_popup() {
     let mut config = Config::default();
     // Popups stay by default.
     config.notifications.default_timeout_ms = 0;
@@ -121,11 +133,11 @@ fn timeout_given_by_the_app_runs_through_the_timer() {
         timeout: Timeout::After(Duration::from_millis(50)),
         ..notification("timed")
     };
+    set_time(&mut f, 1000);
     let id = f.niri_state().notify(timed);
     f.niri_state().notify(notification("stays"));
 
-    sleep(Duration::from_millis(100));
-    f.state.server.dispatch();
+    dispatch_at(&mut f, 1100);
 
     assert_eq!(popup_summaries(&mut f), ["stays"]);
     assert_eq!(*closed.borrow(), [(id, CloseReason::Expired)]);
@@ -156,18 +168,42 @@ fn queued_popup_expires_after_its_own_time_on_screen() {
     let mut f = Fixture::with_config(config);
     f.add_output(1, (1920, 1080));
 
+    set_time(&mut f, 1000);
     f.niri_state().notify(notification("a"));
     f.niri_state().notify(notification("b"));
 
     // "a" expires and "b" takes its place.
-    sleep(Duration::from_millis(350));
-    f.state.server.dispatch();
+    dispatch_at(&mut f, 1350);
     assert_eq!(popup_summaries(&mut f), ["b"]);
 
-    // The timer was set again for "b".
-    sleep(Duration::from_millis(350));
-    f.state.server.dispatch();
+    // "b" has been on screen since then, so it is not due 300 ms after it was received.
+    dispatch_at(&mut f, 1649);
+    assert_eq!(popup_summaries(&mut f), ["b"]);
+    dispatch_at(&mut f, 1650);
     assert_eq!(popup_summaries(&mut f), [""; 0]);
+}
+
+#[test]
+fn loop_is_woken_at_the_next_expiry() {
+    let mut config = Config::default();
+    config.notifications.max_visible = 1;
+    config.notifications.default_timeout_ms = 300;
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let wakeup = |f: &mut Fixture| f.niri().notifications.expiry_wakeup();
+    assert_eq!(wakeup(&mut f), None);
+
+    set_time(&mut f, 1000);
+    f.niri_state().notify(notification("a"));
+    f.niri_state().notify(notification("b"));
+    assert_eq!(wakeup(&mut f), Some(Duration::from_millis(1300)));
+
+    // "a" expires and "b" takes its place: the wake-up moves to the time when "b" is due.
+    dispatch_at(&mut f, 1350);
+    assert_eq!(wakeup(&mut f), Some(Duration::from_millis(1650)));
+
+    dispatch_at(&mut f, 1650);
+    assert_eq!(wakeup(&mut f), None);
 }
 
 #[test]
@@ -784,7 +820,7 @@ fn session_bus() {
     while !(app.is_finished() && listener.is_finished()) {
         assert!(start.elapsed() < Duration::from_secs(20), "timed out");
         f.state.server.dispatch();
-        sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(5));
 
         // Once the app is done, the user clicks the last two popups.
         if app.is_finished() && !clicked {
