@@ -1651,6 +1651,10 @@ impl<W: LayoutElement> Layout<W> {
         ws_idx == mon.active_workspace_idx
     }
 
+    /// Focuses the given window, wherever it is.
+    ///
+    /// Switches to the window's output and workspace. For a window in the Drawer, opens the
+    /// Drawer if it is closed and gives it focus, whatever `focus-on-open` says.
     pub fn activate_window(&mut self, window: &W::Id) {
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
@@ -1664,10 +1668,7 @@ impl<W: LayoutElement> Layout<W> {
                 workspace_idx,
             }) => (monitor_idx, workspace_idx),
             Some(HolderLocation::Drawer) => {
-                // A window in the closed Drawer cannot be seen, so it gets no focus.
-                if self.drawer.is_open() && self.drawer.space_mut().activate_window(window) {
-                    self.focus_target = FocusTarget::Drawer;
-                }
+                self.focus_drawer_window(window);
                 return;
             }
             _ => return,
@@ -1715,7 +1716,8 @@ impl<W: LayoutElement> Layout<W> {
                 workspace_idx,
             }) => (monitor_idx, workspace_idx),
             Some(HolderLocation::Drawer) => {
-                // A window in the closed Drawer cannot be seen, so it gets no focus.
+                // Pointer motion, unlike an action that names a window, does not open the
+                // closed Drawer: its windows are still under the pointer while it slides out.
                 if self.drawer.is_open()
                     && self
                         .drawer
@@ -5262,6 +5264,21 @@ impl<W: LayoutElement> Layout<W> {
         if self.drawer_can_take_focus() {
             self.focus_target = FocusTarget::Drawer;
         }
+    }
+
+    /// Focuses the given Drawer window, and opens the Drawer first when it is closed, whatever
+    /// `focus-on-open` says.
+    ///
+    /// Does nothing for a window that is not in the Drawer.
+    fn focus_drawer_window(&mut self, window: &W::Id) {
+        if !self.drawer.space_mut().activate_window(window) {
+            return;
+        }
+
+        if !self.drawer.is_open() {
+            self.toggle_drawer_and_view();
+        }
+        self.focus_target = FocusTarget::Drawer;
     }
 
     /// Returns focus to the workspace if the Drawer has focus and can no longer hold it.

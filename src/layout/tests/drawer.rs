@@ -846,17 +846,19 @@ fn activating_a_window_focuses_its_focus_target() {
 }
 
 #[test]
-fn activating_a_window_in_the_closed_drawer_does_nothing() {
+fn activating_a_window_in_the_closed_drawer_opens_the_drawer_and_focuses_the_window() {
+    // `focus-on-open` is off by default: an action that names a window reaches it regardless.
     let mut layout = two_in_drawer_two_on_workspace();
+    assert!(!layout.options.drawer.focus_on_open);
 
     check_ops_on_layout(&mut layout, [Op::FocusWindow(1)]);
-    assert!(!layout.drawer().is_open());
-    assert!(!layout.drawer_has_focus());
+    assert!(layout.drawer().is_open());
+    assert!(layout.drawer_has_focus());
+    assert_eq!(focused_id(&layout), Some(1));
+
+    // The workspace keeps its own focused window.
+    check_ops_on_layout(&mut layout, [Op::FocusDrawerToggle]);
     assert_eq!(focused_id(&layout), Some(4));
-    assert_eq!(
-        layout.drawer().active_window().map(|win| *win.id()),
-        Some(2)
-    );
 }
 
 #[test]
