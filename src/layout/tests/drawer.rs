@@ -905,6 +905,41 @@ fn window_opened_with_drawer_open_is_sized_against_full_working_area() {
 }
 
 #[test]
+fn windows_opened_with_drawer_open_are_sized_by_where_they_open() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+    let view_pos_before = view_pos(&layout);
+
+    check_ops_on_layout(
+        &mut layout,
+        [add_window_to_drawer(3), Op::CompleteAnimations],
+    );
+
+    // A window that opens in the Drawer takes the Drawer's width less the gaps, and leaves the
+    // workspace view where it was.
+    let drawer_widths: Vec<i32> = layout
+        .drawer()
+        .windows()
+        .map(|win| win.requested_size().unwrap().w)
+        .collect();
+    assert_eq!(drawer_widths, [395]);
+    assert!(layout.drawer().is_open());
+    assert_eq!(view_pos(&layout), view_pos_before);
+
+    check_ops_on_layout(&mut layout, [add_window(4), Op::Communicate(4)]);
+
+    // A window that opens on the workspace still gets half of the full working area.
+    assert_eq!(
+        workspace_window_sizes(&layout),
+        [
+            (1, Size::from((616, 688))),
+            (2, Size::from((616, 688))),
+            (4, Size::from((616, 688))),
+        ]
+    );
+}
+
+#[test]
 fn preset_widths_with_drawer_open_resolve_against_full_working_area() {
     let widths = |open_drawer: bool| {
         let mut layout = check_ops([Op::AddOutput(1), add_window(1), Op::Communicate(1)]);
