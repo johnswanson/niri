@@ -1985,16 +1985,23 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
         // This logic is consistent with tiles_with_render_positions().
-        if self.is_floating_visible() {
-            if let Some(rv) = self
-                .floating
-                .tiles_with_render_positions()
-                .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
-            {
-                return Some(rv);
-            }
+        self.floating_window_under(pos)
+            .or_else(|| self.scrolling_window_under(pos))
+    }
+
+    /// Returns the floating window under the point, if the floating windows are visible.
+    pub fn floating_window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        if !self.is_floating_visible() {
+            return None;
         }
 
+        self.floating
+            .tiles_with_render_positions()
+            .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
+    }
+
+    /// Returns the tiled window under the point, as if no floating window covered it.
+    pub fn scrolling_window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
         self.scrolling.window_under(pos)
     }
 

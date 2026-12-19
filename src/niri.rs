@@ -4077,19 +4077,18 @@ impl Niri {
                 .interactive_moved_window_under(output, pos_within_output)
                 .map(mapped_hit_data)
         };
-        let drawer_under = || {
+        // The workspace windows and the Drawer, in the order that render_inner() draws them in.
+        let layout_under = || {
             self.layout
-                .drawer_under(output, pos_within_output)
+                .hit_under(output, pos_within_output)
                 .map(|hit| match hit {
-                    DrawerHit::Window(mapped, hit) => mapped_hit_data((mapped, hit)),
+                    LayoutHit::Window(mapped, hit)
+                    | LayoutHit::Drawer(DrawerHit::Window(mapped, hit)) => {
+                        mapped_hit_data((mapped, hit))
+                    }
                     // The panel takes the hit, so that nothing below it gets it.
-                    DrawerHit::Panel => (None, (None, None)),
+                    LayoutHit::Drawer(DrawerHit::Panel) => (None, (None, None)),
                 })
-        };
-        let window_under = || {
-            self.layout
-                .window_under(output, pos_within_output)
-                .map(mapped_hit_data)
         };
 
         let mon = self.layout.monitor_for_output(output).unwrap();
@@ -4104,8 +4103,7 @@ impl Niri {
         if mon.render_above_top_layer() {
             under = under
                 .or_else(interactive_moved_window_under)
-                .or_else(drawer_under)
-                .or_else(window_under)
+                .or_else(layout_under)
                 .or_else(|| layer_toplevel_under(Layer::Background));
         } else {
             if self.is_inside_hot_corner(output, pos_within_output) {
@@ -4119,12 +4117,15 @@ impl Niri {
                 .or_else(|| layer_toplevel_under(Layer::Top));
 
             if is_overview_open && under.is_none() {
-                rv.overview = true;
+                // The Drawer is not part of the zoomed-out workspaces: its windows take real
+                // input in the overview.
+                rv.overview = self
+                    .layout
+                    .drawer_under(output, pos_within_output)
+                    .is_none();
             }
 
-            under = under
-                .or_else(interactive_moved_window_under)
-                .or_else(drawer_under);
+            under = under.or_else(interactive_moved_window_under);
 
             if !is_overview_open {
                 under = under
@@ -4132,7 +4133,7 @@ impl Niri {
                     .or_else(|| layer_popup_under(Layer::Background));
             }
 
-            under = under.or_else(window_under);
+            under = under.or_else(layout_under);
 
             if !is_overview_open {
                 under = under
@@ -5198,6 +5199,19 @@ impl Niri {
             }};
         }
 
+        // Draws the Drawer if $place is its place in the stacking order now.
+        macro_rules! push_drawer {
+            ($place:expr) => {{
+                self.layout.render_drawer_for_output(
+                    ctx.r(),
+                    output,
+                    $place,
+                    focus_ring,
+                    &mut |elem| push(elem.into()),
+                );
+            }};
+        }
+
         // The overlay layer elements go next.
         push_popups_from_layer!(Layer::Overlay);
         push_normal_from_layer!(Layer::Overlay);
@@ -5208,15 +5222,13 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
-            // The Drawer is above all workspace windows. contents_under() matches this order.
-            self.layout
-                .render_drawer_for_output(ctx.r(), output, focus_ring, &mut |elem| {
-                    push(elem.into())
-                });
-
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            // The Drawer is shown here only while it has focus. Layout::hit_under() matches
+            // this order.
+            mon.render_workspaces_floating(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            push_drawer!(DrawerPlace::BelowFloating);
+            mon.render_workspaces_scrolling(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
 
             // Draw only the background layer, matching fill_xray_elements(). The idea is that with
             // transparent fullscreen backdrop, the fullscreen window having or not having xray
@@ -5235,11 +5247,8 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
-            // The Drawer is above all workspace windows. contents_under() matches this order.
-            self.layout
-                .render_drawer_for_output(ctx.r(), output, focus_ring, &mut |elem| {
-                    push(elem.into())
-                });
+            // In the overview the Drawer is above everything that is zoomed out.
+            push_drawer!(DrawerPlace::AboveWorkspaces);
 
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
@@ -5261,7 +5270,11 @@ impl Niri {
                 push_popups_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
             }
 
-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            // Floating windows, the Drawer, tiled windows. Layout::hit_under() matches this
+            // order.
+            mon.render_workspaces_floating(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            push_drawer!(DrawerPlace::BelowFloating);
+            mon.render_workspaces_scrolling(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
 
             for (ws, geo) in mon.workspaces_with_render_geo() {
                 // The render element namespace. This will be set to the workspace index for

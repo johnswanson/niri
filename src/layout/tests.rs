@@ -21,6 +21,7 @@ mod animations;
 mod backgrounds;
 mod drawer;
 mod drawer_fullscreen;
+mod drawer_stacking;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
@@ -171,8 +172,9 @@ impl LayoutElement for TestWindow {
         (0, 0).into()
     }
 
-    fn is_in_input_region(&self, _point: Point<f64, Logical>) -> bool {
-        false
+    fn is_in_input_region(&self, point: Point<f64, Logical>) -> bool {
+        // The whole window takes input, so that tests can tell an input hit from an activation.
+        Rectangle::from_size(self.size().to_f64()).contains(point)
     }
 
     fn request_size(

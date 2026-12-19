@@ -571,6 +571,26 @@ pub enum HitType {
     },
 }
 
+/// Where the Drawer is in the stacking order of its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerPlace {
+    /// Above all workspace windows, floating ones included. This is the place in the overview,
+    /// where the Drawer is not zoomed and the workspaces are.
+    AboveWorkspaces,
+    /// Below the floating windows of the workspaces and above their tiled windows. This is the
+    /// place in the normal view and during a workspace switch.
+    BelowFloating,
+}
+
+/// What the layout has on top at a point of an output.
+#[derive(Debug)]
+pub enum LayoutHit<'a, W: LayoutElement> {
+    /// A workspace window.
+    Window(&'a W, HitType),
+    /// The Drawer: one of its windows, or its panel.
+    Drawer(DrawerHit<'a, W>),
+}
+
 #[derive(Debug)]
 enum OverviewProgress {
     Animation(Animation),
@@ -2829,39 +2849,100 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
+    /// Returns where the Drawer is in the stacking order of the given output now.
+    ///
+    /// Returns `None` when the output does not show the Drawer. Drawing and hit-testing both
+    /// take the order from here.
+    pub fn drawer_place(&self, output: &Output) -> Option<DrawerPlace> {
+        if !self.drawer.is_visible() || !self.is_drawer_layer_shown(output) {
+            return None;
+        }
+
+        // The same condition as the one that makes workspace window hits activation-only.
+        if self.overview_progress.is_some() {
+            Some(DrawerPlace::AboveWorkspaces)
+        } else {
+            Some(DrawerPlace::BelowFloating)
+        }
+    }
+
+    /// Returns whether the given output shows what belongs to the Drawer: the Drawer itself
+    /// while it is open or sliding, and the urgent line of the closed Drawer.
+    ///
+    /// This is the rule for floating windows, applied to the output: a fullscreen workspace
+    /// window that has focus hides the Drawer, as it hides the bar. The Drawer shows over that
+    /// window while the Drawer has focus. A Drawer hidden this way stays open.
+    pub fn is_drawer_layer_shown(&self, output: &Output) -> bool {
+        if self.drawer.output() != Some(output) {
+            return false;
+        }
+        let Some(mon) = self.monitor_for_output(output) else {
+            return false;
+        };
+
+        self.drawer_has_focus() || !mon.render_above_top_layer()
+    }
+
+    /// Returns whether the given output shows the Drawer now.
+    pub fn is_drawer_shown(&self, output: &Output) -> bool {
+        self.drawer_place(output).is_some()
+    }
+
+    /// Returns what the layout has on top at the given point of the output: a workspace window,
+    /// or the Drawer.
+    ///
+    /// The order matches the order of drawing: see `DrawerPlace`.
+    pub fn hit_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<LayoutHit<'_, W>> {
+        let mon = self.monitor_for_output(output)?;
+
+        let window = |(window, hit)| LayoutHit::Window(window, hit);
+        let drawer = || self.drawer.hit(pos_within_output).map(LayoutHit::Drawer);
+
+        match self.drawer_place(output) {
+            None => mon.window_under(pos_within_output).map(window),
+            Some(DrawerPlace::AboveWorkspaces) => {
+                drawer().or_else(|| mon.window_under(pos_within_output).map(window))
+            }
+            Some(DrawerPlace::BelowFloating) => mon
+                .floating_window_under(pos_within_output)
+                .map(window)
+                .or_else(drawer)
+                .or_else(|| mon.scrolling_window_under(pos_within_output).map(window)),
+        }
+    }
+
     /// Returns what the Drawer has under the given point of the output.
     ///
-    /// Returns `None` when the Drawer does not cover the point: it is on another output, it is
-    /// closed, or the point is beside it.
+    /// Returns `None` when the Drawer is not on top at the point: it is not shown on this
+    /// output, the point is beside it, or a floating workspace window covers it there.
     pub fn drawer_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<DrawerHit<'_, W>> {
-        if self.drawer.visible_output() != Some(output) {
-            return None;
+        match self.hit_under(output, pos_within_output)? {
+            LayoutHit::Drawer(hit) => Some(hit),
+            LayoutHit::Window(..) => None,
         }
-
-        self.drawer.hit(pos_within_output)
     }
 
     /// Returns the window under the cursor and the hit type.
     ///
-    /// The Drawer is above all workspace windows, so where it covers the point, only its own
-    /// windows can be hit.
+    /// Returns `None` where the Drawer's panel is on top with no window on it.
     pub fn window_under(
         &self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<(&W, HitType)> {
-        match self.drawer_under(output, pos_within_output) {
-            Some(DrawerHit::Window(window, hit)) => return Some((window, hit)),
-            Some(DrawerHit::Panel) => return None,
-            None => (),
+        match self.hit_under(output, pos_within_output)? {
+            LayoutHit::Window(window, hit) => Some((window, hit)),
+            LayoutHit::Drawer(DrawerHit::Window(window, hit)) => Some((window, hit)),
+            LayoutHit::Drawer(DrawerHit::Panel) => None,
         }
-
-        let mon = self.monitor_for_output(output)?;
-        mon.window_under(pos_within_output)
     }
 
     pub fn resize_edges_under(
@@ -2869,9 +2950,10 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<ResizeEdge> {
-        if self.drawer_under(output, pos_within_output).is_some() {
+        // Only a workspace window that is on top at the point can be resized from there.
+        let Some(LayoutHit::Window(..)) = self.hit_under(output, pos_within_output) else {
             return None;
-        }
+        };
 
         let mon = self.monitor_for_output(output)?;
         mon.resize_edges_under(pos_within_output)
@@ -5420,18 +5502,19 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    /// Renders the Drawer if the given output draws it now.
+    /// Renders the Drawer if the given output shows it now at the given place.
     ///
-    /// The Drawer goes above all workspace windows of the output and below the interactively
-    /// moved window.
+    /// Call this once for each `DrawerPlace`, at that place in the order of drawing. The Drawer
+    /// is drawn by the call whose place is the current one.
     pub fn render_drawer_for_output<R: NiriRenderer>(
         &self,
         ctx: RenderCtx<R>,
         output: &Output,
+        place: DrawerPlace,
         focus_ring: bool,
         push: &mut dyn FnMut(DrawerRenderElement<R>),
     ) {
-        if self.drawer.visible_output() != Some(output) {
+        if self.drawer_place(output) != Some(place) {
             return;
         }
 

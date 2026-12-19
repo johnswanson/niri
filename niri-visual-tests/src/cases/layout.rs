@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use niri::animation::Clock;
-use niri::layout::{ActivateWindow, AddWindowTarget, LayoutElement as _, Options, SizingMode};
+use niri::layout::{
+    ActivateWindow, AddWindowTarget, DrawerPlace, LayoutElement as _, Options, SizingMode,
+};
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
@@ -358,13 +360,17 @@ impl TestCase for Layout {
             target: RenderTarget::Output,
             xray: None,
         };
-        // The Drawer goes first: it is above the workspaces.
-        self.layout
-            .render_drawer_for_output(ctx.r(), &self.output, true, &mut |elem| {
-                rv.push(Box::new(elem) as _)
-            });
+        // Front to back: floating windows, the Drawer, tiled windows.
         let monitor = self.layout.monitor_for_output(&self.output).unwrap();
-        monitor.render_workspaces(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
+        monitor.render_workspaces_floating(ctx.r(), true, &mut |elem| rv.push(Box::new(elem) as _));
+        self.layout.render_drawer_for_output(
+            ctx.r(),
+            &self.output,
+            DrawerPlace::BelowFloating,
+            true,
+            &mut |elem| rv.push(Box::new(elem) as _),
+        );
+        monitor.render_workspaces_scrolling(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
 
         if self.draw_backgrounds {
             let scale = self.output.current_scale().fractional_scale();
