@@ -10,6 +10,7 @@ mod backgrounds;
 mod binds;
 mod drawer;
 mod drawer_drag;
+mod drawer_switches;
 mod drawer_urgent_line;
 mod floating;
 mod fullscreen;

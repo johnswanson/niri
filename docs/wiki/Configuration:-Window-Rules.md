@@ -541,7 +541,8 @@ If the Drawer has focus at that moment, the new window becomes the Drawer's focu
 This rule only decides where the window opens.
 You can move the window out afterwards with the `move-window-out-of-drawer` action.
 
-A window that does not match this rule always opens on a workspace.
+A window that does not match this rule opens on a workspace, unless its parent is a Drawer window.
+A window whose parent is a Drawer window opens as a [dialog in the Drawer](./Configuration:-Drawer.md#dialogs), whether it matches this rule or not, and the list below does not apply to it.
 
 For a window that opens in the Drawer:
 

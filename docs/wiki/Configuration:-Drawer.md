@@ -173,8 +173,10 @@ While the Drawer has focus:
 
 - The focus ring is on the Drawer's focused window, and that window gets the keys you type.
 - Binds that act on the focused window or column act on the Drawer's columns: the focus binds such as `focus-column-left` and `focus-window-down`, the move binds such as `move-column-right`, the resize binds such as `set-column-width`, `consume-window-into-column`, `expel-window-from-column`, `toggle-column-tabbed-display`, and the others of these families.
-- Binds that switch the workspace or the focused output change what is behind the Drawer, and focus stays in the Drawer.
+- Binds that switch the workspace, such as `focus-workspace-down` and `focus-workspace 2`, change the workspace behind the Drawer, and focus stays in the Drawer.
+- Binds that switch the focused output, such as `focus-monitor-left`, move the Drawer to that output, and focus stays in the Drawer. See [Outputs](#outputs).
 - A new window opens on the workspace, and focus stays in the Drawer. A window with the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule opens in the Drawer and becomes its focused window.
+- A dialog of the Drawer's focused window opens in the Drawer and takes focus. See [Dialogs](#dialogs).
 - Binds that move the focused column to a workspace or an output take the Drawer's focused column out of the Drawer. See [Moving a column out](#moving-a-column-out).
 - Binds that move the focused window (and not its column) to another workspace or output do nothing.
 
@@ -191,6 +193,35 @@ Focus moves from one to the other in these ways:
 - An action that focuses a window by name reaches a window in the Drawer: `focus-window --id`, the [recent-windows switcher](./Configuration:-Recent-Windows.md), `focus-window-previous`, an activation request from the window's app, and a click on the popup of a notification from the window. If the Drawer is closed, it opens first, with or without `focus-on-open`.
 
 Windows in the Drawer are in the recent-windows switcher in every scope, because the Drawer goes with you to every workspace and output.
+
+### Outputs
+
+The Drawer is on the focused output.
+When another output gets focus, the Drawer moves there and stays open or closed as it was.
+It takes its width from the output that it is on, so its windows change size when the outputs differ.
+
+This holds however the focused output changes:
+
+- A `focus-monitor-*` bind, or a `focus-workspace` bind that names a workspace on another output.
+- A click on another output, or the pointer moving to another output with [`focus-follows-mouse`](./Configuration:-Input.md#focus-follows-mouse) set.
+- Disconnecting the output that the Drawer is on.
+
+If the Drawer had focus, it keeps focus on the new output.
+The exception is a click on a workspace window, or `focus-follows-mouse` onto one: this focuses the workspace, as it does on a single output.
+
+### Dialogs
+
+A window whose parent is a Drawer window, such as a dialog, opens in the Drawer, with or without the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule.
+It opens as it does next to a parent on a workspace:
+
+- A window that would float on a workspace floats above the Drawer's columns, centered on its parent. It keeps its own size, and the part of it outside the Drawer is not drawn.
+- A window that would not float, for example under `open-floating false`, becomes the column after its parent.
+- It takes focus if its parent has focus. Closing it returns focus to the Drawer's column that had it.
+
+A floating dialog is shown and hidden with the Drawer.
+`focus-floating`, `focus-tiling` and `switch-focus-between-floating-and-tiling` move focus between the dialogs and the columns of the Drawer while the Drawer has focus.
+
+Dialogs are the only floating windows of the Drawer: `toggle-window-floating` does nothing there.
 
 ### Actions
 

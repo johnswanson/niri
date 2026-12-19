@@ -499,7 +499,7 @@ impl XdgShellHandler for State {
                     ..
                 } => {
                     if *in_drawer {
-                        // A window that opens in the Drawer opens as an ordinary column.
+                        // A window that opens in the Drawer is never maximized.
                         toplevel.send_configure();
                         return;
                     }
@@ -1203,8 +1203,13 @@ impl State {
         });
 
         // A window that opens in the Drawer opens on no output and on no workspace. This depends
-        // on the window rule alone, and not on whether the Drawer or a workspace has focus.
-        let in_drawer = rules.open_in_drawer == Some(true);
+        // on the window rule and on the parent, and not on whether the Drawer or a workspace has
+        // focus.
+        let parent_in_drawer = toplevel.parent().is_some_and(|parent| {
+            let drawer = self.niri.layout.drawer();
+            drawer.find_wl_surface(&parent).is_some()
+        });
+        let in_drawer = rules.open_in_drawer == Some(true) || parent_in_drawer;
         let mon = mon.filter(|_| !in_drawer);
 
         // If we're following the parent, don't set the target output, so that when the window is
@@ -1235,17 +1240,32 @@ impl State {
         let mut is_pending_maximized = false;
         if in_drawer {
             // A Drawer window opens as a column: maximized requests and rules, and the
-            // open-floating rule, are not applied.
-            let drawer = self.niri.layout.drawer();
-            width = drawer.resolve_default_width(rules.default_width);
-            height = drawer.resolve_default_height(rules.default_height);
+            // open-floating rule, are not applied. The exception is a window whose parent is a
+            // Drawer window, such as a dialog: it floats above the Drawer when it would float
+            // on a workspace.
+            let is_floating = is_floating && parent_in_drawer;
 
-            let configure_width = if is_full_width {
+            let drawer = self.niri.layout.drawer();
+            width = drawer.resolve_default_width(rules.default_width, false);
+            floating_width = drawer.resolve_default_width(rules.default_width, true);
+            height = drawer.resolve_default_height(rules.default_height, false);
+            floating_height = drawer.resolve_default_height(rules.default_height, true);
+
+            let configure_width = if is_floating {
+                floating_width
+            } else if is_full_width {
                 Some(PresetSize::Proportion(1.))
             } else {
                 width
             };
-            drawer.configure_new_window(window, configure_width, height, &rules);
+            let configure_height = if is_floating { floating_height } else { height };
+            drawer.configure_new_window(
+                window,
+                configure_width,
+                configure_height,
+                is_floating,
+                &rules,
+            );
 
             // A Drawer window never covers the output. Where a workspace window would open
             // fullscreen, it opens in windowed fullscreen: it is told that it is fullscreen, and
