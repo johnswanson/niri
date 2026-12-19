@@ -24,6 +24,7 @@ use crate::cases::gradient_srgb_alpha::GradientSrgbAlpha;
 use crate::cases::gradient_srgblinear::GradientSrgbLinear;
 use crate::cases::gradient_srgblinear_alpha::GradientSrgbLinearAlpha;
 use crate::cases::layout::Layout;
+use crate::cases::notification_popups::NotificationPopups;
 use crate::cases::tile::Tile;
 use crate::cases::window::Window;
 use crate::cases::TestCase;
@@ -115,6 +116,8 @@ fn build_ui(app: &adw::Application) {
         Layout::open_to_the_left_big,
         "Layout - Open To The Left - Big",
     );
+
+    s.add(NotificationPopups::new, "Notification Popups");
 
     s.add(GradientAngle::new, "Gradient - Angle");
     s.add(GradientArea::new, "Gradient - Area");
