@@ -13,6 +13,7 @@ use niri_ipc::{SizeChange, WindowLayout};
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement,
 };
+use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
 use smithay::output::Output;
@@ -29,11 +30,15 @@ use super::{ActivateWindow, HitType, LayoutElement, Options, RemovedTile, Render
 use crate::animation::{Animation, Clock};
 use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::Transaction;
 use crate::utils::{output_size, round_logical_in_physical};
 use crate::window::ResolvedWindowRules;
+
+/// Thickness of the line that the closed Drawer draws while one of its windows is urgent.
+const URGENT_LINE_WIDTH: f64 = 3.;
 
 #[derive(Debug)]
 pub struct Drawer<W: LayoutElement> {
@@ -62,6 +67,8 @@ pub struct Drawer<W: LayoutElement> {
     is_open: bool,
     /// Ongoing slide between closed (0) and open (1).
     open_anim: Option<Animation>,
+    /// Buffer for the urgent line.
+    urgent_line_buffer: SolidColorBuffer,
     /// Clock for driving animations.
     clock: Clock,
     /// Configurable properties of the layout as received from the layout.
@@ -103,6 +110,7 @@ impl<W: LayoutElement> Drawer<W> {
             output_working_area: Rectangle::from_size(output_size),
             is_open: false,
             open_anim: None,
+            urgent_line_buffer: SolidColorBuffer::default(),
             clock,
             options,
         };
@@ -212,6 +220,60 @@ impl<W: LayoutElement> Drawer<W> {
     /// The Drawer's windows are on this output, and on no output when this is `None`.
     pub fn visible_output(&self) -> Option<&Output> {
         self.output.as_ref().filter(|_| self.is_visible())
+    }
+
+    /// Returns whether the Drawer draws its urgent line: it is closed, and one of its windows is
+    /// urgent.
+    ///
+    /// The line goes away as soon as the Drawer starts to open, and comes back as soon as it
+    /// starts to close.
+    pub fn is_urgent_line_shown(&self) -> bool {
+        !self.is_open && self.space.windows().any(|win| win.is_urgent())
+    }
+
+    /// Returns the rectangle of the urgent line, in output coordinates.
+    ///
+    /// The line runs along the outer edge of `area()`, over its full height.
+    pub fn urgent_line_area(&self) -> Rectangle<f64, Logical> {
+        let scale = self.scale.fractional_scale();
+        let area = self.area();
+
+        let width = round_logical_in_physical(scale, URGENT_LINE_WIDTH);
+        let width = width.clamp(1. / scale, area.size.w);
+
+        let x = match self.options.drawer.edge {
+            DrawerEdge::Left => area.loc.x,
+            DrawerEdge::Right => area.loc.x + area.size.w - width,
+        };
+
+        Rectangle::new(Point::new(x, area.loc.y), Size::new(width, area.size.h))
+    }
+
+    /// Returns the color of the urgent line: the urgent color of the border when the border is
+    /// on, and of the focus ring otherwise.
+    fn urgent_line_color(&self) -> niri_config::Color {
+        let layout = &self.options.layout;
+        if layout.border.off {
+            layout.focus_ring.urgent_color
+        } else {
+            layout.border.urgent_color
+        }
+    }
+
+    /// Renders the urgent line in output coordinates.
+    ///
+    /// Renders nothing when `is_urgent_line_shown()` is false.
+    pub fn render_urgent_line(&self, push: &mut dyn FnMut(SolidColorRenderElement)) {
+        if !self.is_urgent_line_shown() {
+            return;
+        }
+
+        push(SolidColorRenderElement::from_buffer(
+            &self.urgent_line_buffer,
+            self.urgent_line_area().loc,
+            1.,
+            Kind::Unspecified,
+        ));
     }
 
     pub fn toggle(&mut self) {
@@ -445,6 +507,9 @@ impl<W: LayoutElement> Drawer<W> {
     }
 
     pub(super) fn update_render_elements(&mut self, is_active: bool) {
+        self.urgent_line_buffer
+            .update(self.urgent_line_area().size, self.urgent_line_color());
+
         self.space
             .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
         self.space

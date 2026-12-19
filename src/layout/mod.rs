@@ -5204,6 +5204,27 @@ impl<W: LayoutElement> Layout<W> {
         self.drawer.render(ctx, focus_ring, push);
     }
 
+    /// Returns whether the given output draws the Drawer's urgent line now.
+    ///
+    /// The line is on the output that the Drawer would open on, while the Drawer is closed and
+    /// one of its windows is urgent.
+    pub fn is_drawer_urgent_line_shown(&self, output: &Output) -> bool {
+        self.drawer.output() == Some(output) && self.drawer.is_urgent_line_shown()
+    }
+
+    /// Renders the Drawer's urgent line if the given output draws it now.
+    pub fn render_drawer_urgent_line_for_output(
+        &self,
+        output: &Output,
+        push: &mut dyn FnMut(SolidColorRenderElement),
+    ) {
+        if !self.is_drawer_urgent_line_shown(output) {
+            return;
+        }
+
+        self.drawer.render_urgent_line(push);
+    }
+
     pub fn set_monitors_overview_state(&mut self) {
         let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
             return;

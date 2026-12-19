@@ -1,4 +1,5 @@
 use niri_config::DrawerEdge;
+use smithay::backend::renderer::Color32F;
 
 use super::*;
 
@@ -754,4 +755,223 @@ fn window_added_to_drawer_without_outputs() {
 
     assert_eq!(drawer_window_ids(&layout), [2]);
     assert_eq!(workspace_window_ids(&layout), [1]);
+}
+
+fn set_urgent(id: usize, urgent: bool) -> Op {
+    Op::SetWindowUrgent { id, urgent }
+}
+
+/// Returns the urgent lines that the output draws: the rectangle and the color of each.
+fn urgent_lines(
+    layout: &mut Layout<TestWindow>,
+    output_id: usize,
+) -> Vec<(Rectangle<f64, Logical>, Color32F)> {
+    let output = output(layout, output_id);
+    layout.update_render_elements(Some(&output));
+
+    let mut lines = vec![];
+    layout.render_drawer_urgent_line_for_output(&output, &mut |elem| {
+        lines.push((elem.geo(), elem.color()));
+    });
+    lines
+}
+
+#[test]
+fn urgent_window_in_closed_drawer_shows_line_at_the_right_edge() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window(1),
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+    ]);
+
+    assert!(layout.is_drawer_urgent_line_shown(&output(&layout, 1)));
+
+    let lines = urgent_lines(&mut layout, 1);
+    assert_eq!(lines.len(), 1);
+    // The right edge of the 1280×720 output, 3 px thick.
+    assert_eq!(
+        lines[0].0,
+        Rectangle::new(Point::from((1277., 0.)), Size::from((3., 720.)))
+    );
+}
+
+#[test]
+fn urgent_line_is_at_the_left_edge_for_a_left_drawer() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::UpdateDrawerConfig {
+            left: true,
+            width: 0.25,
+        },
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+    ]);
+
+    let lines = urgent_lines(&mut layout, 1);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].0,
+        Rectangle::new(Point::from((0., 0.)), Size::from((3., 720.)))
+    );
+}
+
+#[test]
+fn no_urgent_line_without_an_urgent_drawer_window() {
+    let mut layout = check_ops([Op::AddOutput(1), add_window(1), add_window_to_drawer(2)]);
+
+    assert!(!layout.is_drawer_urgent_line_shown(&output(&layout, 1)));
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+
+    // An urgent workspace window is not the Drawer's business.
+    check_ops_on_layout(&mut layout, [set_urgent(1, true)]);
+    assert!(!layout.is_drawer_urgent_line_shown(&output(&layout, 1)));
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+}
+
+#[test]
+fn urgent_line_goes_away_when_no_drawer_window_is_urgent_any_more() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window_to_drawer(2),
+        add_window_to_drawer(3),
+        set_urgent(2, true),
+        set_urgent(3, true),
+    ]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+
+    // One of the two is still urgent.
+    check_ops_on_layout(&mut layout, [set_urgent(2, false)]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+
+    check_ops_on_layout(&mut layout, [set_urgent(3, false)]);
+    assert!(!layout.is_drawer_urgent_line_shown(&output(&layout, 1)));
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+}
+
+#[test]
+fn urgent_line_goes_away_when_the_urgent_window_leaves_the_drawer() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+    ]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+
+    check_ops_on_layout(&mut layout, [Op::MoveWindowOutOfDrawer { id: Some(2) }]);
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+}
+
+#[test]
+fn urgent_line_goes_away_when_the_drawer_opens_and_returns_when_it_closes() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+    ]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+
+    // The line goes as soon as the Drawer starts to open.
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer]);
+    assert!(!layout.is_drawer_urgent_line_shown(&output(&layout, 1)));
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+
+    // The line returns as soon as the Drawer starts to close.
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+}
+
+#[test]
+fn urgent_line_is_only_on_the_active_output() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddOutput(2),
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+        Op::FocusOutput(1),
+    ]);
+
+    assert_eq!(urgent_lines(&mut layout, 1).len(), 1);
+    assert!(!layout.is_drawer_urgent_line_shown(&output(&layout, 2)));
+    assert!(urgent_lines(&mut layout, 2).is_empty());
+
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(2)]);
+    assert!(urgent_lines(&mut layout, 1).is_empty());
+    assert_eq!(urgent_lines(&mut layout, 2).len(), 1);
+}
+
+#[test]
+fn urgent_line_uses_the_urgent_color_of_the_focus_ring() {
+    let color = niri_config::Color::from_rgba8_unpremul(0, 255, 0, 255);
+    let mut config = niri_config::Config::default();
+    config.layout.focus_ring.urgent_color = color;
+    // The border is off, so its urgent color is not the one in use.
+    config.layout.border.urgent_color = niri_config::Color::from_rgba8_unpremul(0, 0, 255, 255);
+
+    let mut layout = check_ops_with_options(
+        Options::from_config(&config),
+        [
+            Op::AddOutput(1),
+            add_window_to_drawer(2),
+            set_urgent(2, true),
+        ],
+    );
+
+    let lines = urgent_lines(&mut layout, 1);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1, Color32F::from(color.to_array_premul()));
+}
+
+#[test]
+fn urgent_line_uses_the_urgent_color_of_the_border_when_the_border_is_on() {
+    let color = niri_config::Color::from_rgba8_unpremul(0, 0, 255, 255);
+    let mut config = niri_config::Config::default();
+    config.layout.border.off = false;
+    config.layout.border.urgent_color = color;
+    config.layout.focus_ring.urgent_color = niri_config::Color::from_rgba8_unpremul(0, 255, 0, 255);
+
+    let mut layout = check_ops_with_options(
+        Options::from_config(&config),
+        [
+            Op::AddOutput(1),
+            add_window_to_drawer(2),
+            set_urgent(2, true),
+        ],
+    );
+
+    let lines = urgent_lines(&mut layout, 1);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1, Color32F::from(color.to_array_premul()));
+}
+
+#[test]
+fn urgent_line_follows_the_working_area_and_the_scale() {
+    let mut layout = check_ops([
+        Op::AddScaledOutput {
+            id: 1,
+            scale: 1.5,
+            layout_config: None,
+        },
+        add_window_to_drawer(2),
+        set_urgent(2, true),
+    ]);
+
+    let area = layout.drawer().area();
+    let lines = urgent_lines(&mut layout, 1);
+    assert_eq!(lines.len(), 1);
+    let line = lines[0].0;
+
+    // The line is a whole number of physical pixels, at the outer edge of the Drawer's area.
+    let physical_width = line.size.w * 1.5;
+    assert!((physical_width - physical_width.round()).abs() < 1e-9);
+    assert!(line.size.w >= 3. && line.size.w < 4., "{}", line.size.w);
+    assert_eq!(line.size.h, area.size.h);
+    assert_eq!(line.loc.y, area.loc.y);
+    assert_eq!(line.loc.x + line.size.w, area.loc.x + area.size.w);
 }
