@@ -2,6 +2,8 @@ Since niri is not a complete desktop environment, you will very likely want to r
 
 ### Notification Daemon
 
+<sup>Since: next release</sup> Niri shows notifications itself: see [`notifications {}`](./Configuration:-Notifications.md). To use another daemon, turn the built-in server off there.
+
 Many apps need one. For example, [mako](https://github.com/emersion/mako) works well. Use [a systemd setup](./Example-systemd-Setup.md) or [`spawn-at-startup`](./Configuration:-Miscellaneous.md#spawn-at-startup).
 
 ### Portals
