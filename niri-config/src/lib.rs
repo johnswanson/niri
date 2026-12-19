@@ -32,6 +32,7 @@ pub mod animations;
 pub mod appearance;
 pub mod binds;
 pub mod debug;
+pub mod drawer;
 pub mod error;
 pub mod gestures;
 pub mod input;
@@ -50,6 +51,7 @@ pub use crate::animations::{Animation, Animations};
 pub use crate::appearance::*;
 pub use crate::binds::*;
 pub use crate::debug::Debug;
+pub use crate::drawer::{Drawer, DrawerEdge};
 pub use crate::error::{ConfigIncludeError, ConfigParseResult};
 pub use crate::gestures::Gestures;
 pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
@@ -98,6 +100,7 @@ pub struct Config {
     pub workspaces: Vec<Workspace>,
     pub recent_windows: RecentWindows,
     pub notifications: Notifications,
+    pub drawer: Drawer,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +217,7 @@ where
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
                 "switch-events" => m_merge!(switch_events),
                 "debug" => m_merge!(debug),
+                "drawer" => m_merge!(drawer),
 
                 // Multipart sections.
                 "output" => {
@@ -1557,6 +1561,13 @@ mod tests {
                     off
                 }
 
+                drawer-open {
+                    duration-ms 150
+                    curve "linear"
+                }
+
+                drawer-close { off; }
+
                 workspace-background-crossfade {
                     duration-ms 250
                     curve "ease-out-quad"
@@ -1635,6 +1646,11 @@ mod tests {
                 Shift+Mod {
                     release { toggle-window-floating; }
                 }
+                Mod+Z { toggle-drawer; }
+                Mod+Shift+Z { open-drawer; }
+                Mod+Ctrl+Z { close-drawer; }
+                Mod+X { move-window-to-drawer; }
+                Mod+Shift+X { move-window-out-of-drawer; }
             }
 
             switch-events {
@@ -1664,6 +1680,11 @@ mod tests {
                     blur true
                 }
                 block-out-from "screencast"
+            }
+
+            drawer {
+                edge "left"
+                width 0.25
             }
 
             recent-windows {
@@ -2389,6 +2410,29 @@ mod tests {
                         ),
                     },
                 ),
+                drawer_open: DrawerOpenAnim(
+                    Animation {
+                        off: false,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 150,
+                                curve: Linear,
+                            },
+                        ),
+                    },
+                ),
+                drawer_close: DrawerCloseAnim(
+                    Animation {
+                        off: true,
+                        kind: Spring(
+                            SpringParams {
+                                damping_ratio: 1.0,
+                                stiffness: 800,
+                                epsilon: 0.0001,
+                            },
+                        ),
+                    },
+                ),
                 workspace_background_crossfade: WorkspaceBackgroundCrossfadeAnim(
                     Animation {
                         off: false,
@@ -3075,6 +3119,101 @@ mod tests {
                         allow_inhibiting: true,
                         hotkey_overlay_title: None,
                     },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            ToggleDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                SHIFT | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            OpenDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                CTRL | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            CloseDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_x,
+                            ),
+                            modifiers: Modifiers(
+                                COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            MoveWindowToDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_x,
+                            ),
+                            modifiers: Modifiers(
+                                SHIFT | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            MoveWindowOutOfDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
                 ],
             ),
             switch_events: SwitchBinds {
@@ -3279,6 +3418,10 @@ mod tests {
                         kind: Fill,
                     },
                 ),
+            },
+            drawer: Drawer {
+                edge: Left,
+                width: 0.25,
             },
         }
         "#);

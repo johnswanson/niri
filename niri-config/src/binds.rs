@@ -549,6 +549,15 @@ pub enum Action {
     OpenOverview,
     CloseOverview,
     DismissNotifications,
+    ToggleDrawer,
+    OpenDrawer,
+    CloseDrawer,
+    MoveWindowToDrawer,
+    #[knuffel(skip)]
+    MoveWindowToDrawerById(u64),
+    MoveWindowOutOfDrawer,
+    #[knuffel(skip)]
+    MoveWindowOutOfDrawerById(u64),
     #[knuffel(skip)]
     ToggleWindowUrgent(u64),
     #[knuffel(skip)]
@@ -966,6 +975,17 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::OpenOverview {} => Self::OpenOverview,
             niri_ipc::Action::CloseOverview {} => Self::CloseOverview,
             niri_ipc::Action::DismissNotifications {} => Self::DismissNotifications,
+            niri_ipc::Action::ToggleDrawer {} => Self::ToggleDrawer,
+            niri_ipc::Action::OpenDrawer {} => Self::OpenDrawer,
+            niri_ipc::Action::CloseDrawer {} => Self::CloseDrawer,
+            niri_ipc::Action::MoveWindowToDrawer { id: None } => Self::MoveWindowToDrawer,
+            niri_ipc::Action::MoveWindowToDrawer { id: Some(id) } => {
+                Self::MoveWindowToDrawerById(id)
+            }
+            niri_ipc::Action::MoveWindowOutOfDrawer { id: None } => Self::MoveWindowOutOfDrawer,
+            niri_ipc::Action::MoveWindowOutOfDrawer { id: Some(id) } => {
+                Self::MoveWindowOutOfDrawerById(id)
+            }
             niri_ipc::Action::ToggleWindowUrgent { id } => Self::ToggleWindowUrgent(id),
             niri_ipc::Action::SetWindowUrgent { id } => Self::SetWindowUrgent(id),
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),

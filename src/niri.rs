@@ -155,6 +155,7 @@ use crate::input::{
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
 use crate::layer::MappedLayer;
+use crate::layout::drawer::{DrawerHit, DrawerRenderElement};
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceBackgroundRenderElement, WorkspaceId};
 use crate::layout::{
@@ -4073,6 +4074,15 @@ impl Niri {
                 .interactive_moved_window_under(output, pos_within_output)
                 .map(mapped_hit_data)
         };
+        let drawer_under = || {
+            self.layout
+                .drawer_under(output, pos_within_output)
+                .map(|hit| match hit {
+                    DrawerHit::Window(mapped, hit) => mapped_hit_data((mapped, hit)),
+                    // The panel takes the hit, so that nothing below it gets it.
+                    DrawerHit::Panel => (None, (None, None)),
+                })
+        };
         let window_under = || {
             self.layout
                 .window_under(output, pos_within_output)
@@ -4091,6 +4101,7 @@ impl Niri {
         if mon.render_above_top_layer() {
             under = under
                 .or_else(interactive_moved_window_under)
+                .or_else(drawer_under)
                 .or_else(window_under)
                 .or_else(|| layer_toplevel_under(Layer::Background));
         } else {
@@ -4108,7 +4119,9 @@ impl Niri {
                 rv.overview = true;
             }
 
-            under = under.or_else(interactive_moved_window_under);
+            under = under
+                .or_else(interactive_moved_window_under)
+                .or_else(drawer_under);
 
             if !is_overview_open {
                 under = under
@@ -4755,16 +4768,19 @@ impl Niri {
         let all_invisible = !monitors_active || self.output_state.is_empty();
 
         let config = self.config.borrow();
-        self.layout.with_windows_mut(|mapped, _output| {
+        self.layout.with_windows_mut(|mapped, output| {
             mapped.update_tiled_state(config.prefer_no_csd);
 
             // We already mark windows as visible elsewhere.
             //
             // The check here is to mark windows as invisible and catch various edge cases such as
             // inactive monitors, newly mapped windows, screencast stop, etc.
+            //
+            // A window on no output is in the closed Drawer. Nothing updates its scanout output
+            // while it is there, so the scanout output cannot tell that it is invisible.
             if mapped.is_marked_visible()
                 && !mapped.is_window_cast_target()
-                && (all_invisible || !mapped.has_scanout_output())
+                && (all_invisible || output.is_none() || !mapped.has_scanout_output())
             {
                 mapped.mark_invisible(&self.event_loop);
             }
@@ -5189,6 +5205,12 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
+            // The Drawer is above all workspace windows. contents_under() matches this order.
+            self.layout
+                .render_drawer_for_output(ctx.r(), output, focus_ring, &mut |elem| {
+                    push(elem.into())
+                });
+
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
             mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
@@ -5209,6 +5231,12 @@ impl Niri {
 
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+
+            // The Drawer is above all workspace windows. contents_under() matches this order.
+            self.layout
+                .render_drawer_for_output(ctx.r(), output, focus_ring, &mut |elem| {
+                    push(elem.into())
+                });
 
             mon.render_insert_hint_between_workspaces(ctx.renderer, &mut |elem| push(elem.into()));
 
@@ -8205,6 +8233,7 @@ niri_render_elements! {
 niri_render_elements! {
     OutputRenderElements<R> => {
         Monitor = MonitorRenderElement<R>,
+        Drawer = DrawerRenderElement<R>,
         RescaledTile = RescaleRenderElement<TileRenderElement<R>>,
         LayerSurface = LayerSurfaceRenderElement<R>,
         RelocatedLayerSurface = CropRenderElement<RelocateRenderElement<RescaleRenderElement<

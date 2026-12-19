@@ -120,6 +120,7 @@ fn build_ui(app: &adw::Application) {
         Layout::open_to_the_left_big,
         "Layout - Open To The Left - Big",
     );
+    s.add(Layout::drawer_open_close, "Layout - Drawer Open And Close");
 
     s.add(NotificationPopups::new, "Notification Popups");
     s.add(

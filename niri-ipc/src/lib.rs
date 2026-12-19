@@ -1201,6 +1201,28 @@ pub enum Action {
     OpenOverview {},
     /// Close the Overview.
     CloseOverview {},
+    /// Toggle (open/close) the Drawer.
+    ToggleDrawer {},
+    /// Open the Drawer.
+    OpenDrawer {},
+    /// Close the Drawer.
+    CloseDrawer {},
+    /// Move the focused workspace window into the Drawer.
+    MoveWindowToDrawer {
+        /// Id of the window to move.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
+    /// Move a window out of the Drawer to a new column on the current workspace.
+    MoveWindowOutOfDrawer {
+        /// Id of the window to move.
+        ///
+        /// If `None`, uses the Drawer's active window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
     /// Toggle urgent status of a window.
     ToggleWindowUrgent {
         /// Id of the window to toggle urgent.

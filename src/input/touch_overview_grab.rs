@@ -187,13 +187,17 @@ impl TouchOverviewGrab {
                     // When activating a window, we want to activate the window's current
                     // workspace. Otherwise, find the workspace that we tapped on.
                     let found = if let Some(window) = &self.window {
-                        layout.window_holder(window).map(|holder| match holder {
-                            HolderRef::Workspace {
-                                monitor,
-                                workspace_idx,
-                                ..
-                            } => (monitor, workspace_idx),
-                        })
+                        layout
+                            .window_holder(window)
+                            .and_then(|holder| match holder {
+                                HolderRef::Workspace {
+                                    monitor,
+                                    workspace_idx,
+                                    ..
+                                } => Some((monitor, workspace_idx)),
+                                // A Drawer window is on no workspace.
+                                HolderRef::Drawer { .. } => None,
+                            })
                     } else if let Some(ws_id) = self.workspace_id {
                         layout
                             .workspaces()

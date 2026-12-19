@@ -8,6 +8,7 @@ mod test_input_backend;
 mod animations;
 mod backgrounds;
 mod binds;
+mod drawer;
 mod floating;
 mod fullscreen;
 mod layer_shell;

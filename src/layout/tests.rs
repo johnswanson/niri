@@ -19,6 +19,7 @@ use crate::render_helpers::memory::MemoryBuffer;
 
 mod animations;
 mod backgrounds;
+mod drawer;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
@@ -796,6 +797,22 @@ enum Op {
         #[proptest(strategy = "arbitrary_layout_part().prop_map(Box::new)")]
         layout_config: Box<niri_config::LayoutPart>,
     },
+    ToggleDrawer,
+    OpenDrawer,
+    CloseDrawer,
+    MoveWindowToDrawer {
+        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
+        id: Option<usize>,
+    },
+    MoveWindowOutOfDrawer {
+        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
+        id: Option<usize>,
+    },
+    UpdateDrawerConfig {
+        left: bool,
+        #[proptest(strategy = "0.01f64..=1.")]
+        width: f64,
+    },
     SetBackgroundImages {
         #[proptest(strategy = "0..=3usize")]
         count: usize,
@@ -1009,8 +1026,9 @@ impl Op {
 
                 let workspace = layout
                     .window_holder(&next_to_id)
-                    .map(|holder| match holder {
-                        HolderRef::Workspace { workspace, .. } => workspace,
+                    .and_then(|holder| match holder {
+                        HolderRef::Workspace { workspace, .. } => Some(workspace),
+                        HolderRef::Drawer { .. } => None,
                     });
 
                 let width = workspace.and_then(|ws| ws.resolve_default_width(None, false));
@@ -1584,6 +1602,27 @@ impl Op {
             Op::ToggleOverview => {
                 layout.toggle_overview();
             }
+            Op::ToggleDrawer => layout.toggle_drawer(),
+            Op::OpenDrawer => {
+                layout.open_drawer();
+            }
+            Op::CloseDrawer => {
+                layout.close_drawer();
+            }
+            Op::MoveWindowToDrawer { id } => layout.move_window_to_drawer(id.as_ref()),
+            Op::MoveWindowOutOfDrawer { id } => layout.move_window_out_of_drawer(id.as_ref()),
+            Op::UpdateDrawerConfig { left, width } => {
+                let mut options = Options::clone(&layout.options);
+                options.drawer = niri_config::Drawer {
+                    edge: if left {
+                        niri_config::DrawerEdge::Left
+                    } else {
+                        niri_config::DrawerEdge::Right
+                    },
+                    width,
+                };
+                layout.update_options(options);
+            }
             Op::UpdateConfig { layout_config } => {
                 let options = Options {
                     layout: niri_config::Layout::from_part(&layout_config),
@@ -1885,6 +1924,9 @@ fn operations_dont_panic() {
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::MoveWorkspaceToOutput(1),
         Op::ToggleColumnTabbedDisplay,
+        Op::ToggleDrawer,
+        Op::MoveWindowToDrawer { id: None },
+        Op::MoveWindowOutOfDrawer { id: None },
         Op::SetBackgroundImages { count: 2 },
     ];
 
@@ -2103,6 +2145,9 @@ fn operations_from_starting_state_dont_panic() {
         Op::ConsumeOrExpelWindowLeft { id: None },
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::ToggleColumnTabbedDisplay,
+        Op::ToggleDrawer,
+        Op::MoveWindowToDrawer { id: None },
+        Op::MoveWindowOutOfDrawer { id: None },
         Op::SetBackgroundImages { count: 2 },
     ];
 

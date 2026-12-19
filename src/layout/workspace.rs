@@ -676,7 +676,12 @@ impl<W: LayoutElement> Workspace<W> {
         self.set_view_size(scale, transform, view_size, working_area);
     }
 
-    fn set_view_size(
+    /// Sets the geometry of the workspace.
+    ///
+    /// A workspace with an output takes its geometry from the output, through
+    /// `update_output_size()`. Only the owner of a workspace that never has an output (the
+    /// Drawer) calls this directly.
+    pub(super) fn set_view_size(
         &mut self,
         scale: smithay::output::Scale,
         transform: Transform,

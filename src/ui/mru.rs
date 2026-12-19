@@ -589,7 +589,11 @@ impl WindowMru {
                 monitor: mon,
                 workspace_idx: ws_idx,
                 ..
-            } = holder;
+            } = holder
+            else {
+                // Drawer windows are not in the switcher.
+                continue;
+            };
             let mon = mon.expect("an active output exists so all workspaces have a monitor");
             let on_current_output = mon.output() == output;
             let on_current_workspace = on_current_output && mon.active_workspace_idx() == ws_idx;

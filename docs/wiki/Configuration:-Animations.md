@@ -63,6 +63,14 @@ animations {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
     }
 
+    drawer-open {
+        spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
+    }
+
+    drawer-close {
+        spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
+    }
+
     workspace-background-crossfade {
         duration-ms 400
         curve "ease-out-cubic"
@@ -441,6 +449,34 @@ The close fade-out animation of the recent windows switcher.
 animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
+    }
+}
+```
+
+#### `drawer-open`
+
+<sup>Since: next release</sup>
+
+The slide-in animation of the [Drawer](./Configuration:-Drawer.md) when it opens.
+
+```kdl
+animations {
+    drawer-open {
+        spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
+    }
+}
+```
+
+#### `drawer-close`
+
+<sup>Since: next release</sup>
+
+The slide-out animation of the [Drawer](./Configuration:-Drawer.md) when it closes.
+
+```kdl
+animations {
+    drawer-close {
+        spring damping-ratio=1.0 stiffness=800 epsilon=0.0001
     }
 }
 ```

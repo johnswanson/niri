@@ -217,6 +217,34 @@ impl Layout {
         rv
     }
 
+    pub fn drawer_open_close(args: Args) -> Self {
+        let mut rv = Self::new(args);
+
+        rv.add_window(TestWindow::freeform(0), Some(PresetSize::Proportion(0.5)));
+        rv.add_window(TestWindow::freeform(1), Some(PresetSize::Proportion(0.5)));
+        rv.add_window(TestWindow::freeform(2), Some(PresetSize::Proportion(0.3)));
+
+        // Open the empty Drawer, move a window into it, close it, and open it again.
+        rv.add_step(500, |l| l.layout.toggle_drawer());
+        rv.add_step(1500, |l| {
+            l.layout.move_window_to_drawer(Some(&2));
+            l.communicate();
+        });
+        rv.add_step(2500, |l| l.layout.toggle_drawer());
+        rv.add_step(3500, |l| l.layout.toggle_drawer());
+
+        rv
+    }
+
+    /// Lets every window take the size that the layout requested.
+    fn communicate(&mut self) {
+        for win in &self.windows {
+            if win.communicate() {
+                self.layout.update_window(win.id(), None);
+            }
+        }
+    }
+
     fn add_window(&mut self, mut window: TestWindow, width: Option<PresetSize>) {
         let ws = self.layout.active_workspace().unwrap();
         let min_size = window.min_size();
@@ -325,11 +353,16 @@ impl TestCase for Layout {
         self.layout.update_render_elements(Some(&self.output));
 
         let mut rv = Vec::new();
-        let ctx = RenderCtx {
+        let mut ctx = RenderCtx {
             renderer,
             target: RenderTarget::Output,
             xray: None,
         };
+        // The Drawer goes first: it is above the workspaces.
+        self.layout
+            .render_drawer_for_output(ctx.r(), &self.output, true, &mut |elem| {
+                rv.push(Box::new(elem) as _)
+            });
         let monitor = self.layout.monitor_for_output(&self.output).unwrap();
         monitor.render_workspaces(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
 

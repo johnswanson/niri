@@ -2777,6 +2777,47 @@ impl State {
                     self.niri.queue_redraw_all();
                 }
             }
+            Action::ToggleDrawer => {
+                self.niri.layout.toggle_drawer();
+                self.niri.queue_redraw_all();
+            }
+            Action::OpenDrawer => {
+                if self.niri.layout.open_drawer() {
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::CloseDrawer => {
+                if self.niri.layout.close_drawer() {
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::MoveWindowToDrawer => {
+                self.niri.layout.move_window_to_drawer(None);
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::MoveWindowToDrawerById(id) => {
+                let id = MappedId::specific(id);
+                if let Some(window) = self.niri.find_window_by_id(id) {
+                    self.niri.layout.move_window_to_drawer(Some(&window));
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::MoveWindowOutOfDrawer => {
+                self.niri.layout.move_window_out_of_drawer(None);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::MoveWindowOutOfDrawerById(id) => {
+                let id = MappedId::specific(id);
+                if let Some(window) = self.niri.find_window_by_id(id) {
+                    self.niri.layout.move_window_out_of_drawer(Some(&window));
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
             Action::ToggleWindowUrgent(id) => {
                 let window = self
                     .niri

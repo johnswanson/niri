@@ -108,6 +108,7 @@ nav:
     - Gestures: Configuration:-Gestures.md
     - Recent Windows: Configuration:-Recent-Windows.md
     - Notifications: Configuration:-Notifications.md
+    - Drawer: Configuration:-Drawer.md
     - Debug Options: Configuration:-Debug-Options.md
     - Include: Configuration:-Include.md
   - Development:
