@@ -60,6 +60,7 @@ use crate::input::swipe_tracker::SwipeTracker;
 use crate::layout::scrolling::ScrollDirection;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
+use crate::render_helpers::background_image::BackgroundImage;
 use crate::render_helpers::offscreen::OffscreenData;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::snapshot::RenderSnapshot;
@@ -399,6 +400,8 @@ pub struct Options {
     pub gestures: niri_config::Gestures,
     pub overview: niri_config::Overview,
     pub blur: niri_config::Blur,
+    /// Background images for workspaces, by workspace position.
+    pub background_images: Vec<Rc<BackgroundImage>>,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -668,10 +671,22 @@ impl Options {
             gestures: config.gestures,
             overview: config.overview,
             blur: config.blur,
+            background_images: Vec::new(),
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
         }
+    }
+
+    /// Returns the background image of the workspace at position `idx` on its output, counted
+    /// from zero: the images in order, starting again from the first one past the end of the
+    /// list.
+    pub fn background_image_for_position(&self, idx: usize) -> Option<Rc<BackgroundImage>> {
+        let images = &self.background_images;
+        if images.is_empty() {
+            return None;
+        }
+        Some(images[idx % images.len()].clone())
     }
 
     fn with_merged_layout(mut self, part: Option<&niri_config::LayoutPart>) -> Self {
@@ -828,6 +843,7 @@ impl<W: LayoutElement> Layout<W> {
                     {
                         source.clean_up_workspaces();
                     }
+                    source.update_workspace_backgrounds();
                 }
                 workspaces.reverse();
 
@@ -1221,6 +1237,7 @@ impl<W: LayoutElement> Layout<W> {
                                 mon.workspaces.remove(1);
                                 mon.active_workspace_idx = 0;
                             }
+                            mon.update_workspace_backgrounds();
                             return Some(removed);
                         }
                     }
@@ -2536,6 +2553,20 @@ impl<W: LayoutElement> Layout<W> {
 
         let zoom = self.overview_zoom();
 
+        let images = &self.options.background_images;
+        for (mon, idx, ws) in self.workspaces() {
+            let expected = match mon {
+                Some(_) if !images.is_empty() => Some(&images[idx % images.len()]),
+                _ => None,
+            };
+            assert_eq!(
+                ws.background_image().map(Rc::as_ptr),
+                expected.map(Rc::as_ptr),
+                "workspace at position {idx} must have the background image for its position, \
+                 and no image without an output"
+            );
+        }
+
         let mut move_win_id = None;
         if let Some(state) = &self.interactive_move {
             match state {
@@ -3097,7 +3128,28 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        self.update_options(Options::from_config(config));
+        // The config holds only the paths of the background images. The loaded images are set
+        // through set_background_images().
+        self.update_options(Options {
+            background_images: self.options.background_images.clone(),
+            ..Options::from_config(config)
+        });
+    }
+
+    /// Sets the background images for workspaces, by workspace position.
+    pub fn set_background_images(&mut self, images: Vec<Rc<BackgroundImage>>) {
+        if self.options.background_images == images {
+            return;
+        }
+
+        self.update_options(Options {
+            background_images: images,
+            ..Options::clone(&self.options)
+        });
+    }
+
+    pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
+        &self.options.background_images
     }
 
     fn update_options(&mut self, options: Options) {

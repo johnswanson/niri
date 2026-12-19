@@ -251,6 +251,13 @@ impl BackgroundImage {
     }
 }
 
+// Two images are equal only when they are the same decoded image.
+impl PartialEq for BackgroundImage {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 impl fmt::Debug for BackgroundImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BackgroundImage")
