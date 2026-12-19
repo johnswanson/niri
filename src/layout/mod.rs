@@ -3027,6 +3027,9 @@ impl<W: LayoutElement> Layout<W> {
 
         // Scroll the view if needed.
         if let Some((output, pos_within_output, is_scrolling)) = dnd_scroll {
+            // The Drawer hides the workspace windows below it from the DnD hold.
+            let is_over_drawer = self.drawer_under(&output, pos_within_output).is_some();
+
             if let Some(mon) = self.monitor_for_output_mut(&output) {
                 let mut scrolled = false;
 
@@ -3057,7 +3060,8 @@ impl<W: LayoutElement> Layout<W> {
                         .or_else(|| {
                             mon.workspace_under_narrow(pos_within_output)
                                 .map(|ws| DndHoldTarget::Workspace(ws.id()))
-                        });
+                        })
+                        .filter(|_| !is_over_drawer);
 
                     let dnd = self.dnd.as_mut().unwrap();
                     if let Some(target) = target {

@@ -593,3 +593,45 @@ fn invariant_check_rejects_drawer_window_on_a_workspace() {
 
     layout.verify_invariants();
 }
+
+#[test]
+fn dnd_hold_over_the_drawer_does_not_activate_the_window_below() {
+    // Holding a drag over window 2 for a second activates it, unless the Drawer covers it.
+    let hold_over_window_2 = |open_drawer: bool| {
+        let mut layout = check_ops([
+            Op::AddOutput(1),
+            add_window(1),
+            Op::SetColumnWidth(SizeChange::SetProportion(50.)),
+            Op::Communicate(1),
+            add_window(2),
+            Op::SetColumnWidth(SizeChange::SetProportion(50.)),
+            Op::Communicate(2),
+            Op::FocusColumnLeft,
+            Op::CompleteAnimations,
+        ]);
+        if open_drawer {
+            check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+        }
+        assert_eq!(layout.focus().map(|win| *win.id()), Some(1));
+
+        check_ops_on_layout(
+            &mut layout,
+            [
+                Op::DndUpdate {
+                    output_idx: 1,
+                    px: 1000.,
+                    py: 360.,
+                },
+                Op::AdvanceAnimations { msec_delta: 100 },
+                Op::AdvanceAnimations { msec_delta: 1000 },
+                Op::AdvanceAnimations { msec_delta: 1000 },
+                Op::DndEnd,
+                Op::CompleteAnimations,
+            ],
+        );
+        layout.focus().map(|win| *win.id())
+    };
+
+    assert_eq!(hold_over_window_2(false), Some(2));
+    assert_eq!(hold_over_window_2(true), Some(1));
+}
