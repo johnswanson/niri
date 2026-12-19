@@ -367,3 +367,47 @@ fn drawer_in_the_overview_is_shown_over_a_fullscreen_workspace() {
     assert!(is_drawer_shown(&layout));
     assert_eq!(under(&layout, 1200., 700.), DrawerWindow(2, Input));
 }
+
+#[test]
+fn urgent_line_of_the_closed_drawer_is_hidden_over_a_focused_fullscreen_window() {
+    let mut layout = fullscreen_and_drawer();
+    let output = layout.outputs().next().unwrap().clone();
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::SetWindowUrgent {
+            id: 2,
+            urgent: true,
+        }],
+    );
+    assert!(!layout.drawer().is_open());
+    assert!(layout.drawer().is_urgent_line_shown());
+    assert!(!layout.is_drawer_urgent_line_shown(&output));
+    let mut lines = 0;
+    layout.render_drawer_urgent_line_for_output(&output, &mut |_| lines += 1);
+    assert_eq!(lines, 0);
+
+    // The line shows when the window leaves fullscreen.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FullscreenWindow(1),
+            Op::Communicate(1),
+            Op::CompleteAnimations,
+        ],
+    );
+    assert!(layout.is_drawer_urgent_line_shown(&output));
+
+    // And in the overview over a fullscreen window, as the Drawer does.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FullscreenWindow(1),
+            Op::Communicate(1),
+            Op::CompleteAnimations,
+        ],
+    );
+    assert!(!layout.is_drawer_urgent_line_shown(&output));
+    check_ops_on_layout(&mut layout, [Op::ToggleOverview, Op::CompleteAnimations]);
+    assert!(layout.is_drawer_urgent_line_shown(&output));
+}
