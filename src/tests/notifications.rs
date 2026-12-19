@@ -302,7 +302,7 @@ fn focus_urgent_window_goes_to_the_window_of_the_latest_notification_first() {
     }
     assert_eq!(urgent_app_ids(&mut f), ["chat", "mail"]);
 
-    let mut focus_urgent_window = |f: &mut Fixture| {
+    let focus_urgent_window = |f: &mut Fixture| {
         let action = Action::FocusUrgentWindow;
         f.niri_state().do_action(action, false, InputTime::now());
         f.niri_state().refresh_and_flush_clients();
