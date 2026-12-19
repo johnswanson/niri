@@ -1708,6 +1708,7 @@ mod tests {
                 Mod+Z { toggle-drawer; }
                 Mod+Shift+Z { open-drawer; }
                 Mod+Ctrl+Z { close-drawer; }
+                Mod+Alt+Z { focus-drawer-toggle; }
                 Mod+X { move-window-to-drawer; }
                 Mod+Shift+X { move-window-out-of-drawer; }
             }
@@ -1753,6 +1754,7 @@ mod tests {
                     blur true
                 }
                 default-column-width { proportion 0.5; }
+                focus-on-open
             }
 
             recent-windows {
@@ -3250,6 +3252,25 @@ mod tests {
                     Bind {
                         key: Key {
                             trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                ALT | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            FocusDrawerToggle,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
                                 XK_x,
                             ),
                             modifiers: Modifiers(
@@ -3522,6 +3543,7 @@ mod tests {
                         0.5,
                     ),
                 ),
+                focus_on_open: true,
             },
         }
         "#);

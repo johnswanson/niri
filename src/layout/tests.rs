@@ -20,6 +20,7 @@ use crate::render_helpers::memory::MemoryBuffer;
 mod animations;
 mod backgrounds;
 mod drawer;
+mod drawer_fullscreen;
 mod fullscreen;
 
 impl<W: LayoutElement> Default for Layout<W> {
@@ -259,6 +260,12 @@ impl LayoutElement for TestWindow {
 
     fn request_windowed_fullscreen(&mut self, value: bool) {
         self.0.is_pending_windowed_fullscreen.set(value);
+
+        // Like a real window: a window pending windowed fullscreen is not pending true
+        // fullscreen.
+        if value && self.0.pending_sizing_mode.get().is_fullscreen() {
+            self.0.pending_sizing_mode.set(SizingMode::Normal);
+        }
     }
 
     fn is_child_of(&self, parent: &Self) -> bool {
@@ -810,6 +817,7 @@ enum Op {
     ToggleDrawer,
     OpenDrawer,
     CloseDrawer,
+    FocusDrawerToggle,
     MoveWindowToDrawer {
         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
         id: Option<usize>,
@@ -824,6 +832,7 @@ enum Op {
         width: f64,
         #[proptest(strategy = "proptest::option::of(arbitrary_drawer_column_width())")]
         default_column_width: Option<PresetSize>,
+        focus_on_open: bool,
     },
     SetBackgroundImages {
         #[proptest(strategy = "0..=3usize")]
@@ -1667,12 +1676,14 @@ impl Op {
             Op::CloseDrawer => {
                 layout.close_drawer();
             }
+            Op::FocusDrawerToggle => layout.focus_drawer_toggle(),
             Op::MoveWindowToDrawer { id } => layout.move_window_to_drawer(id.as_ref()),
             Op::MoveWindowOutOfDrawer { id } => layout.move_window_out_of_drawer(id.as_ref()),
             Op::UpdateDrawerConfig {
                 left,
                 width,
                 default_column_width,
+                focus_on_open,
             } => {
                 let mut options = Options::clone(&layout.options);
                 options.drawer = niri_config::Drawer {
@@ -1683,6 +1694,7 @@ impl Op {
                     },
                     width,
                     default_column_width,
+                    focus_on_open,
                     ..options.drawer
                 };
                 layout.update_options(options);
@@ -1993,6 +2005,7 @@ fn operations_dont_panic() {
         Op::MoveWorkspaceToOutput(1),
         Op::ToggleColumnTabbedDisplay,
         Op::ToggleDrawer,
+        Op::FocusDrawerToggle,
         Op::AddWindowToDrawer {
             params: TestWindowParams::new(8),
         },
@@ -2219,6 +2232,7 @@ fn operations_from_starting_state_dont_panic() {
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::ToggleColumnTabbedDisplay,
         Op::ToggleDrawer,
+        Op::FocusDrawerToggle,
         Op::AddWindowToDrawer {
             params: TestWindowParams::new(8),
         },

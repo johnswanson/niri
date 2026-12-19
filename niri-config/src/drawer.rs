@@ -2,7 +2,7 @@ use knuffel::errors::DecodeError;
 
 use crate::appearance::{BackgroundEffect, BackgroundEffectRule};
 use crate::layout::{DefaultPresetSize, PresetSize};
-use crate::utils::MergeWith;
+use crate::utils::{Flag, MergeWith};
 use crate::Color;
 
 /// Default color of the Drawer's panel: slightly darker than the default workspace background.
@@ -24,6 +24,8 @@ pub struct Drawer {
     ///
     /// `None` leaves the width to the window.
     pub default_column_width: Option<PresetSize>,
+    /// Whether opening the Drawer with the open and toggle actions gives it focus.
+    pub focus_on_open: bool,
 }
 
 impl Default for Drawer {
@@ -35,6 +37,7 @@ impl Default for Drawer {
             opacity: 1.,
             background_effect: BackgroundEffect::default(),
             default_column_width: Some(PresetSize::Proportion(1.)),
+            focus_on_open: false,
         }
     }
 }
@@ -64,11 +67,14 @@ pub struct DrawerPart {
     pub background_effect: BackgroundEffectRule,
     #[knuffel(child)]
     pub default_column_width: Option<DefaultPresetSize>,
+    #[knuffel(child)]
+    pub focus_on_open: Option<Flag>,
 }
 
 impl MergeWith<DrawerPart> for Drawer {
     fn merge_with(&mut self, part: &DrawerPart) {
         merge_clone!((self, part), edge, background_color, opacity);
+        merge!((self, part), focus_on_open);
         self.background_effect.merge_with(&part.background_effect);
 
         if let Some(DrawerWidth(width)) = part.width {
@@ -182,6 +188,7 @@ mod tests {
                     1.0,
                 ),
             ),
+            focus_on_open: false,
         }
         ");
     }
@@ -218,6 +225,7 @@ mod tests {
                     1.0,
                 ),
             ),
+            focus_on_open: false,
         }
         ");
     }
@@ -246,8 +254,49 @@ mod tests {
                     1.0,
                 ),
             ),
+            focus_on_open: false,
         }
         ");
+    }
+
+    #[test]
+    fn parse_focus_on_open() {
+        assert_debug_snapshot!(do_parse("drawer { focus-on-open; }"), @"
+        Drawer {
+            edge: Right,
+            width: 0.3333333333333333,
+            background_color: Color {
+                r: 0.2,
+                g: 0.2,
+                b: 0.2,
+                a: 1.0,
+            },
+            opacity: 1.0,
+            background_effect: BackgroundEffect {
+                xray: None,
+                blur: None,
+                noise: None,
+                saturation: None,
+            },
+            default_column_width: Some(
+                Proportion(
+                    1.0,
+                ),
+            ),
+            focus_on_open: true,
+        }
+        ");
+    }
+
+    #[test]
+    fn parse_focus_on_open_false() {
+        assert!(!do_parse("drawer { focus-on-open false; }").focus_on_open);
+    }
+
+    #[test]
+    fn reject_non_boolean_focus_on_open() {
+        let err = parse_error(r#"drawer { focus-on-open "yes"; }"#);
+        assert_debug_snapshot!(err, @r#""ConfigIncludeError { main: Error { source_code: NamedSource { name: \"config.kdl\", source: \"<redacted>\", errors: [  × expected boolean scalar, found string\n] }, includes: [] }""#);
     }
 
     #[test]
@@ -327,6 +376,7 @@ mod tests {
                     0.5,
                 ),
             ),
+            focus_on_open: false,
         }
         ");
     }

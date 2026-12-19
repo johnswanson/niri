@@ -1221,6 +1221,10 @@ pub enum Action {
     OpenDrawer {},
     /// Close the Drawer.
     CloseDrawer {},
+    /// Move focus between the workspace and the Drawer.
+    ///
+    /// Opens the Drawer first when it is closed. Does nothing when the Drawer has no windows.
+    FocusDrawerToggle {},
     /// Move the focused workspace window into the Drawer.
     MoveWindowToDrawer {
         /// Id of the window to move.

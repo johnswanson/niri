@@ -375,12 +375,18 @@ impl<W: LayoutElement> Drawer<W> {
 
     /// Adds a tile as a new column of the Drawer's default column width, and makes it the
     /// Drawer's active window.
+    ///
+    /// A tile that arrives truly fullscreen leaves fullscreen here, whoever the caller is: no
+    /// Drawer window covers the output.
     pub(super) fn add_tile(&mut self, tile: Tile<W>) {
         self.enter_output_for_window(tile.window());
 
         let width = self
             .space
             .resolve_scrolling_width(tile.window(), self.space.resolve_default_width(None, false));
+
+        let id = tile.window().id().clone();
+        let is_fullscreen = tile.window().pending_sizing_mode().is_fullscreen();
 
         self.space.add_tile(
             tile,
@@ -391,20 +397,30 @@ impl<W: LayoutElement> Drawer<W> {
             false,
             None,
         );
+
+        if is_fullscreen {
+            self.space.set_fullscreen(&id, false);
+        }
     }
 
     /// Adds a newly opened window as a new column of the Drawer.
     ///
     /// The window is tiled even when it would open floating on a workspace. `activate` decides
     /// whether the window becomes the Drawer's active window; it never gives the Drawer focus.
+    ///
+    /// A window that was told to open fullscreen opens in windowed fullscreen.
     pub(super) fn add_window(
         &mut self,
-        window: W,
+        mut window: W,
         activate: ActivateWindow,
         width: Option<PresetSize>,
         height: Option<SizeChange>,
         is_full_width: bool,
     ) {
+        if window.pending_sizing_mode().is_fullscreen() {
+            window.request_windowed_fullscreen(true);
+        }
+
         let id = window.id().clone();
         let width = self.space.resolve_scrolling_width(&window, width);
 
@@ -459,6 +475,27 @@ impl<W: LayoutElement> Drawer<W> {
             .configure_new_window(window, width, height, false, rules);
     }
 
+    /// Puts a Drawer window in or out of fullscreen.
+    ///
+    /// Fullscreen in the Drawer is windowed fullscreen: the window is told that it is
+    /// fullscreen, and it stays a tile of its column.
+    pub(super) fn set_fullscreen(&mut self, id: &W::Id, is_fullscreen: bool) {
+        if is_fullscreen {
+            if let Some(window) = self.space.windows_mut().find(|win| win.id() == id) {
+                window.request_windowed_fullscreen(true);
+            }
+        } else {
+            self.space.set_fullscreen(id, false);
+        }
+    }
+
+    /// Toggles windowed fullscreen on a Drawer window.
+    pub(super) fn toggle_fullscreen(&mut self, id: &W::Id) {
+        if let Some(window) = self.space.windows_mut().find(|win| win.id() == id) {
+            window.request_windowed_fullscreen(!window.is_pending_windowed_fullscreen());
+        }
+    }
+
     pub(super) fn remove_tile(&mut self, id: &W::Id, transaction: Transaction) -> RemovedTile<W> {
         let removed = self.space.remove_tile(id, transaction);
 
@@ -494,6 +531,14 @@ impl<W: LayoutElement> Drawer<W> {
     /// This window has keyboard focus only while the Drawer is the focus target.
     pub fn active_window(&self) -> Option<&W> {
         self.space.active_window()
+    }
+
+    /// Returns the rectangle of the Drawer's active window in the open Drawer, in output
+    /// coordinates.
+    pub fn active_window_visual_rectangle(&self) -> Option<Rectangle<f64, Logical>> {
+        let mut rect = self.space.active_window_visual_rectangle()?;
+        rect.loc += self.area().loc;
+        Some(rect)
     }
 
     pub fn find_wl_surface(&self, wl_surface: &WlSurface) -> Option<&W> {

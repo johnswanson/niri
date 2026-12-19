@@ -11,7 +11,13 @@ An open Drawer with no windows shows as an empty panel.
 
 A window gets into the Drawer in two ways: you move it there with an [action](#actions), or it opens there because of the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) window rule.
 
-Keyboard focus stays on the workspace: a window in the Drawer takes pointer input, and it does not take keyboard input.
+Keyboard focus is either on the workspace or in the Drawer.
+See [Focus](#focus) for how it moves between the two.
+
+A window in the Drawer never covers the output.
+When it asks for fullscreen, or you use a fullscreen action on it, it gets [windowed fullscreen](./Fullscreen-and-Maximize.md#windowed-fullscreen): the app is told that it is fullscreen and draws its fullscreen interface, and it stays inside its column.
+A fullscreen workspace window that you move into the Drawer leaves fullscreen first.
+A Drawer window in windowed fullscreen that you move out to a workspace stays in windowed fullscreen.
 
 Here is the `drawer {}` section with its default values:
 
@@ -30,6 +36,7 @@ drawer {
     }
 
     default-column-width { proportion 1.0; }
+    // focus-on-open
 }
 ```
 
@@ -143,6 +150,44 @@ drawer {
 
 Windows that are already in the Drawer keep their widths when you change this setting.
 
+### `focus-on-open`
+
+Set this flag to give the Drawer keyboard focus when the `open-drawer` or `toggle-drawer` action opens it.
+By default, focus stays on the workspace.
+
+```kdl
+drawer {
+    focus-on-open
+}
+```
+
+A Drawer with no windows takes no focus, with or without this flag.
+The `focus-drawer-toggle` action focuses the Drawer whatever this flag says.
+
+### Focus
+
+Either the workspace or the Drawer has keyboard focus, never both.
+The Drawer can have focus only while it is open and holds a window.
+
+While the Drawer has focus:
+
+- The focus ring is on the Drawer's focused window, and that window gets the keys you type.
+- Binds that act on the focused window or column act on the Drawer's columns: the focus binds such as `focus-column-left` and `focus-window-down`, the move binds such as `move-column-right`, the resize binds such as `set-column-width`, `consume-window-into-column`, `expel-window-from-column`, `toggle-column-tabbed-display`, and the others of these families.
+- Binds that switch the workspace or the focused output change what is behind the Drawer, and focus stays in the Drawer.
+- A new window opens on the workspace, and focus stays in the Drawer. A window with the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule opens in the Drawer and becomes its focused window.
+- Binds that move the focused window or column to another workspace or output do nothing.
+
+The Drawer and the workspace each remember their own focused window while the other has focus.
+
+Focus moves from one to the other in these ways:
+
+- The `focus-drawer-toggle` action moves it to the other one.
+- A click on a window focuses the one that holds this window.
+- Closing the Drawer while it has focus returns focus to the workspace.
+- Closing or moving out the last window of the Drawer while it has focus returns focus to the workspace.
+- `move-window-out-of-drawer` without `--id` takes focus to the workspace together with the window.
+- Opening the Drawer gives it focus if `focus-on-open` is set.
+
 ### Actions
 
 These actions work in binds and through `niri msg action`.
@@ -152,12 +197,14 @@ These actions work in binds and through `niri msg action`.
 | `toggle-drawer` | Opens the Drawer if it is closed, and closes it if it is open. |
 | `open-drawer` | Opens the Drawer. |
 | `close-drawer` | Closes the Drawer. |
+| `focus-drawer-toggle` | Moves keyboard focus from the workspace to the Drawer, or from the Drawer back to the workspace window that had focus before. Opens the Drawer first if it is closed. Does nothing if the Drawer has no windows. |
 | `move-window-to-drawer` | Moves the focused workspace window into the Drawer. Focus stays on the workspace, and the Drawer stays open or closed as it was. |
 | `move-window-out-of-drawer` | Moves the Drawer's active window to a new column on the focused workspace, and focuses it. The Drawer's active window is the one that was moved in or that opened there last, unless you have removed it since. |
 
 ```kdl
 binds {
     Mod+Z { toggle-drawer; }
+    Mod+Alt+Z { focus-drawer-toggle; }
     Mod+Shift+Z { move-window-to-drawer; }
     Mod+Ctrl+Z { move-window-out-of-drawer; }
 }
