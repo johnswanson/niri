@@ -19,6 +19,7 @@ use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 
 use crate::input::AnyStartData;
+use crate::layout::holder::HolderRef;
 use crate::niri::State;
 
 pub struct MoveGrab {
@@ -87,12 +88,13 @@ impl MoveGrab {
                 // windows are not activated on click. In the overview, we also try to do a nice
                 // synchronized workspace animation.
                 if layout.is_overview_open() {
-                    let res = layout.workspaces().find_map(|(mon, ws_idx, ws)| {
-                        ws.windows()
-                            .any(|w| w.window == self.window)
-                            .then(|| (mon.map(|mon| mon.output().clone()), ws_idx))
-                    });
-                    if let Some((Some(output), ws_idx)) = res {
+                    if let Some(HolderRef::Workspace {
+                        monitor: Some(mon),
+                        workspace_idx: ws_idx,
+                        ..
+                    }) = layout.window_holder(&self.window)
+                    {
+                        let output = mon.output().clone();
                         layout.focus_output(&output);
                         layout.toggle_overview_to_workspace(ws_idx);
                     }
@@ -139,22 +141,17 @@ impl MoveGrab {
 
     fn begin_view_offset(&mut self, data: &mut State) -> bool {
         let layout = &mut data.niri.layout;
-        let Some(ws_idx) = layout.workspaces().find_map(|(mon, ws_idx, ws)| {
-            let ws_idx = ws
-                .windows()
-                .any(|w| w.window == self.window)
-                .then_some(ws_idx)?;
-            let output = mon?.output();
-
-            // If the window moved to a different output, don't start the gesture.
-            if *output != self.start_output {
-                return None;
+        // If the window moved to a different output, don't start the gesture.
+        let ws_idx = match layout.window_holder(&self.window) {
+            Some(HolderRef::Workspace {
+                monitor: Some(mon),
+                workspace_idx,
+                ..
+            }) if *mon.output() == self.start_output => workspace_idx,
+            _ => {
+                // Can no longer start the gesture.
+                return false;
             }
-
-            Some(ws_idx)
-        }) else {
-            // Can no longer start the gesture.
-            return false;
         };
 
         layout.view_offset_gesture_begin(&self.start_output, Some(ws_idx), false);
@@ -192,13 +189,8 @@ impl MoveGrab {
                 let is_floating = data
                     .niri
                     .layout
-                    .workspaces()
-                    .find_map(|(_, _, ws)| {
-                        ws.windows()
-                            .any(|w| w.window == self.window)
-                            .then(|| ws.is_floating(&self.window))
-                    })
-                    .unwrap_or(false);
+                    .window_holder(&self.window)
+                    .is_some_and(|holder| holder.is_floating(&self.window));
 
                 let is_view_offset =
                     self.enable_view_offset && !is_floating && c.x.abs() > c.y.abs();

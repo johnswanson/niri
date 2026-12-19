@@ -2721,8 +2721,8 @@ impl State {
                 let window = self
                     .niri
                     .layout
-                    .workspaces_mut()
-                    .find_map(|ws| ws.windows_mut().find(|w| w.id().get() == id));
+                    .held_windows_mut()
+                    .find(|w| w.id().get() == id);
                 if let Some(window) = window {
                     if window.rules().opacity.is_some_and(|o| o != 1.) {
                         window.toggle_ignore_opacity_window_rule();
@@ -2781,8 +2781,8 @@ impl State {
                 let window = self
                     .niri
                     .layout
-                    .workspaces_mut()
-                    .find_map(|ws| ws.windows_mut().find(|w| w.id().get() == id));
+                    .held_windows_mut()
+                    .find(|w| w.id().get() == id);
                 if let Some(window) = window {
                     let urgent = window.is_urgent();
                     window.set_urgent(!urgent);
@@ -2793,8 +2793,8 @@ impl State {
                 let window = self
                     .niri
                     .layout
-                    .workspaces_mut()
-                    .find_map(|ws| ws.windows_mut().find(|w| w.id().get() == id));
+                    .held_windows_mut()
+                    .find(|w| w.id().get() == id);
                 if let Some(window) = window {
                     window.set_urgent(true);
                 }
@@ -2804,8 +2804,8 @@ impl State {
                 let window = self
                     .niri
                     .layout
-                    .workspaces_mut()
-                    .find_map(|ws| ws.windows_mut().find(|w| w.id().get() == id));
+                    .held_windows_mut()
+                    .find(|w| w.id().get() == id);
                 if let Some(window) = window {
                     window.set_urgent(false);
                 }

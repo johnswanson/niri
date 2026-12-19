@@ -5110,10 +5110,32 @@ impl<W: LayoutElement> Layout<W> {
             .into_iter();
 
         let rest = self
-            .workspaces()
-            .flat_map(|(mon, _, ws)| ws.windows().map(move |win| (mon, win)));
+            .held_windows()
+            .map(|(holder, win)| (holder.monitor(), win));
 
         moving_window.chain(rest)
+    }
+
+    /// Visits every window that a holder holds, with its holder.
+    ///
+    /// The interactively moved window has no holder and is not visited.
+    pub fn held_windows(&self) -> impl Iterator<Item = (HolderRef<'_, W>, &W)> + '_ {
+        self.workspaces()
+            .flat_map(|(monitor, workspace_idx, workspace)| {
+                let holder = HolderRef::Workspace {
+                    monitor,
+                    workspace_idx,
+                    workspace,
+                };
+                workspace.windows().map(move |win| (holder, win))
+            })
+    }
+
+    /// Visits every window that a holder holds.
+    ///
+    /// The interactively moved window has no holder and is not visited.
+    pub fn held_windows_mut(&mut self) -> impl Iterator<Item = &mut W> + '_ {
+        self.workspaces_mut().flat_map(|ws| ws.windows_mut())
     }
 
     pub fn has_window(&self, window: &W::Id) -> bool {

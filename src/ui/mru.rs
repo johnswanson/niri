@@ -25,6 +25,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::animation::{Animation, Clock};
 use crate::layout::focus_ring::{FocusRing, FocusRingRenderElement};
+use crate::layout::holder::HolderRef;
 use crate::layout::{Layout, LayoutElement as _, LayoutElementRenderElement};
 use crate::niri::Niri;
 use crate::niri_render_elements;
@@ -583,17 +584,20 @@ impl WindowMru {
 
         let config = niri.config.borrow().recent_windows.previews;
         let mut thumbnails = Vec::new();
-        for (mon, ws_idx, ws) in niri.layout.workspaces() {
+        for (holder, mapped) in niri.layout.held_windows() {
+            let HolderRef::Workspace {
+                monitor: mon,
+                workspace_idx: ws_idx,
+                ..
+            } = holder;
             let mon = mon.expect("an active output exists so all workspaces have a monitor");
             let on_current_output = mon.output() == output;
             let on_current_workspace = on_current_output && mon.active_workspace_idx() == ws_idx;
 
-            for mapped in ws.windows() {
-                let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
-                thumbnail.on_current_output = on_current_output;
-                thumbnail.on_current_workspace = on_current_workspace;
-                thumbnails.push(thumbnail);
-            }
+            let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
+            thumbnail.on_current_output = on_current_output;
+            thumbnail.on_current_workspace = on_current_workspace;
+            thumbnails.push(thumbnail);
         }
 
         thumbnails

@@ -73,11 +73,16 @@ macro_rules! forward_to_holder {
 }
 
 impl<'a, W: LayoutElement> HolderRef<'a, W> {
+    /// Monitor that shows this holder, if any.
+    pub fn monitor(&self) -> Option<&'a Monitor<W>> {
+        match self {
+            Self::Workspace { monitor, .. } => *monitor,
+        }
+    }
+
     /// Output that shows this holder, if any.
     pub fn output(&self) -> Option<&'a Output> {
-        match self {
-            Self::Workspace { monitor, .. } => monitor.map(|mon| mon.output()),
-        }
+        self.monitor().map(|mon| mon.output())
     }
 
     pub fn active_window(&self) -> Option<&'a W> {
