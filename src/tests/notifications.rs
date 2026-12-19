@@ -310,6 +310,23 @@ fn notification_marks_its_window_urgent() {
 }
 
 #[test]
+fn notification_received_while_the_session_is_locked_marks_its_window_and_shows_no_popup() {
+    let mut f = set_up_windows();
+    let id = f.add_client();
+    let _lock = f.client(id).state.lock_session();
+    f.double_roundtrip(id);
+    assert!(!matches!(
+        f.niri().lock_state,
+        crate::niri::LockState::Unlocked
+    ));
+
+    f.niri_state().notify(with_desktop_entry("mail"));
+
+    assert_eq!(urgent_app_ids(&mut f), ["mail"]);
+    assert_eq!(popup_summaries(&mut f), [""; 0]);
+}
+
+#[test]
 fn notification_marks_only_the_most_recently_focused_of_its_windows() {
     let mut f = set_up_windows();
     let last_focused_chat = {
