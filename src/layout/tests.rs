@@ -21,6 +21,7 @@ mod animations;
 mod backgrounds;
 mod drawer;
 mod drawer_fullscreen;
+mod drawer_switches;
 mod fullscreen;
 mod urgent;
 

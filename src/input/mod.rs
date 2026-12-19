@@ -3342,7 +3342,7 @@ impl State {
         }
 
         if !pointer.is_grabbed() {
-            self.niri.handle_focus_follows_mouse(pos, &under);
+            self.niri.handle_focus_follows_mouse(pos, new_pos, &under);
         }
 
         self.niri.pointer_contents.clone_from(&under);
@@ -3446,7 +3446,8 @@ impl State {
 
         if !pointer.is_grabbed() {
             let prev_location = pointer.current_location();
-            self.niri.handle_focus_follows_mouse(prev_location, &under);
+            self.niri
+                .handle_focus_follows_mouse(prev_location, pos, &under);
         }
 
         self.niri.pointer_contents.clone_from(&under);
@@ -4358,7 +4359,8 @@ impl State {
                     let pointer = self.niri.seat.get_pointer().unwrap();
                     pointer.current_location()
                 });
-                self.niri.handle_focus_follows_mouse(prev_location, &under);
+                self.niri
+                    .handle_focus_follows_mouse(prev_location, pos, &under);
             }
 
             let time = event.time();
@@ -4584,7 +4586,8 @@ impl State {
                             let pointer = self.niri.seat.get_pointer().unwrap();
                             pointer.current_location()
                         });
-                        self.niri.handle_focus_follows_mouse(prev_location, &under);
+                        self.niri
+                            .handle_focus_follows_mouse(prev_location, pos, &under);
                     }
 
                     let frame = tablet::tool::AxisFrame {
