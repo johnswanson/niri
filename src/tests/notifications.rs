@@ -340,6 +340,28 @@ fn notification_is_matched_by_the_process_of_its_sender() {
     );
 }
 
+#[test]
+fn notification_marks_its_window_in_the_drawer_urgent() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    open_window(&mut f, "mail");
+    let action = Action::MoveWindowToDrawer;
+    f.niri_state().do_action(action, false, InputTime::now());
+    open_window(&mut f, "editor");
+    assert!(f
+        .niri()
+        .layout
+        .drawer()
+        .windows()
+        .any(|m| app_id(m) == "mail"));
+    assert_eq!(app_ids_where(&mut f, Mapped::is_focused), ["editor"]);
+
+    f.niri_state().notify(with_desktop_entry("mail"));
+
+    assert_eq!(urgent_app_ids(&mut f), ["mail"]);
+    assert_eq!(popup_window_app_ids(&mut f), [Some("mail".to_owned())]);
+}
+
 /// Records what niri would tell the apps about invoked default actions: the id of the
 /// notification and the activation token.
 fn record_default_actions(f: &mut Fixture) -> Rc<RefCell<Vec<(u32, String)>>> {
