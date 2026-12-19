@@ -411,3 +411,31 @@ fn urgent_line_of_the_closed_drawer_is_hidden_over_a_focused_fullscreen_window()
     check_ops_on_layout(&mut layout, [Op::ToggleOverview, Op::CompleteAnimations]);
     assert!(layout.is_drawer_urgent_line_shown(&output));
 }
+
+#[test]
+fn dialog_of_a_drawer_window_is_above_its_columns_and_below_floating_workspace_windows() {
+    let mut layout = tiled_drawer_and_floating();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::AddWindowNextTo {
+                params: TestWindowParams {
+                    is_floating: true,
+                    parent_id: Some(2),
+                    ..TestWindowParams::new(4)
+                },
+                next_to_id: 2,
+            },
+            Op::Communicate(4),
+            Op::CompleteAnimations,
+        ],
+    );
+
+    // The dialog is 100x200, centered in the Drawer: it spans (1016, 260) to (1116, 460).
+    // Floating workspace window 3 spans (1100, 100) to (1200, 300).
+    assert_eq!(under(&layout, 1050., 400.), DrawerWindow(4, Input));
+    assert_eq!(under(&layout, 1108., 280.), WorkspaceWindow(3, Input));
+    assert_eq!(under(&layout, 1108., 400.), DrawerWindow(4, Input));
+    assert_eq!(under(&layout, 900., 400.), DrawerWindow(2, Input));
+}
