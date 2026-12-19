@@ -24,6 +24,15 @@ An app can replace its notification: the popup keeps its place, shows the new te
 An app can also close its notification, which removes the popup.
 When a popup expires or its app closes it, niri sends the `NotificationClosed` signal with the reason.
 
+Niri matches each notification to a window and marks that window [urgent](./Configuration:-Window-Rules.md#is-urgent), so that you can see which window wants you.
+It looks for a window of the process that sent the notification.
+When that process has no window, niri looks for a window whose app ID is the `desktop-entry` hint of the notification, and then for one whose app ID is the app name of the notification.
+App IDs are compared without regard to case and to a `.desktop` suffix.
+When several windows match, niri marks only the one that had focus most recently.
+The focused window is never marked, and the popup shows whether or not a window was found.
+
+While the session is locked, a notification still marks its window, but it gets no popup, not even after you unlock.
+
 Niri does not serve notifications when it runs nested in a window, unless the [`dbus-interfaces-in-non-session-instances`](./Configuration:-Debug-Options.md#dbus-interfaces-in-non-session-instances) debug flag is set.
 
 ### `off`
