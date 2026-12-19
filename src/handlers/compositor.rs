@@ -18,7 +18,7 @@ use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shell::xdg::ToplevelCachedState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 
-use super::xdg_shell::add_mapped_toplevel_pre_commit_hook;
+use super::xdg_shell::{add_mapped_toplevel_pre_commit_hook, drawer_opening, DrawerOpening};
 use crate::handlers::XDG_ACTIVATION_TOKEN_TIMEOUT;
 use crate::layout::{ActivateWindow, AddWindowTarget, LayoutElement as _};
 use crate::niri::{CastTarget, ClientState, LockState, State};
@@ -199,18 +199,12 @@ impl CompositorHandler for State {
                     // The mapped pre-commit hook deals with dma-bufs on its own.
                     self.remove_default_dmabuf_pre_commit_hook(surface);
                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
-                    // A window opens in the Drawer because of its window rule, or because its
-                    // parent is a Drawer window.
-                    let rule_in_drawer = rules.open_in_drawer == Some(true);
-                    let drawer_parent = parent
-                        .as_ref()
-                        .filter(|p| self.niri.layout.drawer().has_window(p));
-                    let opens_in_drawer = rule_in_drawer || drawer_parent.is_some();
+                    let drawer_opening = drawer_opening(&self.niri.layout, &rules, toplevel);
 
                     // A window that was told to be fullscreen and opens in the Drawer is in
                     // windowed fullscreen from the start.
                     let start_in_windowed_fullscreen = in_drawer
-                        && opens_in_drawer
+                        && drawer_opening.is_some()
                         && toplevel.with_pending_state(|state| {
                             state.states.contains(xdg_toplevel::State::Fullscreen)
                         });
@@ -224,10 +218,10 @@ impl CompositorHandler for State {
                     }
                     let window = mapped.window.clone();
 
-                    let target = if let Some(p) = drawer_parent {
+                    let target = if let Some(DrawerOpening::DialogOf(p)) = &drawer_opening {
                         // Open dialogs of a Drawer window in the Drawer, above their parent.
                         AddWindowTarget::NextTo(p)
-                    } else if rule_in_drawer {
+                    } else if drawer_opening.is_some() {
                         AddWindowTarget::Drawer
                     } else if let Some(p) = &parent {
                         // Open dialogs next to their parent window.

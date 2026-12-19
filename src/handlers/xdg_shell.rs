@@ -39,13 +39,13 @@ use tracing::field::Empty;
 use crate::input::move_grab::MoveGrab;
 use crate::input::resize_grab::ResizeGrab;
 use crate::input::{AnyStartData, DOUBLE_CLICK_TIME};
-use crate::layout::ActivateWindow;
+use crate::layout::{ActivateWindow, Layout};
 use crate::niri::{CastTarget, PopupGrabState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
     get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state, ResizeEdge,
 };
-use crate::window::{InitialConfigureState, ResolvedWindowRules, Unmapped, WindowRef};
+use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -1202,14 +1202,10 @@ impl State {
                 .map(|mon| (mon, false))
         });
 
-        // A window that opens in the Drawer opens on no output and on no workspace. This depends
-        // on the window rule and on the parent, and not on whether the Drawer or a workspace has
-        // focus.
-        let parent_in_drawer = toplevel.parent().is_some_and(|parent| {
-            let drawer = self.niri.layout.drawer();
-            drawer.find_wl_surface(&parent).is_some()
-        });
-        let in_drawer = rules.open_in_drawer == Some(true) || parent_in_drawer;
+        // A window that opens in the Drawer opens on no output and on no workspace.
+        let drawer_opening = drawer_opening(&self.niri.layout, &rules, toplevel);
+        let parent_in_drawer = matches!(drawer_opening, Some(DrawerOpening::DialogOf(_)));
+        let in_drawer = drawer_opening.is_some();
         let mon = mon.filter(|_| !in_drawer);
 
         // If we're following the parent, don't set the target output, so that when the window is
@@ -1628,6 +1624,33 @@ fn unconstrain_with_padding(
 
     // Could not unconstrain into the padded target, so resort to the regular one.
     positioner.get_unconstrained_geometry(target.to_i32_round())
+}
+
+/// How a new window opens in the Drawer.
+pub(super) enum DrawerOpening {
+    /// Above its parent, which is a Drawer window.
+    DialogOf(Window),
+    /// As a column, because of its window rule.
+    Column,
+}
+
+/// Decides whether a new window opens in the Drawer, and how.
+///
+/// This depends on the parent and on the window rule, and not on whether the Drawer or a
+/// workspace has focus. The initial configure and the map both decide here.
+pub(super) fn drawer_opening(
+    layout: &Layout<Mapped>,
+    rules: &ResolvedWindowRules,
+    toplevel: &ToplevelSurface,
+) -> Option<DrawerOpening> {
+    let drawer = layout.drawer();
+    let parent = toplevel.parent();
+    let parent = parent.and_then(|parent| drawer.find_wl_surface(&parent));
+    if let Some(parent) = parent {
+        return Some(DrawerOpening::DialogOf(parent.window.clone()));
+    }
+
+    (rules.open_in_drawer == Some(true)).then_some(DrawerOpening::Column)
 }
 
 pub fn add_mapped_toplevel_pre_commit_hook(toplevel: &ToplevelSurface) -> HookId {
