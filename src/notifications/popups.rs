@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use niri_config::{BlockOutFrom, CornerRadius};
 use ordered_float::NotNan;
 use pangocairo::cairo::{self, ImageSurface};
 use pangocairo::pango::{self, AttrInt, AttrList, EllipsizeMode, FontDescription, WrapMode};
@@ -11,10 +12,15 @@ use smithay::reexports::gbm::Format as Fourcc;
 use smithay::utils::{Logical, Rectangle, Transform};
 
 use super::core::{place_popups, Popup};
+use crate::niri_render_elements;
+use crate::render_helpers::background_effect::{self, BackgroundEffect, BackgroundEffectElement};
 use crate::render_helpers::memory::MemoryBuffer;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+use crate::render_helpers::xray::XrayPos;
+use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::utils::to_physical_precise_round;
 
 const PADDING: i32 = 8;
@@ -25,9 +31,52 @@ const TEXT_WIDTH: i32 = 320;
 /// A popup shows at most this many lines of text.
 const MAX_LINES: i32 = 8;
 
+/// What stands in for a popup in a capture that it is blocked out of.
+const BLOCK_OUT_COLOR: [f32; 4] = [0., 0., 0., 1.];
+
+niri_render_elements! {
+    PopupRenderElement => {
+        Texture = PrimaryGpuTextureRenderElement,
+        SolidColor = SolidColorRenderElement,
+        BackgroundEffect = BackgroundEffectElement,
+    }
+}
+
+/// How a popup is drawn for one render target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupLook {
+    /// With its text.
+    Text,
+    /// As a solid rectangle of its size.
+    BlockedOut,
+    /// Not at all.
+    Hidden,
+}
+
+impl PopupLook {
+    pub fn for_target(target: RenderTarget, block_out_from: Option<BlockOutFrom>) -> Self {
+        if target.should_hide(block_out_from) {
+            Self::Hidden
+        } else if target.should_block_out(block_out_from) {
+            Self::BlockedOut
+        } else {
+            Self::Text
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PopupRenderer {
     buffers: RefCell<HashMap<(u32, NotNan<f64>), CachedBuffer>>,
+    /// The state behind each popup that is not its text, by notification id.
+    ///
+    /// A popup has no surface to keep its background effect, so the renderer keeps it.
+    backings: RefCell<HashMap<u32, Backing>>,
+}
+
+struct Backing {
+    background_effect: BackgroundEffect,
+    block_out_buffer: SolidColorBuffer,
 }
 
 struct CachedBuffer {
@@ -42,14 +91,20 @@ impl PopupRenderer {
         Self::default()
     }
 
-    /// Renders `popups` into the corner of `area`, which is in output-local coordinates.
+    /// Renders `popups` into the corner of `area` that `config` names. `area` is in output-local
+    /// coordinates.
+    ///
+    /// The position, the opacity, the background effect, and the block-out are read from `config`
+    /// on every call, so a changed config shows on the next frame.
     pub fn render<'a, R: NiriRenderer>(
         &self,
-        renderer: &mut R,
+        mut ctx: RenderCtx<R>,
         scale: f64,
         area: Rectangle<f64, Logical>,
+        config: &niri_config::Notifications,
+        blur_config: niri_config::Blur,
         popups: impl Iterator<Item = &'a Popup>,
-        push: &mut dyn FnMut(PrimaryGpuTextureRenderElement),
+        push: &mut dyn FnMut(PopupRenderElement),
     ) {
         let _span = tracy_client::span!("PopupRenderer::render");
 
@@ -76,34 +131,77 @@ impl PopupRenderer {
                     .ok(),
             });
             if let Some(buffer) = &cached.buffer {
-                buffers.push(buffer.clone());
+                buffers.push((popup.id, buffer.clone()));
             }
         }
         cache.retain(|(id, _), _| ids.contains(id));
+
+        let mut backings = self.backings.borrow_mut();
+        backings.retain(|id, _| ids.contains(id));
 
         if buffers.is_empty() {
             return;
         }
 
-        let sizes: Vec<_> = buffers.iter().map(|buffer| buffer.logical_size()).collect();
-        let locations = place_popups(area, &sizes);
+        let look = PopupLook::for_target(ctx.target, config.block_out_from);
+        if look == PopupLook::Hidden {
+            return;
+        }
+        let alpha = config.opacity.clamp(0., 1.);
 
-        for (buffer, location) in buffers.iter().zip(locations) {
-            let Ok(buffer) = TextureBuffer::from_memory_buffer(renderer.as_gles_renderer(), buffer)
-            else {
-                continue;
-            };
+        let sizes: Vec<_> = buffers
+            .iter()
+            .map(|(_, buffer)| buffer.logical_size())
+            .collect();
+        let locations = place_popups(config.position, area, &sizes);
 
+        for (((id, buffer), size), location) in buffers.iter().zip(sizes).zip(locations) {
             let location = location.to_physical_precise_round(scale).to_logical(scale);
-            let elem = TextureRenderElement::from_texture_buffer(
-                buffer,
-                location,
-                1.,
+
+            let backing = backings.entry(*id).or_insert_with(|| Backing {
+                background_effect: BackgroundEffect::new(),
+                block_out_buffer: SolidColorBuffer::new(size, BLOCK_OUT_COLOR),
+            });
+
+            if look == PopupLook::BlockedOut {
+                backing.block_out_buffer.resize(size);
+                let elem = SolidColorRenderElement::from_buffer(
+                    &backing.block_out_buffer,
+                    location,
+                    alpha,
+                    Kind::Unspecified,
+                );
+                push(elem.into());
+            } else if let Ok(buffer) =
+                TextureBuffer::from_memory_buffer(ctx.renderer.as_gles_renderer(), buffer)
+            {
+                let elem = TextureRenderElement::from_texture_buffer(
+                    buffer,
+                    location,
+                    alpha,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                );
+                push(PrimaryGpuTextureRenderElement(elem).into());
+            } else {
+                continue;
+            }
+
+            // The background effect goes below the popup, and shows through it when the opacity
+            // is below 1.
+            background_effect::render_for_panel(
+                &mut backing.background_effect,
+                ctx.as_gles(),
                 None,
-                None,
-                Kind::Unspecified,
+                Rectangle::new(location, size),
+                scale,
+                blur_config,
+                CornerRadius::default(),
+                config.background_effect,
+                XrayPos::default().offset(location),
+                &mut |elem| push(elem.into()),
             );
-            push(PrimaryGpuTextureRenderElement(elem));
         }
     }
 }
@@ -187,4 +285,66 @@ pub fn draw_popup(summary: &str, body: &str, scale: f64) -> anyhow::Result<Memor
     );
 
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use niri_config::{BlockOutKind, BlockOutTarget};
+
+    use super::*;
+
+    const TARGETS: [RenderTarget; 3] = [
+        RenderTarget::Output,
+        RenderTarget::Screencast,
+        RenderTarget::ScreenCapture,
+    ];
+
+    fn looks(block_out_from: Option<BlockOutFrom>) -> [PopupLook; 3] {
+        TARGETS.map(|target| PopupLook::for_target(target, block_out_from))
+    }
+
+    fn block_out(target: BlockOutTarget, kind: BlockOutKind) -> Option<BlockOutFrom> {
+        Some(BlockOutFrom { target, kind })
+    }
+
+    #[test]
+    fn popups_show_in_every_capture_by_default() {
+        let block_out_from = niri_config::Notifications::default().block_out_from;
+        assert_eq!(
+            looks(block_out_from),
+            [PopupLook::Text, PopupLook::Text, PopupLook::Text]
+        );
+    }
+
+    #[test]
+    fn block_out_from_screencast_leaves_screenshots_alone() {
+        assert_eq!(
+            looks(block_out(BlockOutTarget::Screencast, BlockOutKind::Fill)),
+            [PopupLook::Text, PopupLook::BlockedOut, PopupLook::Text]
+        );
+    }
+
+    #[test]
+    fn block_out_from_screen_capture_covers_screencasts_and_screenshots() {
+        assert_eq!(
+            looks(block_out(BlockOutTarget::ScreenCapture, BlockOutKind::Fill)),
+            [
+                PopupLook::Text,
+                PopupLook::BlockedOut,
+                PopupLook::BlockedOut
+            ]
+        );
+    }
+
+    #[test]
+    fn kind_hide_removes_the_popup_from_the_capture() {
+        assert_eq!(
+            looks(block_out(BlockOutTarget::Screencast, BlockOutKind::Hide)),
+            [PopupLook::Text, PopupLook::Hidden, PopupLook::Text]
+        );
+        assert_eq!(
+            looks(block_out(BlockOutTarget::ScreenCapture, BlockOutKind::Hide)),
+            [PopupLook::Text, PopupLook::Hidden, PopupLook::Hidden]
+        );
+    }
 }

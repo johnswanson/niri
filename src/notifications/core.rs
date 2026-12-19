@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use niri_config::PopupPosition;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 /// What the server tells apps it supports.
@@ -339,22 +340,42 @@ fn app_id_key(name: &str) -> &str {
     name.strip_suffix(".desktop").unwrap_or(name)
 }
 
-/// Places popups of the given sizes in the corner of `area`, first one nearest the corner.
+/// Places popups of the given sizes in the `position` corner of `area`, first one nearest the
+/// corner.
 ///
 /// Returns the top-left point of each popup, in the coordinates of `area`.
 pub fn place_popups(
+    position: PopupPosition,
     area: Rectangle<f64, Logical>,
     sizes: &[Size<f64, Logical>],
 ) -> Vec<Point<f64, Logical>> {
+    let (at_left, at_top) = match position {
+        PopupPosition::TopLeft => (true, true),
+        PopupPosition::TopRight => (false, true),
+        PopupPosition::BottomLeft => (true, false),
+        PopupPosition::BottomRight => (false, false),
+    };
+
+    let left = area.loc.x + POPUP_MARGIN;
     let right = area.loc.x + area.size.w - POPUP_MARGIN;
-    let mut y = area.loc.y + POPUP_MARGIN;
+    // The edge of the next popup that faces the corner.
+    let mut edge = if at_top {
+        area.loc.y + POPUP_MARGIN
+    } else {
+        area.loc.y + area.size.h - POPUP_MARGIN
+    };
 
     sizes
         .iter()
         .map(|size| {
-            let point = Point::from((right - size.w, y));
-            y += size.h + POPUP_GAP;
-            point
+            let x = if at_left { left } else { right - size.w };
+            let y = if at_top { edge } else { edge - size.h };
+            if at_top {
+                edge += size.h + POPUP_GAP;
+            } else {
+                edge -= size.h + POPUP_GAP;
+            }
+            Point::from((x, y))
         })
         .collect()
 }
@@ -508,15 +529,28 @@ mod tests {
     }
 
     #[test]
-    fn popups_stack_downward_from_the_top_right_corner_of_the_area() {
+    fn popups_stack_from_the_configured_corner_of_the_area() {
         // An output of 1920×1080 with a 30 px bar on top.
         let area = Rectangle::new(Point::from((0., 30.)), Size::from((1920., 1050.)));
         let sizes = [Size::from((300., 60.)), Size::from((200., 40.))];
 
-        // 8 px from the edges of the area, and 8 px between popups.
+        // 8 px from the edges of the area, and 8 px between popups. The first popup is the one
+        // nearest the corner: at the top the stack grows downward, at the bottom upward.
         assert_eq!(
-            place_popups(area, &sizes),
+            place_popups(PopupPosition::TopRight, area, &sizes),
             [Point::from((1612., 38.)), Point::from((1712., 106.))]
+        );
+        assert_eq!(
+            place_popups(PopupPosition::TopLeft, area, &sizes),
+            [Point::from((8., 38.)), Point::from((8., 106.))]
+        );
+        assert_eq!(
+            place_popups(PopupPosition::BottomRight, area, &sizes),
+            [Point::from((1612., 1012.)), Point::from((1712., 964.))]
+        );
+        assert_eq!(
+            place_popups(PopupPosition::BottomLeft, area, &sizes),
+            [Point::from((8., 1012.)), Point::from((8., 964.))]
         );
     }
 

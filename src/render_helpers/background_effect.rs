@@ -327,3 +327,33 @@ pub fn render_for_tile(
         background_effect.render(ctx, ns, params, xray_pos, push);
     });
 }
+
+/// Renders the background effect of a panel that has no surface, such as a built-in popup.
+///
+/// The panel owns `background_effect` and passes it on every frame that it draws. `geometry` is
+/// the rectangle of the panel, and the effect is clipped to it with `radius`.
+pub fn render_for_panel(
+    background_effect: &mut BackgroundEffect,
+    ctx: RenderCtx<GlesRenderer>,
+    ns: Option<usize>,
+    geometry: Rectangle<f64, Logical>,
+    scale: f64,
+    blur_config: niri_config::Blur,
+    radius: CornerRadius,
+    effect: niri_config::BackgroundEffect,
+    xray_pos: XrayPos,
+    push: &mut dyn FnMut(BackgroundEffectElement),
+) {
+    background_effect.update_config(blur_config);
+    background_effect.update_render_elements(radius, effect, false);
+
+    // This corner radius is reset to the one given above in render().
+    let clip = Some((geometry, CornerRadius::default()));
+    let params = RenderParams {
+        geometry,
+        subregion: None,
+        clip,
+        scale,
+    };
+    background_effect.render(ctx, ns, params, xray_pos, push);
+}

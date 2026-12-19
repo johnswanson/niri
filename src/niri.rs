@@ -161,6 +161,7 @@ use crate::layout::{
     HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
 };
 use crate::niri_render_elements;
+use crate::notifications::popups::PopupRenderElement;
 use crate::notifications::NotificationState;
 use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
@@ -5066,10 +5067,13 @@ impl Niri {
         // Then, the notification popups, on the focused output only. They are drawn after the
         // lock screen check above, so that they do not show while the session is locked.
         if self.layout.active_output() == Some(output) {
+            let config = self.config.borrow();
             self.notifications.popups.render(
-                ctx.renderer,
+                ctx.r(),
                 output.current_scale().fractional_scale(),
                 mon.working_area(),
+                &config.notifications,
+                config.blur,
                 self.notifications.core.popups(),
                 &mut |elem| push(elem.into()),
             );
@@ -8179,6 +8183,7 @@ niri_render_elements! {
         ScreenshotUi = ScreenshotUiRenderElement,
         WindowMruUi = WindowMruUiRenderElement<R>,
         ExitConfirmDialog = ExitConfirmDialogRenderElement,
+        NotificationPopup = PopupRenderElement,
         Texture = PrimaryGpuTextureRenderElement,
         // Used for the CPU-rendered panels.
         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,

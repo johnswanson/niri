@@ -122,6 +122,14 @@ fn build_ui(app: &adw::Application) {
     );
 
     s.add(NotificationPopups::new, "Notification Popups");
+    s.add(
+        NotificationPopups::bottom_left_translucent,
+        "Notification Popups - Bottom Left, Translucent",
+    );
+    s.add(
+        NotificationPopups::blocked_out,
+        "Notification Popups - Blocked Out",
+    );
 
     s.add(GradientAngle::new, "Gradient - Angle");
     s.add(GradientArea::new, "Gradient - Area");

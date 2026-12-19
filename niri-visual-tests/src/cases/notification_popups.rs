@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use niri::notifications::core::{Notification, Notifications};
 use niri::notifications::popups::PopupRenderer;
+use niri::render_helpers::{RenderCtx, RenderTarget};
+use niri_config::{BlockOutFrom, BlockOutKind, BlockOutTarget, PopupPosition};
 use smithay::backend::renderer::element::RenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Physical, Rectangle, Size};
@@ -11,10 +13,39 @@ use super::{Args, TestCase};
 pub struct NotificationPopups {
     notifications: Notifications,
     renderer: PopupRenderer,
+    config: niri_config::Notifications,
+    target: RenderTarget,
 }
 
 impl NotificationPopups {
-    pub fn new(_args: Args) -> Self {
+    pub fn new(args: Args) -> Self {
+        Self::with_config(args, niri_config::Notifications::default())
+    }
+
+    pub fn bottom_left_translucent(args: Args) -> Self {
+        let config = niri_config::Notifications {
+            position: PopupPosition::BottomLeft,
+            opacity: 0.5,
+            ..Default::default()
+        };
+        Self::with_config(args, config)
+    }
+
+    /// The popups as a screencast shows them when they are blocked out of it.
+    pub fn blocked_out(args: Args) -> Self {
+        let config = niri_config::Notifications {
+            block_out_from: Some(BlockOutFrom {
+                target: BlockOutTarget::Screencast,
+                kind: BlockOutKind::Fill,
+            }),
+            ..Default::default()
+        };
+        let mut rv = Self::with_config(args, config);
+        rv.target = RenderTarget::Screencast;
+        rv
+    }
+
+    fn with_config(_args: Args, config: niri_config::Notifications) -> Self {
         let mut notifications = Notifications::new();
         for (summary, body) in [
             ("Summary only", ""),
@@ -36,6 +67,8 @@ impl NotificationPopups {
         Self {
             notifications,
             renderer: PopupRenderer::new(),
+            config,
+            target: RenderTarget::Output,
         }
     }
 }
@@ -49,10 +82,17 @@ impl TestCase for NotificationPopups {
         let area = Rectangle::from_size(size.to_f64().to_logical(1.));
 
         let mut rv: Vec<Box<dyn RenderElement<GlesRenderer>>> = Vec::new();
-        self.renderer.render(
+        let ctx = RenderCtx {
             renderer,
+            target: self.target,
+            xray: None,
+        };
+        self.renderer.render(
+            ctx,
             1.,
             area,
+            &self.config,
+            niri_config::Blur::default(),
             self.notifications.popups(),
             &mut |elem| rv.push(Box::new(elem)),
         );
