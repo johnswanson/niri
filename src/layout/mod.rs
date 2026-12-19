@@ -1720,12 +1720,14 @@ impl<W: LayoutElement> Layout<W> {
             return true;
         };
 
-        let Some(HolderLocation::Workspace {
-            monitor_idx: Some(mon_idx),
-            workspace_idx: ws_idx,
-        }) = self.window_location(window)
-        else {
-            return false;
+        let (mon_idx, ws_idx) = match self.window_location(window) {
+            Some(HolderLocation::Workspace {
+                monitor_idx: Some(mon_idx),
+                workspace_idx,
+            }) => (mon_idx, workspace_idx),
+            // The pointer does not open the Drawer, so it focuses a window of the open one only.
+            Some(HolderLocation::Drawer) => return self.drawer.is_open(),
+            _ => return false,
         };
         let mon = &monitors[mon_idx];
 

@@ -346,7 +346,7 @@ fn focus_follows_mouse_does_not_take_focus_from_the_arriving_drawer_to_a_window_
 }
 
 #[test]
-fn focus_follows_mouse_does_not_focus_a_window_that_the_arriving_drawer_covers() {
+fn focus_follows_mouse_focuses_the_window_of_the_arriving_drawer_not_the_one_that_it_covers() {
     let (mut f, id, _second) = set_up(FOCUS_FOLLOWS_MOUSE);
     act(&mut f, id, Action::FocusDrawerToggle);
     assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
@@ -354,14 +354,8 @@ fn focus_follows_mouse_does_not_focus_a_window_that_the_arriving_drawer_covers()
     let (x, y) = COVERED_BY_ARRIVING_DRAWER;
     move_pointer(&mut f, id, x, y);
 
-    // Focus goes to the window that was active on output 3, not to the covered one.
-    let layout = &f.niri().layout;
-    assert_eq!(
-        layout.drawer().output().map(|o| o.name()).as_deref(),
-        Some("headless-3")
-    );
-    assert!(!layout.drawer_has_focus());
-    assert_eq!(focused_title(&mut f).as_deref(), Some("narrow"));
+    // The Drawer arrives under the pointer, so its window is the one that the pointer is on.
+    assert_drawer_has_focus_on_output(&mut f, 3);
 }
 
 #[test]
@@ -374,4 +368,43 @@ fn focus_follows_mouse_focuses_that_window_when_the_drawer_is_closed() {
     let (x, y) = COVERED_BY_ARRIVING_DRAWER;
     move_pointer(&mut f, id, x, y);
     assert_eq!(focused_title(&mut f).as_deref(), Some("wide"));
+}
+
+// On output 1, this point is on the Drawer's window "second" while the Drawer is open there.
+const ON_SECOND_ON_OUTPUT_1: (u32, u32) = (1340, 60);
+// On output 1, this point is on no window and beside the Drawer.
+const ON_NOTHING_ON_OUTPUT_1: (u32, u32) = (700, 500);
+
+#[test]
+fn focus_follows_mouse_focuses_a_drawer_window_under_the_pointer() {
+    let (mut f, id, _second) = set_up(FOCUS_FOLLOWS_MOUSE);
+    let (x, y) = ON_NOTHING_ON_OUTPUT_1;
+    move_pointer(&mut f, id, x, y);
+    act(&mut f, id, Action::FocusDrawerToggle);
+    assert!(!f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+
+    let (x, y) = ON_SECOND_ON_OUTPUT_1;
+    move_pointer(&mut f, id, x, y);
+
+    assert_drawer_has_focus_on_output(&mut f, 1);
+}
+
+#[test]
+fn focus_follows_mouse_does_not_open_the_closing_drawer() {
+    let (mut f, id, _second) = set_up(FOCUS_FOLLOWS_MOUSE);
+    let (x, y) = ON_NOTHING_ON_OUTPUT_1;
+    move_pointer(&mut f, id, x, y);
+
+    // The Drawer has only begun to slide out, so "second" is still under the point.
+    do_action(&mut f, Action::CloseDrawer);
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.drawer().is_visible());
+    let (x, y) = ON_SECOND_ON_OUTPUT_1;
+    move_pointer(&mut f, id, x, y);
+
+    let layout = &f.niri().layout;
+    assert!(!layout.drawer().is_open());
+    assert!(!layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
 }
