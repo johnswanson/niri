@@ -217,6 +217,9 @@ impl DBusServers {
 ///
 /// Returns `None`, after a warning, if the server cannot start: for example, when another
 /// notification daemon owns the name.
+///
+/// Niri's notification state gets a hook that emits the closed signal. The hook keeps the
+/// connection alive, so dropping the returned connection alone does not release the name.
 pub(crate) fn start_notifications(
     event_loop: &LoopHandle<'static, State>,
     config: &niri_config::Notifications,
@@ -229,10 +232,28 @@ pub(crate) fn start_notifications(
     let notifications = Notifications::new(to_niri);
     let conn = try_start(notifications, false)?;
 
+    match conn
+        .object_server()
+        .interface(freedesktop_notifications::PATH)
+    {
+        Ok(iface) => {
+            event_loop.insert_idle(move |state| {
+                let notifications = &mut state.niri.notifications;
+                notifications.set_on_closed(move |id, reason| {
+                    freedesktop_notifications::emit_closed(&iface, id, reason);
+                });
+            });
+        }
+        Err(err) => warn!("error getting the notifications interface: {err:?}"),
+    }
+
     event_loop
         .insert_source(from_notifications, move |event, _, state| match event {
             calloop::channel::Event::Msg(NotificationsToNiri::Notify { notification, id }) => {
                 let _ = id.send_blocking(state.notify(notification));
+            }
+            calloop::channel::Event::Msg(NotificationsToNiri::Close { id }) => {
+                state.close_notification(id);
             }
             calloop::channel::Event::Closed => (),
         })

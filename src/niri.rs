@@ -2058,6 +2058,8 @@ impl State {
         // global suddenly appearing? Either way, right now it's live-reloaded in a sense that new
         // clients will use the new xdg-decoration setting.
 
+        self.notifications_config_changed();
+
         self.niri.queue_redraw_all();
     }
 
@@ -2899,6 +2901,8 @@ impl Niri {
 
         let exit_confirm_dialog = ExitConfirmDialog::new(animation_clock.clone(), config.clone());
 
+        let notifications = NotificationState::new(&config_.notifications);
+
         #[cfg(feature = "dbus")]
         let global_shortcuts = GlobalShortcutsPortalBinds::new();
 
@@ -3144,7 +3148,7 @@ impl Niri {
             global_shortcuts_portal_binds: global_shortcuts,
 
             window_mru_ui,
-            notifications: NotificationState::default(),
+            notifications,
             pending_mru_commit: None,
 
             pick_window: None,
