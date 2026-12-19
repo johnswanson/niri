@@ -119,7 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // An image that cannot be loaded does not make the config invalid: niri falls
                 // back to the background color.
-                for path in config.workspace_backgrounds.paths() {
+                let own_paths = config.workspaces.iter();
+                let own_paths = own_paths.filter_map(|ws| Some(&ws.background_image.as_ref()?.0));
+                for path in config.workspace_backgrounds.paths().chain(own_paths) {
                     if let Err(err) = background_image::decode(path) {
                         warn!("background image {path:?} cannot be loaded: {err:#}");
                     }

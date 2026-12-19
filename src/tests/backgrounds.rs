@@ -66,7 +66,12 @@ impl Screen {
 
 /// Renders output 1 as it would appear on screen.
 fn render(f: &mut Fixture) -> Screen {
-    let output = f.niri_output(1);
+    render_output(f, 1)
+}
+
+/// Renders the output with the given number as it would appear on screen.
+fn render_output(f: &mut Fixture, n: u8) -> Screen {
+    let output = f.niri_output(n);
     let state = f.niri_state();
     let niri = &mut state.niri;
     niri.update_render_elements(Some(&output));
@@ -430,4 +435,159 @@ fn xray_keeps_the_background_color() {
         let color = color.components().map(|c| (c * 255.).round() as u8);
         assert_eq!(color, GRAY);
     }
+}
+
+/// Sets the own background image of the named workspace `name` in the config.
+fn set_own_image(config: &mut Config, name: &str, image: &Path) {
+    let ws = config
+        .workspaces
+        .iter_mut()
+        .find(|ws| ws.name.0 == name)
+        .unwrap();
+    ws.background_image = Some(BackgroundImagePath(image.to_owned()));
+}
+
+#[test]
+fn named_workspace_shows_its_own_image_at_every_position() {
+    let dir = TempDir::new("fixture-own-image");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut config = config_with_images(&[red, blue]);
+    set_own_image(&mut config, "a", &green);
+    let mut f = set_up(config, (640, 360));
+
+    // Positions: a, b, the empty workspace. The ones without an image of their own take the
+    // images for their positions.
+    assert_eq!(render(&mut f).at(320, 180), GREEN);
+    switch_workspace(&mut f, 1);
+    assert_eq!(render(&mut f).at(320, 180), BLUE);
+    switch_workspace(&mut f, 2);
+    assert_eq!(render(&mut f).at(320, 180), RED);
+
+    // Positions: b, a, the empty workspace.
+    switch_workspace(&mut f, 0);
+    f.niri().layout.move_workspace_to_idx(None, 1);
+    f.niri_complete_animations();
+    assert_eq!(render(&mut f).at(320, 180), GREEN);
+    switch_workspace(&mut f, 0);
+    assert_eq!(render(&mut f).at(320, 180), RED);
+}
+
+#[test]
+fn named_workspace_shows_its_own_image_on_another_output() {
+    let dir = TempDir::new("fixture-own-image-output");
+    let red = dir.path("red.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut config = config_with_images(&[red]);
+    set_own_image(&mut config, "a", &green);
+    let mut f = set_up(config, (640, 360));
+    f.add_output(2, (400, 300));
+    assert_eq!(render_output(&mut f, 2).at(200, 150), RED);
+
+    let output = f.niri_output(2);
+    f.niri().layout.move_workspace_to_output(&output);
+    f.niri_complete_animations();
+
+    assert_eq!(render_output(&mut f, 2).at(200, 150), GREEN);
+    assert_eq!(render_output(&mut f, 1).at(320, 180), RED);
+}
+
+#[test]
+fn named_workspace_shows_its_own_image_in_the_overview() {
+    let dir = TempDir::new("fixture-own-image-overview");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut config = config_with_images(&[red, blue]);
+    set_own_image(&mut config, "b", &green);
+    let mut f = set_up(config, (640, 360));
+    switch_workspace(&mut f, 1);
+    f.niri().layout.open_overview();
+    f.niri_complete_animations();
+
+    let checked = check_visible_workspaces(&mut f, &[RED, GREEN, RED]);
+    assert_eq!(checked, 3, "the overview must show all three workspaces");
+}
+
+#[test]
+fn missing_own_image_falls_back_to_the_background_color() {
+    let dir = TempDir::new("fixture-own-image-missing");
+    let red = dir.path("red.png");
+    let missing = dir.path("missing.png");
+    write_solid(&red, (64, 36), RED);
+
+    let mut config = config_with_images(std::slice::from_ref(&red));
+    set_own_image(&mut config, "a", &missing);
+    let mut f = set_up(config, (640, 360));
+
+    // The sample is below the notice.
+    assert_eq!(render(&mut f).at(320, 300), GRAY);
+    switch_workspace(&mut f, 1);
+    assert_eq!(render(&mut f).at(320, 300), RED);
+
+    let text = f.niri().config_error_notification.shown_text().unwrap();
+    assert!(text.contains("background image"), "{text}");
+    assert!(text.contains(missing.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn config_reload_applies_a_changed_own_image() {
+    let dir = TempDir::new("fixture-own-image-reload");
+    let red = dir.path("red.png");
+    let blue = dir.path("blue.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&blue, (64, 36), BLUE);
+    write_solid(&green, (64, 36), GREEN);
+
+    let base = || config_with_images(std::slice::from_ref(&red));
+    let mut f = set_up(base(), (640, 360));
+    assert_eq!(render(&mut f).at(320, 180), RED);
+
+    let mut config = base();
+    set_own_image(&mut config, "a", &green);
+    f.niri_state().reload_config(Ok(config));
+    assert_eq!(render(&mut f).at(320, 180), GREEN);
+
+    let mut config = base();
+    set_own_image(&mut config, "a", &blue);
+    f.niri_state().reload_config(Ok(config));
+    assert_eq!(render(&mut f).at(320, 180), BLUE);
+
+    // Without its own image, the workspace takes the image for its position again.
+    f.niri_state().reload_config(Ok(base()));
+    assert_eq!(render(&mut f).at(320, 180), RED);
+}
+
+#[test]
+fn workspace_named_at_runtime_shows_the_image_of_the_config_block_for_its_name() {
+    let dir = TempDir::new("fixture-own-image-runtime-name");
+    let red = dir.path("red.png");
+    let green = dir.path("green.png");
+    write_solid(&red, (64, 36), RED);
+    write_solid(&green, (64, 36), GREEN);
+
+    let mut config = config_with_images(&[red]);
+    set_own_image(&mut config, "a", &green);
+    let mut f = set_up(config, (640, 360));
+
+    // The workspace "a" loses its name and, being empty, is removed. Then "b" is first.
+    f.niri().layout.unset_workspace_name(None);
+    f.niri_complete_animations();
+    assert_eq!(render(&mut f).at(320, 180), RED);
+
+    f.niri().layout.set_workspace_name("a".to_owned(), None);
+    assert_eq!(render(&mut f).at(320, 180), GREEN);
 }

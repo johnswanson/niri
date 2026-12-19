@@ -1780,13 +1780,17 @@ impl State {
         self.niri.layout.update_config(&config);
 
         let old_background_images = self.niri.layout.background_images().to_vec();
+        let old_workspace_background_images =
+            self.niri.layout.workspace_background_images().to_vec();
         let failed_background_image = load_background_images(&mut self.niri.layout, &config);
         if let Some(path) = failed_background_image {
             self.niri
                 .config_error_notification
                 .show_background_image_error(&path);
         }
-        if self.niri.layout.background_images() != old_background_images {
+        if self.niri.layout.background_images() != old_background_images
+            || self.niri.layout.workspace_background_images() != old_workspace_background_images
+        {
             self.niri.queue_redraw_all();
         }
 
@@ -8107,23 +8111,47 @@ impl ClientState {
     }
 }
 
-/// Loads the background images that the config lists and gives them to the layout.
+/// Loads the background images that the config lists, by position and for named workspaces, and
+/// gives them to the layout.
 ///
 /// Images that are already loaded and whose files did not change are kept. Returns the path of
 /// the first image that failed to load, if any did.
 fn load_background_images(layout: &mut Layout<Mapped>, config: &Config) -> Option<PathBuf> {
     let _span = tracy_client::span!("load_background_images");
 
-    let images = background_image::load_all(
-        config.workspace_backgrounds.paths(),
-        layout.background_images(),
-    );
+    let own_paths = config.workspaces.iter().filter_map(|ws| {
+        let path = ws.background_image.as_ref()?;
+        Some((&ws.name.0, &path.0))
+    });
+
+    // Loaded in one go, so that an image used both ways is loaded once.
+    let positional_count = config.workspace_backgrounds.images.len();
+    let paths = config
+        .workspace_backgrounds
+        .paths()
+        .chain(own_paths.clone().map(|(_, path)| path));
+    let own_previous = layout.workspace_background_images().iter();
+    let previous: Vec<_> = layout
+        .background_images()
+        .iter()
+        .chain(own_previous.map(|(_, image)| image))
+        .cloned()
+        .collect();
+
+    let mut images = background_image::load_all(paths, &previous);
     let failed = images
         .iter()
         .find(|image| image.error().is_some())
         .map(|image| image.path().to_owned());
 
+    let own_images = images.split_off(positional_count);
+    let own_images = own_paths
+        .map(|(name, _)| name.clone())
+        .zip(own_images)
+        .collect();
+
     layout.set_background_images(images);
+    layout.set_workspace_background_images(own_images);
 
     failed
 }
