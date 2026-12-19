@@ -29,8 +29,9 @@ notifications {
 
 Niri supports the summary and the plain-text body of a notification.
 Markup in a body is shown as it is, and action buttons, icons, images, and sounds are ignored.
-Niri reports this to apps: the only capability in its `GetCapabilities` reply is `body`.
-In particular, niri does not report the `actions` capability, because it shows no action buttons.
+The capabilities in niri's `GetCapabilities` reply are `body` and `actions`.
+Niri reports `actions` although it shows no action buttons, because some apps, those built on Chromium among them, offer their default action only to a server that reports it.
+An app may therefore expect buttons that niri does not show: of the actions of a notification, only the default one can be invoked.
 
 An app can replace its notification: the popup keeps its place, shows the new text, and its timeout starts again.
 An app can also close its notification, which removes the popup.
@@ -62,7 +63,7 @@ A popup takes pointer input only within its own area: a click beside a popup goe
 A click on a popup never reaches the window under it.
 
 Niri invokes only the default action, and only when the notification has one.
-An app that offers a default action only to a server that reports the `actions` capability offers none to niri: a click on a popup of such an app focuses the matched window and dismisses the popup.
+A click on a popup whose notification has no default action focuses the matched window and dismisses the popup.
 
 The `dismiss-notifications` action dismisses all notifications at once: those that show a popup, and those that wait in the queue for `max-visible`.
 It invokes no default action.

@@ -230,6 +230,18 @@ mod tests {
     }
 
     #[test]
+    fn server_reports_the_body_and_actions_capabilities() {
+        let (to_niri, _from_dbus) = calloop::channel::channel();
+        let notifications = Notifications { to_niri };
+
+        let capabilities = async_io::block_on(notifications.get_capabilities());
+
+        // Apps built on Chromium attach their default action only when the server reports
+        // `actions`.
+        assert_eq!(capabilities, ["body", "actions"]);
+    }
+
+    #[test]
     fn no_hints_is_normal_urgency_and_no_desktop_entry() {
         assert_eq!(read_hints(&HashMap::new()), (Urgency::Normal, None));
     }

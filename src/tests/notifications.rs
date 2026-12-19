@@ -803,7 +803,7 @@ fn session_bus() {
         app.join().unwrap();
     let signals = listener.join().unwrap();
 
-    assert_eq!(capabilities, "(['body'],)");
+    assert_eq!(capabilities, "(['body', 'actions'],)");
     let version = crate::utils::version();
     assert_eq!(information, format!("('niri', 'niri', '{version}', '1.2')"));
 

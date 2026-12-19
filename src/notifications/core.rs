@@ -9,9 +9,10 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 /// What the server tells apps it supports.
 ///
-/// Markup, icons, sounds, and persistence are absent because niri does none of them. Actions are
-/// absent because niri shows no action buttons: it invokes only the default action, on a click.
-pub const CAPABILITIES: &[&str] = &["body"];
+/// Markup, icons, sounds, and persistence are absent because niri does none of them. Niri shows
+/// no action buttons, and reports `actions` all the same: some apps offer their default action,
+/// which a click invokes, only to a server that reports it.
+pub const CAPABILITIES: &[&str] = &["body", "actions"];
 
 /// Distance between the popups and the edges of the area they are placed in, in logical pixels.
 const POPUP_MARGIN: f64 = 8.;
@@ -571,11 +572,6 @@ mod tests {
             texts(&notifications),
             [("Tom & Jerry", "<b>bold</b> <a href=\"x\">link</a> 1 < 2")]
         );
-    }
-
-    #[test]
-    fn capabilities_are_only_what_is_supported() {
-        assert_eq!(CAPABILITIES, ["body"]);
     }
 
     #[test]
