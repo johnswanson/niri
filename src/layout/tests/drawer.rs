@@ -659,3 +659,513 @@ fn invariant_check_rejects_background_image_in_the_drawer() {
 
     layout.verify_invariants();
 }
+
+fn view_pos(layout: &Layout<TestWindow>) -> f64 {
+    layout.active_workspace().unwrap().scrolling().view_pos()
+}
+
+/// Returns the size of every window on a workspace, sorted by window id.
+fn workspace_window_sizes(layout: &Layout<TestWindow>) -> Vec<(usize, Size<i32, Logical>)> {
+    let mut sizes: Vec<_> = layout
+        .workspaces()
+        .flat_map(|(_, _, ws)| ws.windows())
+        .map(|win| (*win.id(), win.size()))
+        .collect();
+    sizes.sort_by_key(|(id, _)| *id);
+    sizes
+}
+
+/// Ops that give the windows the sizes that the layout asked for.
+fn communicate(ids: impl IntoIterator<Item = usize>) -> Vec<Op> {
+    ids.into_iter().map(Op::Communicate).collect()
+}
+
+/// One 1280 px wide output with two columns of 616 px, which fill it with 16 px gaps, and the
+/// view at rest at -16. Window 1 is in the first column, window 2 in the second, and the second
+/// column has focus.
+fn two_columns() -> Vec<Op> {
+    vec![
+        Op::AddOutput(1),
+        add_window(1),
+        Op::Communicate(1),
+        add_window(2),
+        Op::Communicate(2),
+        Op::FocusColumnFirst,
+        Op::FocusColumnLast,
+        Op::CompleteAnimations,
+    ]
+}
+
+fn drawer_on_the_left() -> Op {
+    Op::UpdateDrawerConfig {
+        left: true,
+        width: 1. / 3.,
+    }
+}
+
+#[test]
+fn opening_drawer_scrolls_focused_column_into_visible_area() {
+    let mut layout = check_ops(two_columns());
+    assert_eq!(view_pos(&layout), -16.);
+
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+
+    // The Drawer covers x from 853. The focused second column ends at 1248 in the strip, and
+    // moves left just far enough to end one gap before the Drawer.
+    assert_eq!(view_pos(&layout), 1248. + 16. - 853.);
+}
+
+#[test]
+fn opening_drawer_on_the_left_scrolls_focused_column_into_visible_area() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(
+        &mut layout,
+        [
+            drawer_on_the_left(),
+            Op::FocusColumnFirst,
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+        ],
+    );
+
+    // The Drawer covers x up to 427. The focused first column starts one gap after it.
+    assert_eq!(view_pos(&layout), -427. - 16.);
+}
+
+#[test]
+fn opening_drawer_does_not_scroll_when_focused_column_is_clear_of_it() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FocusColumnFirst,
+            Op::CompleteAnimations,
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+        ],
+    );
+
+    // The first column ends at 616 on screen plus its gap, left of the Drawer at 853.
+    assert_eq!(view_pos(&layout), -16.);
+}
+
+#[test]
+fn drawer_does_not_resize_workspace_windows() {
+    let mut ops = two_columns();
+    ops.extend([
+        // A column of the full width of the working area, and a maximized one.
+        add_window(3),
+        Op::MaximizeColumn,
+        add_window(4),
+        Op::MaximizeWindowToEdges { id: None },
+        Op::AddOutput(2),
+    ]);
+    ops.extend(communicate(1..=4));
+    let mut layout = check_ops(ops);
+
+    let sizes = workspace_window_sizes(&layout);
+    assert_eq!(
+        sizes,
+        [
+            (1, Size::from((616, 688))),
+            (2, Size::from((616, 688))),
+            (3, Size::from((1248, 688))),
+            (4, Size::from((1280, 720))),
+        ]
+    );
+
+    let steps = [
+        vec![Op::OpenDrawer],
+        vec![Op::CompleteAnimations],
+        // The open Drawer moves to the other output and back.
+        vec![Op::FocusOutput(2)],
+        vec![Op::FocusOutput(1)],
+        vec![drawer_on_the_left()],
+        vec![Op::CloseDrawer],
+        vec![Op::CompleteAnimations],
+    ];
+    for step in steps {
+        let name = format!("{step:?}");
+        check_ops_on_layout(&mut layout, step);
+        check_ops_on_layout(&mut layout, communicate(1..=4));
+        assert_eq!(workspace_window_sizes(&layout), sizes, "after {name}");
+    }
+}
+
+#[test]
+fn window_opened_with_drawer_open_is_sized_against_full_working_area() {
+    let layout = check_ops([
+        Op::AddOutput(1),
+        Op::OpenDrawer,
+        add_window(1),
+        Op::Communicate(1),
+    ]);
+
+    // Half of the 1280 px wide working area less the gaps, as without the Drawer.
+    assert_eq!(
+        workspace_window_sizes(&layout),
+        [(1, Size::from((616, 688)))]
+    );
+}
+
+#[test]
+fn preset_widths_with_drawer_open_resolve_against_full_working_area() {
+    let widths = |open_drawer: bool| {
+        let mut layout = check_ops([Op::AddOutput(1), add_window(1), Op::Communicate(1)]);
+        if open_drawer {
+            check_ops_on_layout(&mut layout, [Op::OpenDrawer]);
+        }
+
+        let mut widths = Vec::new();
+        for _ in 0..3 {
+            check_ops_on_layout(
+                &mut layout,
+                [Op::SwitchPresetColumnWidth, Op::Communicate(1)],
+            );
+            widths.push(workspace_window_sizes(&layout)[0].1.w);
+        }
+        widths
+    };
+
+    let without_drawer = widths(false);
+    // The presets differ, so the comparison below is not between three equal widths.
+    assert_ne!(without_drawer[0], without_drawer[1]);
+    assert_eq!(widths(true), without_drawer);
+}
+
+#[test]
+fn closing_drawer_restores_view_position() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 411.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), -16.);
+}
+
+#[test]
+fn closing_drawer_restores_a_view_position_that_fitting_would_not_choose() {
+    // Three columns. The view rests with the second and third in view, and focus on the third.
+    let mut ops = two_columns();
+    ops.extend([
+        add_window(3),
+        Op::Communicate(3),
+        Op::CompleteAnimations,
+        Op::FocusColumnLeft,
+        Op::CompleteAnimations,
+    ]);
+    let mut layout = check_ops(ops);
+    // The second column is in view already, so focusing it did not scroll.
+    assert_eq!(view_pos(&layout), 616.);
+
+    // The second column is clear of the Drawer too. Focus the third, which is not.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FocusColumnRight,
+            Op::CompleteAnimations,
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(view_pos(&layout), 1880. + 16. - 853.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 616.);
+}
+
+#[test]
+fn closing_drawer_does_not_restore_view_after_focus_change() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+            // Away and back: the same column has focus again, at the same place in the view.
+            Op::FocusColumnFirst,
+            Op::FocusColumnLast,
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(view_pos(&layout), 411.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+
+    // The focused column is in view, so nothing scrolls the view back.
+    assert_eq!(view_pos(&layout), 411.);
+}
+
+#[test]
+fn closing_drawer_does_not_restore_view_after_scroll() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+            Op::CenterColumn,
+            Op::CompleteAnimations,
+        ],
+    );
+    let centered = view_pos(&layout);
+    assert_ne!(centered, 411.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), centered);
+}
+
+#[test]
+fn closing_drawer_does_not_restore_view_after_scroll_gesture() {
+    let mut layout = check_ops(two_columns());
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::OpenDrawer,
+            Op::CompleteAnimations,
+            // A gesture that does not move: the view comes to rest where it was.
+            Op::ViewOffsetGestureBegin {
+                output_idx: 1,
+                workspace_idx: None,
+                is_touchpad: true,
+            },
+            Op::ViewOffsetGestureEnd {
+                is_touchpad: Some(true),
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(view_pos(&layout), 411.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 411.);
+}
+
+#[test]
+fn column_wider_than_visible_area_keeps_width_and_aligns_left() {
+    for left in [false, true] {
+        let mut layout = check_ops(two_columns());
+        check_ops_on_layout(
+            &mut layout,
+            [
+                Op::UpdateDrawerConfig {
+                    left,
+                    width: 1. / 3.,
+                },
+                Op::SetColumnWidth(SizeChange::SetFixed(1000)),
+                Op::Communicate(2),
+                Op::OpenDrawer,
+                Op::CompleteAnimations,
+                Op::Communicate(2),
+            ],
+        );
+
+        assert_eq!(workspace_window_sizes(&layout)[1].1.w, 1000);
+
+        // The second column starts at 632 in the strip. The visible area starts at the left
+        // edge of the output, or at the inner edge of a Drawer on the left.
+        let visible_left = if left { 427. } else { 0. };
+        assert_eq!(view_pos(&layout), 632. - visible_left, "left: {left}");
+    }
+}
+
+#[test]
+fn center_column_centers_within_visible_area() {
+    for left in [false, true] {
+        let mut layout = check_ops(two_columns());
+        check_ops_on_layout(
+            &mut layout,
+            [
+                Op::UpdateDrawerConfig {
+                    left,
+                    width: 1. / 3.,
+                },
+                Op::OpenDrawer,
+                Op::CenterColumn,
+                Op::CompleteAnimations,
+            ],
+        );
+
+        // The visible area is 853 px wide. The second column starts at 632 and is 616 wide.
+        let visible_left = if left { 427. } else { 0. };
+        assert_eq!(
+            view_pos(&layout),
+            632. - (853. - 616.) / 2. - visible_left,
+            "left: {left}"
+        );
+    }
+}
+
+#[test]
+fn always_centered_column_is_centered_within_visible_area() {
+    let options = Options {
+        layout: niri_config::Layout {
+            center_focused_column: CenterFocusedColumn::Always,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut layout = check_ops_with_options(options, two_columns());
+    assert_eq!(view_pos(&layout), 632. - (1280. - 616.) / 2.);
+
+    check_ops_on_layout(&mut layout, [Op::OpenDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 632. - (853. - 616.) / 2.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseDrawer, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 632. - (1280. - 616.) / 2.);
+}
+
+#[test]
+fn drawer_does_not_move_floating_windows() {
+    let floating_positions = |layout: &Layout<TestWindow>| -> Vec<_> {
+        let ws = layout.active_workspace().unwrap();
+        ws.floating()
+            .tiles_with_offsets()
+            .map(|(tile, pos)| (*tile.window().id(), pos, tile.window().size()))
+            .collect()
+    };
+
+    let mut ops = two_columns();
+    ops.extend([
+        Op::AddWindow {
+            params: TestWindowParams {
+                is_floating: true,
+                ..TestWindowParams::new(3)
+            },
+        },
+        // Under the Drawer.
+        Op::MoveFloatingWindow {
+            id: None,
+            x: PositionChange::SetFixed(1100.),
+            y: PositionChange::SetFixed(100.),
+            animate: false,
+        },
+        Op::Communicate(3),
+    ]);
+    let mut layout = check_ops(ops);
+    let before = floating_positions(&layout);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].1.x, 1100.);
+
+    for op in [Op::OpenDrawer, Op::CompleteAnimations, Op::CloseDrawer] {
+        check_ops_on_layout(&mut layout, [op, Op::Communicate(3)]);
+        assert_eq!(floating_positions(&layout), before);
+        assert_eq!(
+            layout.active_workspace().unwrap().floating().working_area(),
+            Rectangle::from_size(Size::from((1280., 720.)))
+        );
+    }
+}
+
+#[test]
+fn drawer_narrows_every_workspace_of_its_output_only() {
+    let mut ops = two_columns();
+    ops.extend([
+        // A second workspace with two columns of its own.
+        Op::FocusWorkspaceDown,
+        add_window(3),
+        Op::Communicate(3),
+        add_window(4),
+        Op::Communicate(4),
+        Op::FocusColumnFirst,
+        Op::FocusColumnLast,
+        Op::CompleteAnimations,
+        Op::OpenDrawer,
+        Op::CompleteAnimations,
+    ]);
+    let mut layout = check_ops(ops);
+    assert_eq!(view_pos(&layout), 411.);
+
+    // The first workspace was not shown when the Drawer opened, and has scrolled all the same.
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspaceUp, Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 411.);
+
+    // The Drawer follows focus to another output, and the first output gets its view back.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AddOutput(2),
+            Op::FocusOutput(2),
+            add_window(5),
+            Op::Communicate(5),
+            add_window(6),
+            Op::Communicate(6),
+            Op::CompleteAnimations,
+        ],
+    );
+    assert!(layout.drawer().is_open());
+    // The sixth window opened as the second column, and came to rest clear of the Drawer.
+    assert_eq!(view_pos(&layout), 411.);
+
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(1), Op::CompleteAnimations]);
+    assert_eq!(view_pos(&layout), 411.);
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(2), Op::CompleteAnimations]);
+    let first_output = output(&layout, 1);
+    let mon = layout.monitor_for_output(&first_output).unwrap();
+    for ws in &mon.workspaces[..2] {
+        assert_eq!(ws.scrolling().view_pos(), -16.);
+    }
+}
+
+#[test]
+fn view_scroll_animates_with_the_drawer_slide() {
+    let slide = niri_config::Animation {
+        off: false,
+        kind: niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
+            duration_ms: 1000,
+            curve: niri_config::animations::Curve::Linear,
+        }),
+    };
+    let mut options = Options::default();
+    options.animations.drawer_open.0 = slide;
+    options.animations.drawer_close.0 = slide;
+    // Not the animation that the view must use here.
+    options.animations.horizontal_view_movement.0.off = true;
+
+    let mut layout = check_ops_with_options(options, two_columns());
+    assert_eq!(view_pos(&layout), -16.);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::OpenDrawer, Op::AdvanceAnimations { msec_delta: 500 }],
+    );
+    // Halfway through the slide the Drawer is half in (213.5 px, rounded to a pixel), and the view
+    // is halfway from -16 to 411.
+    assert_eq!(layout.drawer().render_area().unwrap().loc.x, 853. + 214.);
+    assert_eq!(view_pos(&layout), 197.5);
+
+    check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 500 }]);
+    assert_eq!(view_pos(&layout), 411.);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::CloseDrawer, Op::AdvanceAnimations { msec_delta: 500 }],
+    );
+    assert_eq!(view_pos(&layout), 197.5);
+}
+
+#[test]
+fn drawer_is_inside_the_working_area() {
+    let mut layout = Layout::<TestWindow>::default();
+    // A bar of 32 px on top and a panel of 80 px on the right, as layer-shell exclusive zones
+    // leave it.
+    layout.drawer.set_output_working_area(Rectangle::new(
+        Point::from((0., 32.)),
+        Size::from((1200., 688.)),
+    ));
+    layout.toggle_drawer();
+
+    // One third of the 1280 px wide output, against the right edge of the working area.
+    assert_eq!(
+        layout.drawer().area(),
+        Rectangle::new(Point::from((773., 32.)), Size::from((427., 688.)))
+    );
+
+    let mut options = Options::clone(&layout.options);
+    options.drawer.edge = DrawerEdge::Left;
+    layout.update_options(options);
+    assert_eq!(
+        layout.drawer().area(),
+        Rectangle::new(Point::from((0., 32.)), Size::from((427., 688.)))
+    );
+}
