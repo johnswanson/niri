@@ -1444,6 +1444,11 @@ mod tests {
                 Shift+Mod {
                     release { toggle-window-floating; }
                 }
+                Mod+Z { toggle-drawer; }
+                Mod+Shift+Z { open-drawer; }
+                Mod+Ctrl+Z { close-drawer; }
+                Mod+X { move-window-to-drawer; }
+                Mod+Shift+X { move-window-out-of-drawer; }
             }
 
             switch-events {
@@ -2878,6 +2883,101 @@ mod tests {
                             ToggleWindowFloating,
                         ),
                         repeat: false,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            ToggleDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                SHIFT | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            OpenDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_z,
+                            ),
+                            modifiers: Modifiers(
+                                CTRL | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            CloseDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_x,
+                            ),
+                            modifiers: Modifiers(
+                                COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            MoveWindowToDrawer,
+                        ),
+                        repeat: true,
+                        pass_through: None,
+                        cooldown: None,
+                        allow_when_locked: false,
+                        allow_inhibiting: true,
+                        hotkey_overlay_title: None,
+                    },
+                    Bind {
+                        key: Key {
+                            trigger: Keysym(
+                                XK_x,
+                            ),
+                            modifiers: Modifiers(
+                                SHIFT | COMPOSITOR,
+                            ),
+                        },
+                        action: Press(
+                            MoveWindowOutOfDrawer,
+                        ),
+                        repeat: true,
                         pass_through: None,
                         cooldown: None,
                         allow_when_locked: false,
