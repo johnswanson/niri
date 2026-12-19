@@ -282,14 +282,13 @@ fn rule_matched_window_can_be_moved_out_of_the_drawer() {
     );
 }
 
-// FIXME: the Drawer cannot take focus yet. Once it can, give it focus before opening the windows,
-// so that this test covers the windows opened while the Drawer has focus.
 #[test]
 fn unmatched_window_opens_on_the_workspace_while_the_drawer_is_open() {
     let (mut f, id, _first) = set_up_with_drawer_rule("");
     open_window(&mut f, id, "drawer", |_| ());
-    do_action(&mut f, Action::ToggleDrawer);
+    do_action(&mut f, Action::FocusDrawerToggle);
     f.niri_complete_animations();
+    assert!(f.niri().layout.drawer_has_focus());
 
     let unmatched = open_window(&mut f, id, "second", |_| ());
     open_window(&mut f, id, "drawer", |_| ());
@@ -297,13 +296,12 @@ fn unmatched_window_opens_on_the_workspace_while_the_drawer_is_open() {
     assert_eq!(drawer_titles(&mut f), ["drawer", "drawer"]);
     assert_eq!(workspace_titles(&mut f), ["first", "second"]);
     assert!(f.niri().layout.drawer().is_open());
-    assert_eq!(focused_title(&mut f).as_deref(), Some("second"));
+    // The Drawer keeps focus: a window that opens on the workspace does not take it.
+    assert!(f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("drawer"));
     assert_snapshot!(
         f.client(id).window(&unmatched).format_recent_configures(),
-        @"
-    size: 936 × 1048, bounds: 1888 × 1048, states: []
-    size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]
-    "
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: []"
     );
 }
 
@@ -891,4 +889,150 @@ fn focused_fullscreen_window_takes_the_clicks_where_the_open_drawer_is_hidden() 
     click(&mut f, id, 1340, 60);
     assert_eq!(pointer_window_title(&mut f).as_deref(), Some("first"));
     assert!(!f.niri().layout.drawer_has_focus());
+}
+
+// Opens a window with this title whose parent is `parent`.
+fn open_child(f: &mut Fixture, id: ClientId, title: &str, parent: &WlSurface) -> WlSurface {
+    let parent = f.client(id).window(parent).xdg_toplevel.clone();
+    open_window(f, id, title, |window| window.set_parent(Some(&parent)))
+}
+
+fn floating_drawer_titles(f: &mut Fixture) -> Vec<String> {
+    let drawer = f.niri().layout.drawer();
+    titles(drawer.windows().filter(|mapped| mapped.is_floating()))
+}
+
+#[test]
+fn dialog_of_a_focused_drawer_window_floats_in_the_drawer_and_takes_focus() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let parent = open_window(&mut f, id, "drawer", |_| ());
+    do_action(&mut f, Action::FocusDrawerToggle);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert_eq!(focused_title(&mut f).as_deref(), Some("drawer"));
+
+    // The parent takes the size of its tile.
+    let window = f.client(id).window(&parent);
+    window.set_size(608, 1048);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    let _ = f.client(id).window(&parent).recent_configures();
+
+    let dialog = open_child(&mut f, id, "dialog", &parent);
+
+    assert_eq!(drawer_titles(&mut f), ["drawer", "dialog"]);
+    assert_eq!(floating_drawer_titles(&mut f), ["dialog"]);
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+    assert!(f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("dialog"));
+    // The dialog picks its own size, within the bounds of the Drawer.
+    assert_snapshot!(
+        f.client(id).window(&dialog).format_recent_configures(),
+        @"
+    size: 0 × 0, bounds: 640 × 1080, states: []
+    size: 100 × 100, bounds: 640 × 1080, states: [Activated]
+    "
+    );
+    assert_snapshot!(
+        f.client(id).window(&parent).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: []"
+    );
+
+    // The parent is 608 × 1048 at (16, 16) in the Drawer, and the dialog is 100 × 100.
+    let drawer = f.niri().layout.drawer();
+    let rect = drawer.active_window_visual_rectangle().unwrap();
+    let area = drawer.area();
+    assert_eq!(
+        (rect.loc - area.loc, rect.size),
+        ((270., 490.).into(), (100., 100.).into())
+    );
+
+    // Closing the dialog returns focus to its parent.
+    let window = f.client(id).window(&dialog);
+    window.attach_null();
+    window.commit();
+    f.double_roundtrip(id);
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert!(f.niri().layout.drawer_has_focus());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("drawer"));
+    assert_snapshot!(
+        f.client(id).window(&parent).format_recent_configures(),
+        @"size: 608 × 1048, bounds: 608 × 1048, states: [Activated]"
+    );
+}
+
+#[test]
+fn dialog_of_a_drawer_window_is_on_the_output_only_while_the_drawer_is_open() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let output = f.niri_output(1);
+    let parent = open_window(&mut f, id, "drawer", |_| ());
+
+    // The Drawer is closed, and the workspace has focus.
+    open_child(&mut f, id, "dialog", &parent);
+
+    assert_eq!(floating_drawer_titles(&mut f), ["dialog"]);
+    assert!(!f.niri().layout.drawer().is_open());
+    assert_eq!(focused_title(&mut f).as_deref(), Some("first"));
+    assert_eq!(f.niri().layout.windows_for_output(&output).count(), 1);
+
+    do_action(&mut f, Action::ToggleDrawer);
+    f.double_roundtrip(id);
+    assert_eq!(f.niri().layout.windows_for_output(&output).count(), 3);
+
+    do_action(&mut f, Action::CloseDrawer);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert_eq!(f.niri().layout.windows_for_output(&output).count(), 1);
+}
+
+#[test]
+fn rule_matched_dialog_of_a_drawer_window_floats_in_the_drawer() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let parent = open_window(&mut f, id, "drawer", |_| ());
+
+    open_child(&mut f, id, "drawer", &parent);
+
+    assert_eq!(drawer_titles(&mut f), ["drawer", "drawer"]);
+    assert_eq!(floating_drawer_titles(&mut f), ["drawer"]);
+}
+
+#[test]
+fn rule_matched_window_with_a_workspace_parent_is_tiled_in_the_drawer() {
+    let (mut f, id, first) = set_up_with_drawer_rule("");
+
+    open_child(&mut f, id, "drawer", &first);
+
+    assert_eq!(drawer_titles(&mut f), ["drawer"]);
+    assert_eq!(floating_drawer_titles(&mut f), [] as [&str; 0]);
+    assert_eq!(workspace_titles(&mut f), ["first"]);
+}
+
+#[test]
+fn dialog_of_a_drawer_window_that_wants_fullscreen_floats_in_windowed_fullscreen() {
+    let (mut f, id, _first) = set_up_with_drawer_rule("");
+    let parent = open_window(&mut f, id, "drawer", |_| ());
+
+    let parent_toplevel = f.client(id).window(&parent).xdg_toplevel.clone();
+    let dialog = open_window(&mut f, id, "dialog", |window| {
+        window.set_parent(Some(&parent_toplevel));
+        window.set_fullscreen(None);
+    });
+
+    assert_eq!(floating_drawer_titles(&mut f), ["dialog"]);
+    assert_snapshot!(
+        f.client(id).window(&dialog).format_recent_configures(),
+        @"
+    size: 0 × 0, bounds: 640 × 1080, states: [Fullscreen]
+    size: 100 × 100, bounds: 640 × 1080, states: [Fullscreen]
+    "
+    );
+    use crate::layout::LayoutElement as _;
+    let drawer = f.niri().layout.drawer();
+    let mapped = drawer
+        .windows()
+        .find(|mapped| mapped.is_floating())
+        .unwrap();
+    assert!(mapped.is_windowed_fullscreen());
+    assert!(!mapped.pending_sizing_mode().is_fullscreen());
 }

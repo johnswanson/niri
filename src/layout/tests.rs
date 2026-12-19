@@ -1080,7 +1080,7 @@ impl Op {
                 }
 
                 let is_floating = params.is_floating;
-                let width = layout.drawer().resolve_default_width(None);
+                let width = layout.drawer().resolve_default_width(None, false);
 
                 let win = TestWindow::new(params);
                 layout.add_window(
