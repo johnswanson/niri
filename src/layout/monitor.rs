@@ -352,12 +352,16 @@ impl<W: LayoutElement> Monitor<W> {
         monitor
     }
 
-    /// Gives every workspace the background image for its position.
+    /// Gives every workspace its background image: the own image set for its name, or else the
+    /// image for its position.
     ///
-    /// Call this after any change to the order of the workspaces or to the list of images.
+    /// Call this after any change to the order of the workspaces, to the name of a workspace, or
+    /// to the images.
     pub(super) fn update_workspace_backgrounds(&mut self) {
         for (idx, ws) in self.workspaces.iter_mut().enumerate() {
-            ws.set_background_image(self.options.background_image_for_position(idx));
+            let name = ws.name().map(String::as_str);
+            let image = self.options.background_image_for_workspace(name, idx);
+            ws.set_background_image(image);
         }
     }
 
@@ -717,6 +721,9 @@ impl<W: LayoutElement> Monitor<W> {
         if self.workspace_switch.is_none() {
             self.clean_up_workspaces();
         }
+
+        // The workspace no longer has the background image of its name.
+        self.update_workspace_backgrounds();
 
         true
     }

@@ -189,3 +189,171 @@ fn layout_config_update_keeps_the_images() {
 
     assert_eq!(backgrounds(&layout), names(["0.png", "1.png"]));
 }
+
+fn set_own_images<const N: usize>(ws_names: [usize; N]) -> Op {
+    Op::SetWorkspaceBackgroundImages {
+        ws_names: ws_names.to_vec(),
+    }
+}
+
+#[test]
+fn named_workspace_shows_its_own_image_at_every_position() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        add_named_workspace(2),
+        set_own_images([1]),
+    ];
+    let mut layout = check_ops_with_options(options_with_images(3), ops);
+    // Positions: ws2, ws1, the empty workspace.
+    assert_eq!(backgrounds(&layout), names(["0.png", "ws1.png", "2.png"]));
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveWorkspaceToIndex {
+            ws_name: Some(1),
+            target_idx: 0,
+        }],
+    );
+    // Positions: ws1, ws2, the empty workspace.
+    assert_eq!(backgrounds(&layout), names(["ws1.png", "1.png", "2.png"]));
+}
+
+#[test]
+fn named_workspace_shows_its_own_image_without_positional_images() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        add_named_workspace(2),
+        set_own_images([2]),
+    ];
+    let layout = check_ops_with_options(options_with_images(0), ops);
+
+    assert_eq!(
+        backgrounds(&layout),
+        [Some("ws2.png".to_owned()), None, None]
+    );
+}
+
+#[test]
+fn named_workspace_keeps_its_own_image_on_another_output() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddOutput(2),
+        Op::AddNamedWorkspace {
+            ws_name: 1,
+            output_names: vec![2],
+            layout_config: None,
+        },
+        set_own_images([1]),
+    ];
+    let mut layout = check_ops_with_options(options_with_images(2), ops);
+    assert_eq!(backgrounds(&layout), names(["0.png", "ws1.png", "1.png"]));
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveWorkspaceToMonitor {
+            ws_name: Some(1),
+            output_id: 1,
+        }],
+    );
+    assert_eq!(workspace_output_name(&layout, 1), "output1");
+    assert_eq!(backgrounds(&layout), names(["ws1.png", "1.png", "0.png"]));
+
+    // The output goes away, and the workspace moves to the one that is left.
+    check_ops_on_layout(&mut layout, [Op::RemoveOutput(1)]);
+    assert_eq!(background_of(&layout, 1).as_deref(), Some("ws1.png"));
+}
+
+#[test]
+fn named_workspace_without_an_output_has_no_image() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        set_own_images([1]),
+    ];
+    let mut layout = check_ops_with_options(options_with_images(2), ops);
+
+    check_ops_on_layout(&mut layout, [Op::RemoveOutput(1)]);
+    assert_eq!(background_of(&layout, 1), None);
+
+    check_ops_on_layout(&mut layout, [Op::AddOutput(2)]);
+    assert_eq!(background_of(&layout, 1).as_deref(), Some("ws1.png"));
+}
+
+#[test]
+fn workspace_named_at_runtime_takes_the_image_set_for_its_name() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        set_own_images([5]),
+    ];
+    let mut layout = check_ops_with_options(options_with_images(2), ops);
+    assert_eq!(backgrounds(&layout), names(["0.png", "1.png"]));
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::SetWorkspaceName {
+            new_ws_name: 5,
+            ws_name: None,
+        }],
+    );
+    assert_eq!(backgrounds(&layout), names(["ws5.png", "1.png"]));
+
+    // Without its name, the workspace takes the image for its position again.
+    check_ops_on_layout(&mut layout, [Op::UnsetWorkspaceName { ws_name: Some(5) }]);
+    assert_eq!(backgrounds(&layout), names(["0.png", "1.png"]));
+}
+
+#[test]
+fn workspace_unnamed_during_a_switch_takes_the_image_for_its_position() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        set_own_images([1]),
+        Op::FocusWorkspaceUp,
+        Op::UnnameWorkspace { ws_name: 1 },
+    ];
+    let layout = check_ops_with_options(options_with_images(2), ops);
+
+    // The workspace is not removed while the switch is in progress.
+    assert_eq!(backgrounds(&layout), names(["0.png", "1.png"]));
+}
+
+#[test]
+fn changed_own_images_apply_to_existing_workspaces() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        add_named_workspace(2),
+        set_own_images([1, 2]),
+    ];
+    let mut layout = check_ops_with_options(options_with_images(1), ops);
+    assert_eq!(backgrounds(&layout), names(["ws2.png", "ws1.png", "0.png"]));
+
+    check_ops_on_layout(&mut layout, [set_own_images([2])]);
+    assert_eq!(backgrounds(&layout), names(["ws2.png", "0.png", "0.png"]));
+
+    check_ops_on_layout(&mut layout, [set_own_images([])]);
+    assert_eq!(backgrounds(&layout), names(["0.png", "0.png", "0.png"]));
+}
+
+#[test]
+fn layout_config_update_keeps_the_own_images() {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        set_own_images([1]),
+        Op::UpdateConfig {
+            layout_config: Box::new(niri_config::LayoutPart {
+                gaps: Some(FloatOrInt(100.)),
+                ..Default::default()
+            }),
+        },
+    ];
+    let layout = check_ops_with_options(options_with_images(2), ops);
+
+    assert_eq!(backgrounds(&layout), names(["ws1.png", "1.png"]));
+}

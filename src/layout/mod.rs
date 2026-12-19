@@ -404,6 +404,8 @@ pub struct Options {
     pub blur: niri_config::Blur,
     /// Background images for workspaces, by workspace position.
     pub background_images: Vec<Rc<BackgroundImage>>,
+    /// The own background images of named workspaces, by workspace name.
+    pub workspace_background_images: Vec<(String, Rc<BackgroundImage>)>,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -674,6 +676,7 @@ impl Options {
             overview: config.overview,
             blur: config.blur,
             background_images: Vec::new(),
+            workspace_background_images: Vec::new(),
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
@@ -689,6 +692,25 @@ impl Options {
             return None;
         }
         Some(images[idx % images.len()].clone())
+    }
+
+    /// Returns the background image of a workspace with the given name at position `idx` on its
+    /// output, counted from zero: the own image set for the name, or else the image for the
+    /// position.
+    pub fn background_image_for_workspace(
+        &self,
+        name: Option<&str>,
+        idx: usize,
+    ) -> Option<Rc<BackgroundImage>> {
+        let own = name.and_then(|name| {
+            self.workspace_background_images
+                .iter()
+                .find(|(ws_name, _)| ws_name.eq_ignore_ascii_case(name))
+        });
+        match own {
+            Some((_, image)) => Some(image.clone()),
+            None => self.background_image_for_position(idx),
+        }
     }
 
     fn with_merged_layout(mut self, part: Option<&niri_config::LayoutPart>) -> Self {
@@ -2677,16 +2699,23 @@ impl<W: LayoutElement> Layout<W> {
         let zoom = self.overview_zoom();
 
         let images = &self.options.background_images;
+        let own_images = &self.options.workspace_background_images;
         for (mon, idx, ws) in self.workspaces() {
+            let own = own_images
+                .iter()
+                .find(|(name, _)| ws.name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                .map(|(_, image)| image);
             let expected = match mon {
+                Some(_) if own.is_some() => own,
                 Some(_) if !images.is_empty() => Some(&images[idx % images.len()]),
                 _ => None,
             };
             assert_eq!(
                 ws.background_image().map(Rc::as_ptr),
                 expected.map(Rc::as_ptr),
-                "workspace at position {idx} must have the background image for its position, \
-                 and no image without an output"
+                "workspace {:?} at position {idx} must have its own background image, or else \
+                 the one for its position, and no image without an output",
+                ws.name(),
             );
         }
 
@@ -3252,9 +3281,10 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         // The config holds only the paths of the background images. The loaded images are set
-        // through set_background_images().
+        // through set_background_images() and set_workspace_background_images().
         self.update_options(Options {
             background_images: self.options.background_images.clone(),
+            workspace_background_images: self.options.workspace_background_images.clone(),
             ..Options::from_config(config)
         });
     }
@@ -3273,6 +3303,25 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
         &self.options.background_images
+    }
+
+    /// Sets the own background images of named workspaces, by workspace name.
+    ///
+    /// A workspace whose name is in the list shows that image at every position in place of the
+    /// image for its position. This holds for a workspace that gets the name later, too.
+    pub fn set_workspace_background_images(&mut self, images: Vec<(String, Rc<BackgroundImage>)>) {
+        if self.options.workspace_background_images == images {
+            return;
+        }
+
+        self.update_options(Options {
+            workspace_background_images: images,
+            ..Options::clone(&self.options)
+        });
+    }
+
+    pub fn workspace_background_images(&self) -> &[(String, Rc<BackgroundImage>)] {
+        &self.options.workspace_background_images
     }
 
     fn update_options(&mut self, options: Options) {
@@ -4752,6 +4801,11 @@ impl<W: LayoutElement> Layout<W> {
         ws.name.replace(name);
 
         let wsid = ws.id();
+
+        // The new name may have its own background image.
+        for mon in self.monitors_mut() {
+            mon.update_workspace_backgrounds();
+        }
 
         // if `empty_workspace_above_first` is set and `ws` is the first
         // workspace on a monitor, another empty workspace needs to

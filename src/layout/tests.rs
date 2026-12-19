@@ -800,6 +800,27 @@ enum Op {
         #[proptest(strategy = "0..=3usize")]
         count: usize,
     },
+    SetWorkspaceBackgroundImages {
+        #[proptest(strategy = "prop::collection::vec(1..=5usize, 0..=3)")]
+        ws_names: Vec<usize>,
+    },
+}
+
+/// Makes an own background image named `ws1.png` for the workspace `ws1`, and so on.
+fn test_workspace_background_images(ws_names: &[usize]) -> Vec<(String, Rc<BackgroundImage>)> {
+    let mut ws_names = ws_names.to_vec();
+    ws_names.sort_unstable();
+    ws_names.dedup();
+    ws_names
+        .into_iter()
+        .map(|ws_name| {
+            let pixels =
+                MemoryBuffer::new(vec![0; 4], Fourcc::Abgr8888, (1, 1), 1., Transform::Normal);
+            let path = format!("/backgrounds/ws{ws_name}.png").into();
+            let image = Rc::new(BackgroundImage::from_memory(path, pixels));
+            (format!("ws{ws_name}"), image)
+        })
+        .collect()
 }
 
 /// Makes `count` background images named `0.png`, `1.png` and so on.
@@ -1589,6 +1610,7 @@ impl Op {
                 let options = Options {
                     layout: niri_config::Layout::from_part(&layout_config),
                     background_images: layout.options.background_images.clone(),
+                    workspace_background_images: layout.options.workspace_background_images.clone(),
                     ..Default::default()
                 };
 
@@ -1596,6 +1618,9 @@ impl Op {
             }
             Op::SetBackgroundImages { count } => {
                 layout.set_background_images(test_background_images(count));
+            }
+            Op::SetWorkspaceBackgroundImages { ws_names } => {
+                layout.set_workspace_background_images(test_workspace_background_images(&ws_names));
             }
         }
     }
@@ -1887,6 +1912,7 @@ fn operations_dont_panic() {
         Op::MoveWorkspaceToOutput(1),
         Op::ToggleColumnTabbedDisplay,
         Op::SetBackgroundImages { count: 2 },
+        Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
 
     for third in &every_op {
@@ -1895,10 +1921,11 @@ fn operations_dont_panic() {
                 // eprintln!("{first:?}, {second:?}, {third:?}");
 
                 // With background images, so that verify_invariants() checks that each
-                // workspace has the image for its position.
+                // workspace has the image for its position, or its own image.
                 let mut layout = check_ops_with_options(
                     Options {
                         background_images: test_background_images(3),
+                        workspace_background_images: test_workspace_background_images(&[1]),
                         ..Default::default()
                     },
                     [],
@@ -2105,6 +2132,7 @@ fn operations_from_starting_state_dont_panic() {
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::ToggleColumnTabbedDisplay,
         Op::SetBackgroundImages { count: 2 },
+        Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
     ];
 
     for third in &every_op {
@@ -2112,20 +2140,19 @@ fn operations_from_starting_state_dont_panic() {
             for first in &every_op {
                 // eprintln!("{first:?}, {second:?}, {third:?}");
 
-                let mut layout = Layout::default();
-                for op in &setup_ops {
-                    op.clone().apply(&mut layout);
-                }
-
                 // With background images, so that verify_invariants() checks that each
-                // workspace has the image for its position.
+                // workspace has the image for its position, or its own image.
                 let mut layout = check_ops_with_options(
                     Options {
                         background_images: test_background_images(3),
+                        workspace_background_images: test_workspace_background_images(&[1]),
                         ..Default::default()
                     },
                     [],
                 );
+                for op in &setup_ops {
+                    op.clone().apply(&mut layout);
+                }
                 first.clone().apply(&mut layout);
                 layout.verify_invariants();
                 second.clone().apply(&mut layout);
@@ -4862,11 +4889,15 @@ proptest! {
         ops: Vec<Op>,
         layout_config in arbitrary_layout_part(),
         background_image_count in 0..=3usize,
+        ws_names_with_own_image in prop::collection::vec(1..=5usize, 0..=3),
     ) {
         // eprintln!("{ops:?}");
         let options = Options {
             layout: niri_config::Layout::from_part(&layout_config),
             background_images: test_background_images(background_image_count),
+            workspace_background_images: test_workspace_background_images(
+                &ws_names_with_own_image,
+            ),
             ..Default::default()
         };
 
