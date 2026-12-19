@@ -1316,12 +1316,21 @@ impl State {
                 if let Some(window) = layout
                     .windows()
                     .filter(|(_, win)| Some(win.id()) != current.map(|win| win.id()))
-                    .filter(|(mon, win)| match scope {
-                        MruScope::All => true,
-                        MruScope::Output => mon.map(|mon| mon.output()) == layout.active_output(),
-                        MruScope::Workspace => layout
-                            .active_workspace()
-                            .is_some_and(|ws| ws.has_window(&win.window)),
+                    .filter(|(mon, win)| {
+                        // As in the recent-windows switcher, Drawer windows are in every scope.
+                        if layout.drawer().has_window(&win.window) {
+                            return true;
+                        }
+
+                        match scope {
+                            MruScope::All => true,
+                            MruScope::Output => {
+                                mon.map(|mon| mon.output()) == layout.active_output()
+                            }
+                            MruScope::Workspace => layout
+                                .active_workspace()
+                                .is_some_and(|ws| ws.has_window(&win.window)),
+                        }
                     })
                     .filter(|(_, win)| {
                         current_app_id
@@ -3325,7 +3334,7 @@ impl State {
         }
 
         if !pointer.is_grabbed() {
-            self.niri.handle_focus_follows_mouse(pos, &under);
+            self.niri.handle_focus_follows_mouse(pos, new_pos, &under);
         }
 
         self.niri.pointer_contents.clone_from(&under);
@@ -3429,7 +3438,8 @@ impl State {
 
         if !pointer.is_grabbed() {
             let prev_location = pointer.current_location();
-            self.niri.handle_focus_follows_mouse(prev_location, &under);
+            self.niri
+                .handle_focus_follows_mouse(prev_location, pos, &under);
         }
 
         self.niri.pointer_contents.clone_from(&under);
@@ -4344,7 +4354,8 @@ impl State {
                     let pointer = self.niri.seat.get_pointer().unwrap();
                     pointer.current_location()
                 });
-                self.niri.handle_focus_follows_mouse(prev_location, &under);
+                self.niri
+                    .handle_focus_follows_mouse(prev_location, pos, &under);
             }
 
             let time = event.time();
@@ -4570,7 +4581,8 @@ impl State {
                             let pointer = self.niri.seat.get_pointer().unwrap();
                             pointer.current_location()
                         });
-                        self.niri.handle_focus_follows_mouse(prev_location, &under);
+                        self.niri
+                            .handle_focus_follows_mouse(prev_location, pos, &under);
                     }
 
                     let frame = tablet::tool::AxisFrame {

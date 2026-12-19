@@ -7874,9 +7874,13 @@ impl Niri {
         }
     }
 
+    /// Does focus-follows-mouse for a pointer that moved from `prev_location` to `new_location`.
+    ///
+    /// `new_focus` is what was under `new_location` before this call.
     pub fn handle_focus_follows_mouse(
         &mut self,
         prev_location: Point<f64, Logical>,
+        new_location: Point<f64, Logical>,
         new_focus: &PointContents,
     ) {
         let Some(ffm) = self.config.borrow().input.focus_follows_mouse else {
@@ -7890,9 +7894,20 @@ impl Niri {
         // Recompute the current pointer focus because we don't update it during animations.
         let current_focus = self.contents_under(prev_location);
 
+        // The open Drawer follows the focused output, and can arrive under the pointer. Then
+        // the pointer is no longer on what `new_focus` holds.
+        let contents_after_drawer_moved;
+        let mut new_focus = new_focus;
+
         if let Some(output) = &new_focus.output {
             if current_focus.output.as_ref() != Some(output) {
+                let drawer_output = self.layout.drawer().visible_output().cloned();
                 self.layout.focus_output(output);
+
+                if self.layout.drawer().visible_output() != drawer_output.as_ref() {
+                    contents_after_drawer_moved = self.contents_under(new_location);
+                    new_focus = &contents_after_drawer_moved;
+                }
             }
         }
 

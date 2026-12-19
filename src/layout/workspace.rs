@@ -627,8 +627,11 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.set_view_inset(ViewInset::default(), None);
 
         // A background image belongs to a position on an output. The monitor that takes this
-        // workspace sets the image for its new position.
+        // workspace sets the image for its new position. A crossfade that was running on the old
+        // output ends here: it would otherwise go on when the image does not change, as on a
+        // workspace that was already fading to no image when its output was removed.
         self.background_image_placed_at = None;
+        self.background_fades.clear();
         if self.output.is_none() {
             self.set_background_image(None);
         }

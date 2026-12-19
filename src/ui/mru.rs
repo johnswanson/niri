@@ -585,18 +585,23 @@ impl WindowMru {
         let config = niri.config.borrow().recent_windows.previews;
         let mut thumbnails = Vec::new();
         for (holder, mapped) in niri.layout.held_windows() {
-            let HolderRef::Workspace {
-                monitor: mon,
-                workspace_idx: ws_idx,
-                ..
-            } = holder
-            else {
-                // Drawer windows are not in the switcher.
-                continue;
+            let (on_current_output, on_current_workspace) = match holder {
+                HolderRef::Workspace {
+                    monitor: mon,
+                    workspace_idx: ws_idx,
+                    ..
+                } => {
+                    let mon =
+                        mon.expect("an active output exists so all workspaces have a monitor");
+                    let on_current_output = mon.output() == output;
+                    let on_current_workspace =
+                        on_current_output && mon.active_workspace_idx() == ws_idx;
+                    (on_current_output, on_current_workspace)
+                }
+                // The Drawer goes with the user to every output and workspace, so its windows
+                // are in every scope.
+                HolderRef::Drawer { .. } => (true, true),
             };
-            let mon = mon.expect("an active output exists so all workspaces have a monitor");
-            let on_current_output = mon.output() == output;
-            let on_current_workspace = on_current_output && mon.active_workspace_idx() == ws_idx;
 
             let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
             thumbnail.on_current_output = on_current_output;
