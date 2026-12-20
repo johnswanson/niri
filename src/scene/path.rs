@@ -137,7 +137,9 @@ pub fn straight_between(from: Camera, to: Camera, t: f32) -> Camera {
 /// cameras in a row on a path.
 fn between(stops: [Camera; 4], t: f32) -> Camera {
     let [_, from, to, _] = stops;
-    if t == 0. {
+    // Also where all four are the same, as with one Viewpoint: the arithmetic below would give
+    // that camera with other last digits, and so a new picture to draw at each place.
+    if t == 0. || stops.iter().all(|stop| *stop == from) {
         return from;
     }
 
@@ -154,6 +156,12 @@ fn between(stops: [Camera; 4], t: f32) -> Camera {
         elevation.sin(),
         -heading.cos() * elevation.cos(),
     );
+
+    // Between Viewpoints that are very far apart the curve passes what a float holds. The
+    // camera is then at the nearer of the two.
+    if !position.is_finite() {
+        return if t < 0.5 { from } else { to };
+    }
 
     Camera {
         position,
@@ -455,6 +463,33 @@ mod tests {
 
         for place in [-0.3, 0., 0.5, 1.7, 12.01] {
             assert_close(camera_of_list(&viewpoints, &list, place), c, 1e-6);
+        }
+    }
+
+    #[test]
+    fn with_one_viewpoint_the_camera_is_the_same_at_every_place() {
+        // Values that arithmetic does not give back exactly.
+        let direction = Vec3::new(0.3, -0.2, 0.7).normalize();
+        let viewpoints = [viewpoint("a", [0.1, 0.7, -1.3], direction, 0.9)];
+        let a = Camera::from(&viewpoints[0]);
+
+        for place in [-0.3, 0.1, 0.5, 0.9, 1.7, 12.01] {
+            assert_eq!(camera_in_file_order(&viewpoints, place), a, "at {place}");
+        }
+    }
+
+    #[test]
+    fn viewpoints_that_are_very_far_apart_give_a_camera_of_finite_numbers() {
+        let far = 3e38;
+        let viewpoints = [
+            viewpoint("a", [-far, 0., 0.], Vec3::NEG_Z, 1.),
+            viewpoint("b", [far, far, 0.], Vec3::NEG_Z, 1.),
+        ];
+
+        for place in [0.1, 0.5, 0.9, 1.5] {
+            let camera = camera_in_file_order(&viewpoints, place);
+            assert!(camera.position.is_finite(), "at {place}: {camera:?}");
+            assert!(camera.direction.is_finite(), "at {place}: {camera:?}");
         }
     }
 
