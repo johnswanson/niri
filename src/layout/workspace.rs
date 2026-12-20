@@ -102,6 +102,9 @@ pub struct Workspace<W: LayoutElement> {
     /// This workspace's background.
     background_buffer: SolidColorBuffer,
 
+    /// Id of the render element of the tint, which is drawn from the background buffer.
+    tint_id: Id,
+
     /// The image drawn over the background color, if any.
     ///
     /// This is the image for this workspace's position on its output. The monitor sets it.
@@ -312,6 +315,7 @@ impl<W: LayoutElement> Workspace<W> {
             floating_area: None,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
+            tint_id: Id::new(),
             background_image: None,
             background_image_id: Id::new(),
             background_image_placed_at: None,
@@ -380,6 +384,7 @@ impl<W: LayoutElement> Workspace<W> {
             floating_area: None,
             shadow: Shadow::new(shadow_config),
             background_buffer: SolidColorBuffer::new(view_size, options.layout.background_color),
+            tint_id: Id::new(),
             background_image: None,
             background_image_id: Id::new(),
             background_image_placed_at: None,
@@ -1943,6 +1948,21 @@ impl<W: LayoutElement> Workspace<W> {
             Kind::Unspecified,
         );
         push(elem.into());
+    }
+
+    /// Returns this workspace's tint: its background color at the given opacity, over its whole
+    /// area.
+    ///
+    /// The tint marks the bounds of a workspace that draws no background of its own, over the
+    /// Scene in the overview.
+    pub fn render_tint(&self, opacity: f32) -> SolidColorRenderElement {
+        SolidColorRenderElement::from_buffer(
+            &self.background_buffer,
+            Point::new(0., 0.),
+            opacity,
+            Kind::Unspecified,
+        )
+        .with_id(self.tint_id.clone())
     }
 
     pub fn fullscreen_window_above_top_layer(&self) -> Option<&W> {

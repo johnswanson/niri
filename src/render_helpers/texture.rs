@@ -160,6 +160,12 @@ impl<T: Texture> TextureRenderElement<T> {
         }
     }
 
+    /// Returns this element with its opacity replaced by `alpha`.
+    pub fn with_alpha(mut self, alpha: f32) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
     pub fn buffer(&self) -> &TextureBuffer<T> {
         &self.buffer
     }

@@ -48,6 +48,9 @@ const WORKSPACE_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
 /// This constant is tied to the default dnd-edge-workspace-switch max-speed setting.
 const WORKSPACE_DND_EDGE_SCROLL_MOVEMENT: f64 = 1500.;
 
+/// Opacity of the tint of a workspace over the Scene when the overview is fully open.
+const WORKSPACE_TINT_OPACITY: f32 = 0.3;
+
 #[derive(Debug)]
 pub struct Monitor<W: LayoutElement> {
     /// Output for this monitor.
@@ -1980,6 +1983,14 @@ impl<W: LayoutElement> Monitor<W> {
                 }
             }
         }
+    }
+
+    /// Returns the opacity of the tint of each workspace over the Scene.
+    ///
+    /// It grows with the overview's progress, and is zero in the normal view.
+    pub fn workspace_tint_opacity(&self) -> f32 {
+        let progress = self.overview_progress.as_ref().map(|p| p.clamped_value());
+        WORKSPACE_TINT_OPACITY * progress.unwrap_or(0.).clamp(0., 1.) as f32
     }
 
     pub fn render_workspace_shadows<R: NiriRenderer>(

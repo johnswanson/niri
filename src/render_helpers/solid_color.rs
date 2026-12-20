@@ -107,6 +107,15 @@ impl SolidColorRenderElement {
         }
     }
 
+    /// Returns this element with its id replaced by `id`.
+    ///
+    /// Elements that are on screen at the same time must have different ids. This lets one
+    /// buffer be drawn twice.
+    pub fn with_id(mut self, id: Id) -> Self {
+        self.id = id;
+        self
+    }
+
     pub fn color(&self) -> Color32F {
         self.color
     }
