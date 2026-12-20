@@ -855,14 +855,18 @@ fn the_cameras_of_both_outputs_travel_when_a_workspace_moves_between_them() {
     assert_eq!(camera_place(&layout, 2), 1.);
 }
 
-/// Three Viewpoints in a row with the names of `test_scene_viewpoints(3)`, each a unit apart and
-/// turned a little further.
-fn three_viewpoints() -> Vec<Viewpoint> {
-    (0..3)
-        .map(|idx| {
-            let angle = idx as f32 * 0.5;
+/// Eight Viewpoints, each a unit apart and turned a little further: the three of
+/// `test_scene_viewpoints(3)`, and the own ones of the workspaces `ws1` to `ws5`.
+fn list_and_all_own_viewpoints() -> Vec<Viewpoint> {
+    let names = test_scene_viewpoints(3)
+        .into_iter()
+        .chain((1..=5).map(|ws_name| format!("own{ws_name}")));
+    names
+        .enumerate()
+        .map(|(idx, name)| {
+            let angle = idx as f32 * 0.3;
             Viewpoint {
-                name: format!("viewpoint{idx}"),
+                name,
                 position: Vec3::new(idx as f32, 0., 0.),
                 direction: Vec3::new(-angle.sin(), 0., -angle.cos()),
                 fov_y: 1.,
@@ -894,20 +898,34 @@ fn may_move_the_camera(op: &Op) -> bool {
             | Op::InteractiveMoveHoldAtDrawerEdge { .. }
             | Op::WorkspaceSwitchGestureUpdate { .. }
             | Op::WorkspaceSwitchGestureEnd { .. }
+            // These change the Viewpoint of a position, and the view cuts to it.
             | Op::SetSceneViewpoints { .. }
+            | Op::SetWorkspaceViewpoints { .. }
+            | Op::SetWorkspaceName { .. }
+            | Op::UnsetWorkspaceName { .. }
+            | Op::UnnameWorkspace { .. }
     )
 }
 
 proptest! {
     #[test]
-    fn no_operation_cuts_the_camera(ops: Vec<Op>) {
-        let viewpoints = three_viewpoints();
-        let mut layout =
-            Layout::with_options(Clock::with_time(Duration::ZERO), options_with_viewpoints(3));
+    fn no_operation_cuts_the_camera(
+        ops: Vec<Op>,
+        own in prop::collection::vec(1..=5usize, 0..=3),
+    ) {
+        let viewpoints = list_and_all_own_viewpoints();
+        let options = options_with_own_viewpoints(3, &own);
+        let mut layout = Layout::with_options(Clock::with_time(Duration::ZERO), options);
 
         for op in ops {
             let before = cameras(&layout, &viewpoints);
-            let may_move = may_move_the_camera(&op);
+            // The end of a gesture starts its animation without the offset that the gesture had
+            // from a switch during drag-and-drop scrolling, which cuts the windows too. Many
+            // operations end a gesture.
+            let in_gesture = layout
+                .monitors()
+                .any(|mon| matches!(mon.workspace_switch, Some(WorkspaceSwitch::Gesture(_))));
+            let may_move = may_move_the_camera(&op) || in_gesture;
             let shown = format!("{op:?}");
             op.apply(&mut layout);
             if may_move {
@@ -983,4 +1001,84 @@ fn the_camera_travels_when_the_config_adds_or_removes_the_empty_workspace_above_
     );
 
     assert_travels(&mut layout, 1, 1., 0.);
+}
+
+/// The Viewpoints of a Scene for `options_with_own_viewpoints(3, &[1])`: the three of the list
+/// at x = 0, 10, and 20, and `own1` at x = 30.
+fn list_and_own_viewpoints() -> Vec<Viewpoint> {
+    viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2", "own1"])
+}
+
+/// One output with the workspaces ws2, ws1, and the empty one, where ws1 has its own Viewpoint,
+/// and with the workspace at `active_idx` active.
+fn set_up_with_an_own_viewpoint(active_idx: usize) -> Layout<TestWindow> {
+    let ops = [
+        Op::AddOutput(1),
+        add_named_workspace(1),
+        add_named_workspace(2),
+        Op::FocusWorkspace(active_idx),
+        Op::CompleteAnimations,
+    ];
+    check_ops_with_options(options_with_own_viewpoints(3, &[1]), ops)
+}
+
+/// The X coordinate of the camera of the active output.
+fn active_camera_x(layout: &Layout<TestWindow>) -> f32 {
+    let mon = layout.active_monitor_ref().unwrap();
+    let camera = mon.scene_camera(&list_and_own_viewpoints()).unwrap();
+    camera.position.x
+}
+
+#[test]
+fn the_camera_stays_when_the_active_workspace_takes_its_own_viewpoint_along() {
+    let mut layout = set_up_with_an_own_viewpoint(1);
+    assert_eq!(active_camera_x(&layout), 30.);
+
+    // The workspace above moves below, so the active workspace comes to position 0.
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: Some(2),
+        target_idx: 1,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 0);
+    assert_eq!(active_camera_x(&layout), 30.);
+    assert!(!mon.is_camera_travelling());
+
+    // The active workspace itself moves.
+    check_ops_on_layout(&mut layout, [Op::MoveWorkspaceDown]);
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 1);
+    assert_eq!(active_camera_x(&layout), 30.);
+    assert!(!mon.is_camera_travelling());
+}
+
+#[test]
+fn the_camera_does_not_cut_when_an_own_viewpoint_comes_to_its_old_place() {
+    let mut layout = set_up_with_an_own_viewpoint(0);
+    assert_eq!(active_camera_x(&layout), 0.);
+
+    // The workspace with its own Viewpoint takes position 0, and the active one goes to
+    // position 1. The path now has the own Viewpoint where the camera was.
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: Some(1),
+        target_idx: 0,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        1
+    );
+
+    // The camera goes straight from the Viewpoint that it had to the one of its new position.
+    let mut xs = vec![active_camera_x(&layout)];
+    assert_eq!(xs[0], 0.);
+    for _ in 0..10 {
+        advance(&mut layout, 100);
+        xs.push(active_camera_x(&layout));
+    }
+    assert!(xs.is_sorted(), "{xs:?}");
+    assert!(xs.windows(2).all(|pair| pair[1] - pair[0] < 3.), "{xs:?}");
+    assert_eq!(active_camera_x(&layout), 10.);
+    assert!(!layout.active_monitor_ref().unwrap().is_camera_travelling());
 }

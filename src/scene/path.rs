@@ -125,6 +125,14 @@ pub fn camera<'a>(
     Ok(between(stops, t))
 }
 
+/// Returns the camera at the fraction `t` of the way from one camera to another, where no
+/// camera path joins the two.
+///
+/// At 0 the camera is `from` exactly.
+pub fn straight_between(from: Camera, to: Camera, t: f32) -> Camera {
+    between([from, from, to, to], t)
+}
+
 /// Returns the camera at the fraction `t` of the way from the second to the third of four
 /// cameras in a row on a path.
 fn between(stops: [Camera; 4], t: f32) -> Camera {
@@ -556,5 +564,26 @@ mod tests {
 
         assert_eq!(camera_in_file_order(&viewpoints, f64::NAN), first);
         assert_eq!(camera_in_file_order(&viewpoints, f64::INFINITY), first);
+    }
+
+    #[test]
+    fn the_straight_way_between_two_cameras_starts_at_one_and_ends_at_the_other() {
+        let viewpoints = row();
+        let from = Camera::from(&viewpoints[0]);
+        let to = Camera::from(&viewpoints[3]);
+
+        assert_eq!(straight_between(from, to, 0.), from);
+
+        // Half way it is in the middle, and looks 45 degrees to the left.
+        let middle = straight_between(from, to, 0.5);
+        assert_abs_diff_eq!(middle.position.x, 1.5, epsilon = 1e-5);
+        assert_abs_diff_eq!(middle.direction.x, level(FRAC_PI_4).x, epsilon = 1e-5);
+        assert_abs_diff_eq!(middle.direction.z, level(FRAC_PI_4).z, epsilon = 1e-5);
+        assert_abs_diff_eq!(middle.fov_y, 0.9, epsilon = 1e-5);
+
+        let end = straight_between(from, to, 1.);
+        assert_abs_diff_eq!(end.position.x, to.position.x, epsilon = 1e-5);
+        assert_abs_diff_eq!(end.direction.x, to.direction.x, epsilon = 1e-5);
+        assert_abs_diff_eq!(end.fov_y, to.fov_y, epsilon = 1e-5);
     }
 }

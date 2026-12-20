@@ -82,7 +82,7 @@ pub struct Monitor<W: LayoutElement> {
     pub(super) workspace_switch: Option<WorkspaceSwitch>,
     /// How far the Scene's camera is from the place where it belongs, while the view travels
     /// there after a workspace position changed without a switch.
-    camera_travel: Option<Animation>,
+    camera_travel: Option<CameraTravel>,
     /// Indication where an interactively-moved window is about to be placed.
     pub(super) insert_hint: Option<InsertHint>,
     /// Insert hint element for rendering.
@@ -147,10 +147,80 @@ pub struct WorkspaceSwitchGesture {
 pub(super) struct CameraView {
     /// The camera's place.
     place: f64,
-    /// The camera path around the place.
-    path: PathAround,
+    /// Where the camera is.
+    spot: Rc<CameraSpot>,
     /// The travel of the camera that was under way.
-    travel: Option<Animation>,
+    travel: Option<CameraTravel>,
+}
+
+/// How the Scene's camera of a monitor gets to the place where it belongs, after a change to the
+/// workspaces that was not a workspace switch.
+#[derive(Debug, Clone)]
+enum CameraTravel {
+    /// Along the camera path. The animation is the distance of the camera's place from the place
+    /// where the camera belongs, and it goes to zero.
+    AlongPath(Animation),
+    /// Straight from a spot that the camera path no longer passes. The animation is the part of
+    /// the way that is left, and it goes from one to zero.
+    FromSpot {
+        spot: Rc<CameraSpot>,
+        left: Animation,
+    },
+}
+
+impl CameraTravel {
+    fn animation(&self) -> &Animation {
+        match self {
+            Self::AlongPath(anim) => anim,
+            Self::FromSpot { left, .. } => left,
+        }
+    }
+}
+
+/// A spot where the Scene's camera of a monitor was, in terms that outlast a change to the
+/// workspaces: the names of Viewpoints.
+#[derive(Debug)]
+enum CameraSpot {
+    /// On the camera path.
+    OnPath(PathAround),
+    /// The part `part` of the straight way from one spot to another.
+    Between {
+        from: Rc<CameraSpot>,
+        to: PathAround,
+        part: f64,
+    },
+}
+
+impl CameraSpot {
+    /// Returns whether a camera at this spot shows the same picture as a camera at `other`.
+    fn shows_the_same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::OnPath(a), Self::OnPath(b)) => a.shows_the_same_as(b),
+            (
+                Self::Between { from, to, part },
+                Self::Between {
+                    from: other_from,
+                    to: other_to,
+                    part: other_part,
+                },
+            ) => {
+                Rc::ptr_eq(from, other_from) && part == other_part && to.shows_the_same_as(other_to)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the camera at this spot in a Scene that has the given Viewpoints.
+    fn camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
+        match self {
+            Self::OnPath(path) => path.camera(viewpoints),
+            Self::Between { from, to, part } => Ok(scene::path::straight_between(
+                from.camera(viewpoints)?,
+                to.camera(viewpoints)?,
+                *part as f32,
+            )),
+        }
+    }
 }
 
 /// The stretch of a monitor's camera path that decides what the camera shows at one place.
@@ -181,6 +251,15 @@ impl PathAround {
         }
 
         (self.fraction - other.fraction).abs() < 1e-9 && (0..4).all(same_viewpoint)
+    }
+
+    /// Returns the camera on this stretch in a Scene that has the given Viewpoints.
+    fn camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
+        let name_at = |position: i64| {
+            let idx = usize::try_from(position - (self.position - 1)).ok()?;
+            self.viewpoints.get(idx)?.as_deref()
+        };
+        scene::path::camera(viewpoints, name_at, self.position as f64 + self.fraction)
     }
 }
 
@@ -1175,7 +1254,11 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn advance_animations(&mut self) {
-        if self.camera_travel.as_ref().is_some_and(Animation::is_done) {
+        if self
+            .camera_travel
+            .as_ref()
+            .is_some_and(|travel| travel.animation().is_done())
+        {
             self.camera_travel = None;
         }
 
@@ -1337,8 +1420,6 @@ impl<W: LayoutElement> Monitor<W> {
         let options =
             Rc::new(Options::clone(&base_options).with_merged_layout(self.layout_config.as_ref()));
 
-        let camera_view = self.camera_view();
-
         if self.options.layout.empty_workspace_above_first
             != options.layout.empty_workspace_above_first
             && self.workspaces.len() > 1
@@ -1346,8 +1427,10 @@ impl<W: LayoutElement> Monitor<W> {
             if options.layout.empty_workspace_above_first {
                 self.add_workspace_top();
             } else if self.workspace_switch.is_none() && self.active_workspace_idx != 0 {
+                let camera_view = self.camera_view();
                 self.workspaces.remove(0);
                 self.active_workspace_idx = self.active_workspace_idx.saturating_sub(1);
+                self.keep_camera_view(camera_view);
             }
         }
 
@@ -1362,7 +1445,6 @@ impl<W: LayoutElement> Monitor<W> {
         self.options = options;
 
         self.update_workspace_backgrounds();
-        self.keep_camera_view(camera_view);
     }
 
     pub fn update_layout_config(&mut self, layout_config: Option<niri_config::LayoutPart>) -> bool {
@@ -1582,10 +1664,15 @@ impl<W: LayoutElement> Monitor<W> {
     ///
     /// A change to the workspaces that is not a switch, such as the removal of an empty workspace
     /// above the active one, does not move the place at once: the camera travels from where it
-    /// was to where it now belongs.
+    /// was to where it now belongs. When such a change leaves the camera path without the spot
+    /// where the camera was, the camera travels beside the path, and the place is already the one
+    /// where the camera belongs.
     pub fn camera_place(&self) -> f64 {
-        let travel = self.camera_travel.as_ref().map_or(0., Animation::value);
-        self.workspace_render_idx() + travel
+        let distance = match &self.camera_travel {
+            Some(CameraTravel::AlongPath(distance)) => distance.value(),
+            _ => 0.,
+        };
+        self.workspace_render_idx() + distance
     }
 
     /// Returns whether the camera is travelling to the place where it belongs after a change that
@@ -1610,12 +1697,23 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
+    fn camera_spot(&self) -> CameraSpot {
+        let on_path = self.path_around(self.camera_place());
+        match &self.camera_travel {
+            Some(CameraTravel::FromSpot { spot, left }) => CameraSpot::Between {
+                from: spot.clone(),
+                to: on_path,
+                part: 1. - left.value(),
+            },
+            _ => CameraSpot::OnPath(on_path),
+        }
+    }
+
     /// Returns what this monitor's camera shows now.
     pub(super) fn camera_view(&self) -> CameraView {
-        let place = self.camera_place();
         CameraView {
-            place,
-            path: self.path_around(place),
+            place: self.camera_place(),
+            spot: Rc::new(self.camera_spot()),
             travel: self.camera_travel.clone(),
         }
     }
@@ -1629,25 +1727,34 @@ impl<W: LayoutElement> Monitor<W> {
     ///
     /// The camera travels as a workspace switch animates, and does not travel when that animation
     /// is off. It also does not travel when it would show the same picture without: the same
-    /// Viewpoints are around its new place as were around its old one.
+    /// Viewpoints are around its new place as were around its old one, as when the active
+    /// workspace takes its own Viewpoint along.
     pub(super) fn keep_camera_view(&mut self, before: CameraView) {
-        let belongs = self.workspace_render_idx();
-
-        let travel = before.travel.as_ref().map_or(0., Animation::value);
-        if self
-            .path_around(belongs + travel)
-            .shows_the_same_as(&before.path)
-        {
-            self.camera_travel = before.travel;
+        // The camera goes on as it did when that shows what it showed.
+        self.camera_travel = before.travel;
+        if self.camera_spot().shows_the_same_as(&before.spot) {
             return;
         }
 
-        // The Viewpoints of the positions around the old place are the ones of before, unless a
-        // workspace took its own Viewpoint along, so the camera starts from the old place.
-        let distance = before.place - belongs;
+        self.camera_travel = None;
         let config = self.options.animations.workspace_switch.0;
-        self.camera_travel = (distance != 0. && !config.off)
-            .then(|| Animation::new(self.clock.clone(), distance, 0., 0., config));
+        if config.off {
+            return;
+        }
+        let animate = |from| Animation::new(self.clock.clone(), from, 0., 0., config);
+
+        // The camera starts from its old place where the path there still shows the same.
+        // That is so unless a workspace brought its own Viewpoint there.
+        let at_old_place = CameraSpot::OnPath(self.path_around(before.place));
+        self.camera_travel = if at_old_place.shows_the_same_as(&before.spot) {
+            let distance = before.place - self.workspace_render_idx();
+            (distance != 0.).then(|| CameraTravel::AlongPath(animate(distance)))
+        } else {
+            Some(CameraTravel::FromSpot {
+                spot: before.spot,
+                left: animate(1.),
+            })
+        };
     }
 
     /// Returns this monitor's camera in a Scene that has the given Viewpoints.
@@ -1659,11 +1766,22 @@ impl<W: LayoutElement> Monitor<W> {
             return Err(CameraError::UnknownViewpoint(name.to_owned()));
         }
 
-        scene::path::camera(
+        let on_path = scene::path::camera(
             viewpoints,
             |position| self.viewpoint_at(position),
             self.camera_place(),
-        )
+        )?;
+
+        if let Some(CameraTravel::FromSpot { spot, left }) = &self.camera_travel {
+            // A spot from before the config changed may have a name that the Scene lacks. The
+            // camera is then where it belongs.
+            if let Ok(from) = spot.camera(viewpoints) {
+                let part = 1. - left.value();
+                return Ok(scene::path::straight_between(from, on_path, part as f32));
+            }
+        }
+
+        Ok(on_path)
     }
 
     pub fn workspace_render_idx(&self) -> f64 {
