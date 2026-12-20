@@ -310,6 +310,29 @@ screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
     image "~/Pictures/Backgrounds/second.jpg"
 }
 
+// You can show a Scene, a 3D world, behind the workspaces in place of these images.
+// Each workspace position looks at it from a Viewpoint, a named camera of the Scene file,
+// and a workspace switch moves the view from one Viewpoint to the next.
+// The file is a binary glTF file (.glb). To write the example file that this node names, run:
+// niri example-scene ~/Scenes/hall.glb
+// Find more information on the wiki:
+// https://niri-wm.github.io/niri/Configuration:-Miscellaneous#scene
+// Remember to uncomment the node by removing "/-"!
+/-scene {
+    file "~/Scenes/hall.glb"
+
+    // The Viewpoints of the first, the second, and the following workspaces of every output.
+    viewpoint "entrance"
+    viewpoint "nave"
+    viewpoint "choir"
+    viewpoint "apse"
+    viewpoint "right-aisle"
+    viewpoint "left-aisle"
+
+    // Darkens the Scene, from 0 (not at all) to 1 (black).
+    // dimming 0.3
+}
+
 // The Drawer is an area at a screen edge that holds windows kept out of every workspace,
 // such as a chat app. It slides in and out, and stays as it is when you switch workspaces.
 // It has no default binds: see the binds section below for examples.
