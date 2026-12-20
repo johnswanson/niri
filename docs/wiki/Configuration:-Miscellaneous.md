@@ -307,6 +307,10 @@ A switch across several workspaces passes through each Viewpoint in between.
 Nothing keeps the view out of walls, so place neighboring Viewpoints with a clear path between them.
 Because the list starts again after its end, the last Viewpoint and the first are neighbors too.
 
+A workspace can come to another position without a switch: niri removes an empty workspace above it, a new workspace appears above it, or you move it up or down.
+The view does not cut to the Viewpoint of the new position: it travels there from where it was, with the same animation.
+With the animation off, the view cuts.
+
 ### `environment`
 
 Override environment variables for processes spawned by niri.
