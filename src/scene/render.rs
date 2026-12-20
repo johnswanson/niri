@@ -80,20 +80,15 @@ struct Uploaded {
 }
 
 /// The triangles of all meshes of a Scene in one vertex buffer and one index buffer, and the
-/// program that draws them.
+/// programs that draw them.
 #[derive(Debug)]
 struct Geometry {
-    program: GLuint,
-    attrib_position: GLuint,
-    attrib_color: GLuint,
-    attrib_tex_coord: GLuint,
-    uniform_clip_from_world: GLint,
-    uniform_brightness: GLint,
-    uniform_camera_position: GLint,
-    uniform_fog_density: GLint,
-    uniform_fog_color: GLint,
-    uniform_tex: GLint,
-    uniform_tex_is_srgb: GLint,
+    /// Draws a Scene without fog. It is compiled without the fog, and not with a fog of density
+    /// 0: so a Scene without fog costs nothing for the fog, and its picture does not depend on
+    /// what the GPU makes of `exp(0.0)`.
+    plain: Program,
+    /// Draws a Scene in fog.
+    fogged: (Program, FogUniforms),
     vertices: GLuint,
     indices: GLuint,
     /// The draw calls, which together draw every index once.
@@ -102,6 +97,75 @@ struct Geometry {
     /// On GLES 3 the GL converts them, before it filters.
     textures_are_srgb: bool,
     _objects: Objects,
+}
+
+/// A linked program of the Scene shader, with the places of its inputs.
+#[derive(Debug)]
+struct Program {
+    name: GLuint,
+    attrib_position: GLuint,
+    attrib_color: GLuint,
+    attrib_tex_coord: GLuint,
+    uniform_clip_from_world: GLint,
+    uniform_brightness: GLint,
+    uniform_tex: GLint,
+    uniform_tex_is_srgb: GLint,
+}
+
+/// The places of the inputs that only the program with fog has.
+#[derive(Debug)]
+struct FogUniforms {
+    camera_position: GLint,
+    density: GLint,
+    color: GLint,
+}
+
+/// Returns the source of a Scene shader with the fog compiled in or left out.
+fn shader_source(source: &str, with_fog: bool) -> String {
+    let defines = if with_fog { "#define FOG" } else { "" };
+    source.replacen("//_DEFINES_", defines, 1)
+}
+
+impl Program {
+    /// Compiles and links the Scene shader, with the fog or without it.
+    unsafe fn link(gl: &ffi::Gles2, objects: &mut Objects, with_fog: bool) -> anyhow::Result<Self> {
+        let name = link_program(
+            gl,
+            &shader_source(include_str!("shaders/scene.vert"), with_fog),
+            &shader_source(include_str!("shaders/scene.frag"), with_fog),
+        )
+        .context("error compiling the Scene shader")?;
+        objects.add(Object::Program(name));
+
+        let attrib_position = gl.GetAttribLocation(name, c"position".as_ptr());
+        let attrib_color = gl.GetAttribLocation(name, c"color".as_ptr());
+        let attrib_tex_coord = gl.GetAttribLocation(name, c"tex_coord".as_ptr());
+        ensure!(
+            attrib_position >= 0 && attrib_color >= 0 && attrib_tex_coord >= 0,
+            "the Scene shader lacks an attribute"
+        );
+
+        Ok(Self {
+            name,
+            attrib_position: attrib_position as GLuint,
+            attrib_color: attrib_color as GLuint,
+            attrib_tex_coord: attrib_tex_coord as GLuint,
+            uniform_clip_from_world: gl.GetUniformLocation(name, c"clip_from_world".as_ptr()),
+            uniform_brightness: gl.GetUniformLocation(name, c"brightness".as_ptr()),
+            uniform_tex: gl.GetUniformLocation(name, c"tex".as_ptr()),
+            uniform_tex_is_srgb: gl.GetUniformLocation(name, c"tex_is_srgb".as_ptr()),
+        })
+    }
+}
+
+impl FogUniforms {
+    unsafe fn of(gl: &ffi::Gles2, program: &Program) -> Self {
+        Self {
+            camera_position: gl.GetUniformLocation(program.name, c"camera_position".as_ptr()),
+            density: gl.GetUniformLocation(program.name, c"fog_density".as_ptr()),
+            color: gl.GetUniformLocation(program.name, c"fog_color".as_ptr()),
+        }
+    }
 }
 
 /// A run of the index buffer whose triangles have the same texture.
@@ -409,21 +473,10 @@ impl Geometry {
 
                 while gl.GetError() != ffi::NO_ERROR {}
 
-                let program = link_program(
-                    gl,
-                    include_str!("shaders/scene.vert"),
-                    include_str!("shaders/scene.frag"),
-                )
-                .context("error compiling the Scene shader")?;
-                objects.add(Object::Program(program));
-
-                let attrib_position = gl.GetAttribLocation(program, c"position".as_ptr());
-                let attrib_color = gl.GetAttribLocation(program, c"color".as_ptr());
-                let attrib_tex_coord = gl.GetAttribLocation(program, c"tex_coord".as_ptr());
-                ensure!(
-                    attrib_position >= 0 && attrib_color >= 0 && attrib_tex_coord >= 0,
-                    "the Scene shader lacks an attribute"
-                );
+                let plain = Program::link(gl, &mut objects, false)?;
+                let fogged = Program::link(gl, &mut objects, true)?;
+                let fog_uniforms = FogUniforms::of(gl, &fogged);
+                let fogged = (fogged, fog_uniforms);
 
                 let mut buffers = [0; 2];
                 gl.GenBuffers(2, buffers.as_mut_ptr());
@@ -480,19 +533,8 @@ impl Geometry {
                 ensure!(error == ffi::NO_ERROR, "GL error {error:#x}");
 
                 Ok(Self {
-                    program,
-                    attrib_position: attrib_position as GLuint,
-                    attrib_color: attrib_color as GLuint,
-                    attrib_tex_coord: attrib_tex_coord as GLuint,
-                    uniform_clip_from_world: gl
-                        .GetUniformLocation(program, c"clip_from_world".as_ptr()),
-                    uniform_brightness: gl.GetUniformLocation(program, c"brightness".as_ptr()),
-                    uniform_camera_position: gl
-                        .GetUniformLocation(program, c"camera_position".as_ptr()),
-                    uniform_fog_density: gl.GetUniformLocation(program, c"fog_density".as_ptr()),
-                    uniform_fog_color: gl.GetUniformLocation(program, c"fog_color".as_ptr()),
-                    uniform_tex: gl.GetUniformLocation(program, c"tex".as_ptr()),
-                    uniform_tex_is_srgb: gl.GetUniformLocation(program, c"tex_is_srgb".as_ptr()),
+                    plain,
+                    fogged,
                     vertices: buffers[0],
                     indices: buffers[1],
                     batches,
@@ -1141,13 +1183,13 @@ impl Made {
         trace!("drawing the Scene");
 
         let brightness = 1. - dimming;
-        // Without fog the density is 0, with which the shader leaves every color as it is.
-        let fog_density = fog.map_or(0., |fog| fog.density);
-        let fog_color = fog.map_or([0.; 3], |fog| fog.color);
-        // Where the view meets no triangle, it looks into endless fog.
-        let [clear_r, clear_g, clear_b] = fog_color.map(|c| c * brightness);
-        let fog_color_linear = fog_color.map(linear_from_srgb);
-        let camera_position = camera.position.to_array();
+        let program = match fog {
+            Some(_) => &geometry.fogged.0,
+            None => &geometry.plain,
+        };
+        // Where the view meets no triangle, it looks into endless fog, or at black without fog.
+        let clear_color = fog.map_or([0.; 3], |fog| fog.color.map(|c| c * brightness));
+        let [clear_r, clear_g, clear_b] = clear_color;
 
         let gles3 = is_gles3(renderer);
         let clip_from_world = camera
@@ -1173,28 +1215,29 @@ impl Made {
                     gl.ClearColor(clear_r, clear_g, clear_b, 1.);
                     gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
 
-                    gl.UseProgram(geometry.program);
+                    gl.UseProgram(program.name);
                     gl.UniformMatrix4fv(
-                        geometry.uniform_clip_from_world,
+                        program.uniform_clip_from_world,
                         1,
                         ffi::FALSE,
                         clip_from_world.as_ptr(),
                     );
-                    gl.Uniform1f(geometry.uniform_brightness, brightness);
-                    gl.Uniform3fv(
-                        geometry.uniform_camera_position,
-                        1,
-                        camera_position.as_ptr(),
-                    );
-                    gl.Uniform1f(geometry.uniform_fog_density, fog_density);
-                    gl.Uniform3fv(geometry.uniform_fog_color, 1, fog_color_linear.as_ptr());
+                    gl.Uniform1f(program.uniform_brightness, brightness);
+                    if let Some(fog) = fog {
+                        let uniforms = &geometry.fogged.1;
+                        let camera_position = camera.position.to_array();
+                        let color = fog.color.map(linear_from_srgb);
+                        gl.Uniform3fv(uniforms.camera_position, 1, camera_position.as_ptr());
+                        gl.Uniform1f(uniforms.density, fog.density);
+                        gl.Uniform3fv(uniforms.color, 1, color.as_ptr());
+                    }
 
                     // Smithay draws with instancing where it can, and leaves some attributes
                     // advancing once per instance. Niri's own draws rely on what it leaves.
                     let attribs = [
-                        geometry.attrib_position,
-                        geometry.attrib_color,
-                        geometry.attrib_tex_coord,
+                        program.attrib_position,
+                        program.attrib_color,
+                        program.attrib_tex_coord,
                     ];
                     let mut divisors = [0; 3];
                     if gles3 {
@@ -1206,27 +1249,27 @@ impl Made {
 
                     let stride = size_of::<Vertex>() as i32;
                     gl.BindBuffer(ffi::ARRAY_BUFFER, geometry.vertices);
-                    gl.EnableVertexAttribArray(geometry.attrib_position);
+                    gl.EnableVertexAttribArray(program.attrib_position);
                     gl.VertexAttribPointer(
-                        geometry.attrib_position,
+                        program.attrib_position,
                         3,
                         ffi::FLOAT,
                         ffi::FALSE,
                         stride,
                         ptr::null(),
                     );
-                    gl.EnableVertexAttribArray(geometry.attrib_color);
+                    gl.EnableVertexAttribArray(program.attrib_color);
                     gl.VertexAttribPointer(
-                        geometry.attrib_color,
+                        program.attrib_color,
                         4,
                         ffi::FLOAT,
                         ffi::FALSE,
                         stride,
                         ptr::without_provenance(offset_of!(Vertex, color)),
                     );
-                    gl.EnableVertexAttribArray(geometry.attrib_tex_coord);
+                    gl.EnableVertexAttribArray(program.attrib_tex_coord);
                     gl.VertexAttribPointer(
-                        geometry.attrib_tex_coord,
+                        program.attrib_tex_coord,
                         2,
                         ffi::FLOAT,
                         ffi::FALSE,
@@ -1235,9 +1278,9 @@ impl Made {
                     );
 
                     gl.ActiveTexture(ffi::TEXTURE0);
-                    gl.Uniform1i(geometry.uniform_tex, 0);
+                    gl.Uniform1i(program.uniform_tex, 0);
                     let tex_is_srgb = if geometry.textures_are_srgb { 1. } else { 0. };
-                    gl.Uniform1f(geometry.uniform_tex_is_srgb, tex_is_srgb);
+                    gl.Uniform1f(program.uniform_tex_is_srgb, tex_is_srgb);
 
                     gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, geometry.indices);
                     for batch in &geometry.batches {
@@ -1336,6 +1379,46 @@ unsafe fn multisampled_framebuffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Returns what a GLSL compiler keeps of a Scene shader that is compiled without FOG: the
+    /// lines outside the blocks of FOG, without the comments.
+    fn compiled_without_fog(source: &str) -> String {
+        let source = shader_source(source, false);
+        let mut kept = String::new();
+        let mut in_fog_block = false;
+        for line in source.lines() {
+            match line.trim() {
+                "#if defined(FOG)" => in_fog_block = true,
+                "#endif" if in_fog_block => in_fog_block = false,
+                _ if in_fog_block => (),
+                line => {
+                    let code = line.split("//").next().unwrap();
+                    kept.push_str(code);
+                    kept.push('\n');
+                }
+            }
+        }
+        assert!(!in_fog_block);
+        kept
+    }
+
+    #[test]
+    fn the_program_of_a_scene_without_fog_has_no_fog_in_it() {
+        for source in [
+            include_str!("shaders/scene.vert"),
+            include_str!("shaders/scene.frag"),
+        ] {
+            let plain = compiled_without_fog(source);
+            assert!(!plain.to_lowercase().contains("fog"), "{plain}");
+            // What makes the shader a shader is still there.
+            assert!(plain.contains("void main()"), "{plain}");
+
+            assert!(!shader_source(source, false).contains("#define"));
+            let fogged = shader_source(source, true);
+            assert_eq!(fogged.matches("#define FOG\n").count(), 1, "{fogged}");
+            assert!(fogged.find("#define FOG").unwrap() < fogged.find("#if").unwrap());
+        }
+    }
 
     #[test]
     fn a_texture_larger_than_the_gpu_allows_is_shrunk_in_proportion() {

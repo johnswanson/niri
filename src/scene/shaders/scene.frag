@@ -1,5 +1,7 @@
 #version 100
 
+//_DEFINES_
+
 // A texture that repeats many times over a mesh needs the precision.
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -16,12 +18,16 @@ uniform float tex_is_srgb;
 // 1 minus the dimming.
 uniform float brightness;
 
+#if defined(FOG)
 // The linear color of the fog.
 uniform vec3 fog_color;
+#endif
 
 varying vec4 v_color;
 varying vec2 v_tex_coord;
+#if defined(FOG)
 varying vec3 v_fog;
+#endif
 
 // Vertex colors are linear, and the target holds sRGB.
 vec3 srgb_from_linear(vec3 linear) {
@@ -41,7 +47,9 @@ void main() {
     base = mix(base, linear_from_srgb(base), tex_is_srgb);
 
     vec3 linear = clamp(base * v_color.rgb, 0.0, 1.0);
-    // The share of its own color that the fog leaves the surface. Without fog it is 1.0.
+#if defined(FOG)
+    // exp(...) is the share of its own color that the fog leaves the surface.
     linear = mix(fog_color, linear, exp(-length(v_fog)));
+#endif
     gl_FragColor = vec4(srgb_from_linear(linear) * brightness, 1.0);
 }
