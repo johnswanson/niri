@@ -90,6 +90,15 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 46. As a niri user, I want a config reload that changes only the fog to apply without loading the file again, so that I can tune the fog while I look at it.
 47. As a Scene author, I want the wiki page to say what fog does to the look of my file, so that I know that a user's fog can hide what is far and can stand in for a sky.
 
+### Compressed textures
+
+48. As a niri user, I want a Scene with large textures to take about a quarter of the memory on the GPU, so that a detailed Scene fits in the RAM that my integrated GPU shares.
+49. As a Scene author, I want to deliver textures as blocks that the GPU draws without unpacking them, with their mip levels, so that niri holds them at the size that I gave them.
+50. As a Scene author, I want niri to name what is wrong with a compressed texture that it cannot use, so that I know whether to transcode it, to write it without supercompression, or to add its mip levels.
+51. As a niri user, I want a notice, and no broken picture, when my GPU cannot draw the compressed textures of a Scene, so that I know why the Scene is missing.
+52. As a niri user, I want `niri validate` to count a compressed texture at its real size and to warn of one without all its mip levels, so that the memory warning is true and a flickering texture is explained.
+53. As a Scene author, I want the wiki page to say which compressed form niri accepts and how to make it, so that I can compress the textures of a file that already works.
+
 ## Implementation Decisions
 
 ### General
@@ -103,10 +112,15 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 - The file is one binary glTF file (`.glb`).
 - The renderer draws textured triangles: the base color texture multiplied by the vertex color and by the base color factor of the material, where each may be absent. It has no lights, no shadows, and no other material properties. Lighting is baked by the author.
 - Textures are PNG or JPEG, decoded with the image library that Positional backgrounds already use, and uploaded uncompressed with mipmaps. The renderer honors the wrap modes of a texture and not its filters. A picture is decoded once, however many textures of the file use it.
+- A texture can instead be a KTX2 file of BC7 blocks, which the GPU draws without unpacking them: 1 byte per pixel in place of 4. The reader takes the blocks and the mip levels out of the KTX2 container as they are, with a parser of its own and no new library, and the renderer uploads them as they are, in the sRGB form of the format. ADR 0004 records why the blocks are BC7 and not Basis Universal data, which would need a transcoder.
+- A texture names its KTX2 file through the glTF extension `KHR_texture_basisu` or as its plain picture. Both are a convention of niri: the extension allows only Basis Universal data. When a texture names a KTX2 file through the extension and another picture beside it, the reader takes the KTX2 file if it can use it and the other picture if it cannot. The reader refuses a KTX2 file of Basis Universal data, of another format, with supercompression, or with levels of the wrong length, and says which.
+- The mip levels of a compressed texture come from its file, since the GPU cannot make them. A texture with fewer levels than a full chain is drawn from the levels that it has, and `niri validate` warns of it.
+- The reader does not ask whether a GPU can draw BC7: the renderer asks the GL context at upload. Where the context cannot, the upload fails, the Scene is not shown, and the notice of a Scene that cannot be uploaded is raised. niri has no decoder for the blocks and does not fall back to one: a fallback would take the memory that the author meant to save, on the machine with the least of it.
+- A compressed texture that is larger than the GPU allows is drawn from its largest mip level that fits. If none fits, the upload fails.
 - On a GL context that has only OpenGL ES 2 without support for textures of any size, a texture whose width or height is not a power of two gets no mipmaps and does not repeat.
 - A Viewpoint is a named perspective camera in the file. Its position, its direction, and its vertical field of view come from the file. The horizontal extent follows the shape of the output. The clip planes do not come from the file: niri draws what lies between 0.1 and 1000 units in front of the camera.
 - The reader refuses a file with a Viewpoint from which no picture can be drawn, and names the camera: one that looks in no direction, one whose field of view is not between 0° and 180°, and one whose position is not a finite number.
-- niri does not reduce, repair, or re-bake a file, with one exception: a texture that is larger than the GPU allows is shrunk to fit, with a warning in the log.
+- niri does not reduce, repair, or re-bake a file, with one exception: a texture that is larger than the GPU allows is shrunk to fit, with a warning in the log. A compressed texture is not shrunk: its largest levels are left out.
 - The reader refuses a file whose meshes have more than 16 million vertices or 48 million indices together, where a mesh counts once for each node that uses it. A small file can use one mesh in very many nodes, and without the bound such a file could take all the memory.
 - The reader accepts a tree of nodes of any depth.
 - A wiki page states this contract in full. It is the instruction for whoever authors a Scene, person or agent.
@@ -168,16 +182,17 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 
 A good test here states a behavior that a user can observe (which Viewpoint a position has, where the view is halfway through a switch, which notice a bad file raises) and does not assert on private fields or call order. Each test must be able to fail: it is checked against the behavior being absent before it is trusted.
 
-- **Scene core tests (one new seam).** The core is tested directly with plain values and bytes, with no GL. The reader: the example Scene yields its meshes and six named Viewpoints; a file with textures yields them decoded; a truncated file, a file that is not glTF, and a file with no cameras each yield the right error. The camera path: at a whole position the camera is exactly at that Viewpoint; between two positions it is between them and the curve is continuous across a Viewpoint; a list shorter than the number of positions repeats. The memory estimate: a known file gives a known figure. Prior art: the notification core tests.
+- **Scene core tests (one new seam).** The core is tested directly with plain values and bytes, with no GL. The reader: the example Scene yields its meshes and six named Viewpoints; a file with textures yields them decoded; a truncated file, a file that is not glTF, and a file with no cameras each yield the right error. The camera path: at a whole position the camera is exactly at that Viewpoint; between two positions it is between them and the curve is continuous across a Viewpoint; a list shorter than the number of positions repeats. The memory estimate: a known file gives a known figure, and so does a file with compressed textures. The KTX2 parser: a file written out byte by byte after the KTX 2.0 specification yields its size and its block, and each thing that niri cannot use is refused by name. Prior art: the notification core tests.
 - **Layout operation tests (existing seam).** After any sequence of operations, each workspace's Viewpoint equals the function of its name and position, as the existing test does for Positional backgrounds. A targeted sequence covers a position change without a switch: the camera's place starts at the old Viewpoint and ends at the new one.
 - **Compositor fixture tests (existing seam).** The fixture runs the whole compositor and can inspect what an output draws. It covers: with a ready Scene, an output draws the Scene and no workspace background; a file that fails to load leaves the Positional backgrounds and raises the notice. Prior art: the existing background and Drawer render fixture tests.
 - **Config parse tests (existing seam).** Snapshot tests of parsed config cover the `scene` block and the named-workspace key, including the rejected cases.
-- **Visual test cases (existing, manual).** The visual-tests app gets a case that shows the example Scene and switches between Viewpoints, and a case for the overview, for checking by eye. The fixture can also render an output with a real GL renderer and read back its pixels, so fixture tests check the renderer itself: the colors of the example hall, which way up the picture is, the field of view, the depth test, and the GL state that a draw must leave as it found it.
+- **Visual test cases (existing, manual).** The visual-tests app gets a case that shows the example Scene and switches between Viewpoints, and a case for the overview, for checking by eye. The fixture can also render an output with a real GL renderer and read back its pixels, so fixture tests check the renderer itself: the colors of the example hall, which way up the picture is, the field of view, the depth test, and the GL state that a draw must leave as it found it. A compressed texture is generated in code, as the other test files are: a BC7 block of one color is written by hand. The pixel tests show its colors on screen through the real upload, show that the mip levels on screen are those of the file, and show the notice on a GL context that is made to report no BC7. On a machine whose GL context cannot draw BC7 the pixel tests say that they are skipped.
 
 ## Out of Scope
 
 - **Stage two:** windows drawn inside the Scene during a workspace switch. It has its own design session. Stage one only keeps the depth information that it will need.
-- GPU-compressed textures. A follow-up ticket records them.
+- Compressed textures other than BC7 in KTX2: Basis Universal data, which needs a transcoder, the formats of phone GPUs (ASTC, ETC2), the older desktop formats (BC1, BC3), supercompressed KTX2 files, and DDS files. ADR 0004 gives the reasons.
+- Compressing a texture in niri, and unpacking a compressed texture on a GPU that cannot draw it.
 - Fog other than one color and one density for the whole Scene: fog that begins at a distance, fog that thins with height, and fog that the file sets.
 - Camera movement when scrolling between columns, and any motion at rest.
 - Lights, shadows, animation inside the Scene, and Scenes published as Gaussian splats.
@@ -189,7 +204,9 @@ A good test here states a behavior that a user can observe (which Viewpoint a po
 
 ## Further Notes
 
-- Until compressed textures exist, each 4096×4096 texture takes about 149 MiB of the RAM that an integrated GPU shares: 85 MiB on the GPU with its mipmaps, and 64 MiB in main memory. A detailed Scene can take 1 GB or more. The validate warning exists for this.
+- A 4096×4096 PNG or JPEG texture takes about 149 MiB of the RAM that an integrated GPU shares: 85 MiB on the GPU with its mipmaps, and 64 MiB in main memory. A detailed Scene of such textures can take 1 GB or more. The validate warning exists for this. The same texture as BC7 with all its mip levels takes 21 MiB in each copy, 43 MiB together. Compressed textures were first left out for the weight of a Basis Universal transcoder, and were built without one.
+- niri keeps the main-memory copy of a compressed texture, as it keeps that of every texture, to upload the Scene again when the GL context is replaced. Dropping it after upload would halve what a compressed texture takes, and would mean reading the file again for a new context. This was not built.
+- BC7 on the target laptop rests on Mesa's documentation for Intel graphics and was not run there. It was run on the AMD integrated graphics of the development machine.
 - Fog was first left out, to be decided after seeing the hall in niri without it. The hall looked flatter than in the prototype, part of whose depth comes from fog, and fog was built.
 - niri removes an empty workspace when the user leaves it, and every workspace below moves up one position. With a Scene this shows as motion: after a switch away from an empty workspace, the view travels to the next Viewpoint and then back by one. This follows from ADR 0002 and was accepted in discussion. How it feels in use is not yet known.
 - In stage one the windows slide vertically while the camera moves along its own route, so the two motions do not agree. This was accepted, and stage two exists to remove it.
