@@ -421,11 +421,18 @@ impl Reading<'_> {
         };
         let plain = texture.source().map(|image| image.index());
         if in_extension.is_none() && plain.is_none() {
-            return Err(invalid(format!(
-                "texture {} has no picture that niri reads: its picture comes from an \
-                 extension other than {KTX2_EXTENSION}",
-                texture.index()
-            )));
+            let index = texture.index();
+            let extensions = texture.extensions().into_iter().flatten();
+            let extensions: Vec<&str> = extensions.map(|(name, _)| name.as_str()).collect();
+            return Err(invalid(if extensions.is_empty() {
+                format!("texture {index} names no picture")
+            } else {
+                format!(
+                    "texture {index} names no picture that niri reads: its only extensions \
+                     are {}, and niri reads {KTX2_EXTENSION}",
+                    extensions.join(", ")
+                )
+            }));
         }
 
         let wrap = wrap(texture);
@@ -1638,10 +1645,23 @@ mod tests {
         let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
             panic!("expected the file to be refused");
         };
-        assert!(
-            reason.starts_with("texture 0 has no picture that niri reads"),
-            "{reason}"
+        assert_eq!(
+            reason,
+            "texture 0 names no picture that niri reads: its only extensions are \
+             EXT_texture_webp, and niri reads KHR_texture_basisu"
         );
+    }
+
+    #[test]
+    fn a_texture_that_names_no_picture_at_all_is_refused_as_such() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        json["textures"] = json!([{}]);
+
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected the file to be refused");
+        };
+        assert_eq!(reason, "texture 0 names no picture");
     }
 
     #[test]
