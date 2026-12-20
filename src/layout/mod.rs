@@ -426,6 +426,8 @@ pub struct Options {
     pub background_images: Vec<Rc<BackgroundImage>>,
     /// The own background images of named workspaces, by workspace name.
     pub workspace_background_images: Vec<(String, Rc<BackgroundImage>)>,
+    /// The names of the Scene's Viewpoints for workspaces, by workspace position.
+    pub scene_viewpoints: Vec<String>,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -760,6 +762,7 @@ impl Options {
             drawer: config.drawer,
             background_images: Vec::new(),
             workspace_background_images: Vec::new(),
+            scene_viewpoints: config.scene.viewpoints.clone(),
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
@@ -3126,6 +3129,18 @@ impl<W: LayoutElement> Layout<W> {
                 expected.map(Rc::as_ptr),
                 "workspace {:?} at position {idx} must have its own background image, or else \
                  the one for its position, and no image without an output",
+                ws.name(),
+            );
+        }
+
+        let viewpoints = &self.options.scene_viewpoints;
+        for (mon, idx, ws) in self.workspaces() {
+            let Some(mon) = mon else { continue };
+            let expected = (!viewpoints.is_empty()).then(|| &viewpoints[idx % viewpoints.len()]);
+            assert_eq!(
+                mon.viewpoint_at(idx as i64),
+                expected.map(String::as_str),
+                "workspace {:?} at position {idx} must have the Viewpoint for its position",
                 ws.name(),
             );
         }

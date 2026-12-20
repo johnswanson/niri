@@ -21,7 +21,6 @@ use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Optio
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::layout::RenderLayer;
-use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::SolidColorRenderElement;
@@ -32,6 +31,7 @@ use crate::utils::transaction::Transaction;
 use crate::utils::{
     output_size, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
 };
+use crate::{niri_render_elements, scene};
 
 /// Amount of touchpad movement to scroll the height of one workspace.
 const WORKSPACE_GESTURE_MOVEMENT: f64 = 300.;
@@ -1473,6 +1473,23 @@ impl<W: LayoutElement> Monitor<W> {
     #[cfg(test)]
     pub(super) fn overview_progress_value(&self) -> Option<f64> {
         self.overview_progress.as_ref().map(|p| p.value())
+    }
+
+    /// Returns the name of the Scene's Viewpoint for a position on this monitor, counted from
+    /// zero, or `None` when the config lists no Viewpoints.
+    ///
+    /// Positions that have no workspace, below zero and past the last one, have a Viewpoint too.
+    pub fn viewpoint_at(&self, position: i64) -> Option<&str> {
+        scene::path::viewpoint_for_position(&self.options.scene_viewpoints, position)
+    }
+
+    /// Returns the place of this monitor's camera on its path through the Scene: the position of
+    /// the workspace that it looks from, with a fraction while the view travels.
+    ///
+    /// The place follows a workspace switch: an animation, a gesture, and a spring that overshoots
+    /// all move it, also below zero and past the last workspace.
+    pub fn camera_place(&self) -> f64 {
+        self.workspace_render_idx()
     }
 
     pub fn workspace_render_idx(&self) -> f64 {

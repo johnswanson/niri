@@ -26,6 +26,7 @@ mod drawer_stacking;
 mod drawer_switches;
 mod fullscreen;
 mod helpers;
+mod scene;
 mod urgent;
 
 use helpers::*;
@@ -872,6 +873,15 @@ enum Op {
         #[proptest(strategy = "prop::collection::vec(1..=5usize, 0..=3)")]
         ws_names: Vec<usize>,
     },
+    SetSceneViewpoints {
+        #[proptest(strategy = "0..=3usize")]
+        count: usize,
+    },
+}
+
+/// Makes `count` Viewpoint names: `viewpoint0`, `viewpoint1` and so on.
+fn test_scene_viewpoints(count: usize) -> Vec<String> {
+    (0..count).map(|idx| format!("viewpoint{idx}")).collect()
 }
 
 /// Makes a background image of one pixel that says it was loaded from the given path.
@@ -1770,6 +1780,7 @@ impl Op {
                     layout: niri_config::Layout::from_part(&layout_config),
                     background_images: layout.options.background_images.clone(),
                     workspace_background_images: layout.options.workspace_background_images.clone(),
+                    scene_viewpoints: layout.options.scene_viewpoints.clone(),
                     ..Default::default()
                 };
 
@@ -1780,6 +1791,12 @@ impl Op {
             }
             Op::SetWorkspaceBackgroundImages { ws_names } => {
                 layout.set_workspace_background_images(test_workspace_background_images(&ws_names));
+            }
+            Op::SetSceneViewpoints { count } => {
+                layout.update_options(Options {
+                    scene_viewpoints: test_scene_viewpoints(count),
+                    ..Options::clone(&layout.options)
+                });
             }
         }
     }
@@ -2085,6 +2102,7 @@ fn operations_dont_panic() {
         Op::FocusUrgentWindow,
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
+        Op::SetSceneViewpoints { count: 2 },
     ];
 
     for third in &every_op {
@@ -2093,11 +2111,13 @@ fn operations_dont_panic() {
                 // eprintln!("{first:?}, {second:?}, {third:?}");
 
                 // With background images, so that verify_invariants() checks that each
-                // workspace has the image for its position, or its own image.
+                // workspace has the image for its position, or its own image. With Viewpoints,
+                // for the same check of each workspace's Viewpoint.
                 let mut layout = check_ops_with_options(
                     Options {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
+                        scene_viewpoints: test_scene_viewpoints(3),
                         ..Default::default()
                     },
                     [],
@@ -2318,6 +2338,7 @@ fn operations_from_starting_state_dont_panic() {
         Op::FocusUrgentWindow,
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
+        Op::SetSceneViewpoints { count: 2 },
     ];
 
     for third in &every_op {
@@ -2326,11 +2347,13 @@ fn operations_from_starting_state_dont_panic() {
                 // eprintln!("{first:?}, {second:?}, {third:?}");
 
                 // With background images, so that verify_invariants() checks that each
-                // workspace has the image for its position, or its own image.
+                // workspace has the image for its position, or its own image. With Viewpoints,
+                // for the same check of each workspace's Viewpoint.
                 let mut layout = check_ops_with_options(
                     Options {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
+                        scene_viewpoints: test_scene_viewpoints(3),
                         ..Default::default()
                     },
                     [],
@@ -5075,6 +5098,7 @@ proptest! {
         layout_config in arbitrary_layout_part(),
         background_image_count in 0..=3usize,
         ws_names_with_own_image in prop::collection::vec(1..=5usize, 0..=3),
+        scene_viewpoint_count in 0..=3usize,
     ) {
         // eprintln!("{ops:?}");
         let options = Options {
@@ -5083,6 +5107,7 @@ proptest! {
             workspace_background_images: test_workspace_background_images(
                 &ws_names_with_own_image,
             ),
+            scene_viewpoints: test_scene_viewpoints(scene_viewpoint_count),
             ..Default::default()
         };
 
