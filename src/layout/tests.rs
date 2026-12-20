@@ -1797,7 +1797,6 @@ impl Op {
                     background_images: layout.options.background_images.clone(),
                     workspace_background_images: layout.options.workspace_background_images.clone(),
                     scene_viewpoints: layout.options.scene_viewpoints.clone(),
-                    workspace_viewpoints: layout.options.workspace_viewpoints.clone(),
                     ..Default::default()
                 };
 
@@ -1810,16 +1809,18 @@ impl Op {
                 layout.set_workspace_background_images(test_workspace_background_images(&ws_names));
             }
             Op::SetSceneViewpoints { count } => {
-                layout.update_options(Options {
-                    scene_viewpoints: test_scene_viewpoints(count),
-                    ..Options::clone(&layout.options)
-                });
+                let own = layout.options.scene_viewpoints.clone().unwrap_or_default().own;
+                layout.set_scene_viewpoints(Some(ViewpointNames {
+                    list: test_scene_viewpoints(count),
+                    own,
+                }));
             }
             Op::SetWorkspaceViewpoints { ws_names } => {
-                layout.update_options(Options {
-                    workspace_viewpoints: test_workspace_viewpoints(&ws_names),
-                    ..Options::clone(&layout.options)
-                });
+                let list = layout.options.scene_viewpoints.clone().unwrap_or_default().list;
+                layout.set_scene_viewpoints(Some(ViewpointNames {
+                    list,
+                    own: test_workspace_viewpoints(&ws_names),
+                }));
             }
         }
     }
@@ -2141,8 +2142,10 @@ fn operations_dont_panic() {
                     Options {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
-                        scene_viewpoints: test_scene_viewpoints(3),
-                        workspace_viewpoints: test_workspace_viewpoints(&[1]),
+                        scene_viewpoints: Some(ViewpointNames {
+                            list: test_scene_viewpoints(3),
+                            own: test_workspace_viewpoints(&[1]),
+                        }),
                         ..Default::default()
                     },
                     [],
@@ -2379,8 +2382,10 @@ fn operations_from_starting_state_dont_panic() {
                     Options {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
-                        scene_viewpoints: test_scene_viewpoints(3),
-                        workspace_viewpoints: test_workspace_viewpoints(&[1]),
+                        scene_viewpoints: Some(ViewpointNames {
+                            list: test_scene_viewpoints(3),
+                            own: test_workspace_viewpoints(&[1]),
+                        }),
                         ..Default::default()
                     },
                     [],
@@ -5135,8 +5140,10 @@ proptest! {
             workspace_background_images: test_workspace_background_images(
                 &ws_names_with_own_image,
             ),
-            scene_viewpoints: test_scene_viewpoints(scene_viewpoint_count),
-            workspace_viewpoints: test_workspace_viewpoints(&ws_names_with_own_viewpoint),
+            scene_viewpoints: Some(ViewpointNames {
+                list: test_scene_viewpoints(scene_viewpoint_count),
+                own: test_workspace_viewpoints(&ws_names_with_own_viewpoint),
+            }),
             ..Default::default()
         };
 

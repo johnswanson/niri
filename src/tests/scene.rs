@@ -150,7 +150,7 @@ impl Pipe {
 /// Sets up a 400 × 200 output that shows the given Scene, which was not read from a file.
 fn set_up_with_scene(scene: Scene) -> Fixture {
     let mut f = set_up(base_config(), (400, 200));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(scene)));
+    f.niri().show_scene(scene);
     f
 }
 
@@ -444,7 +444,7 @@ fn scene_at_rest_is_not_drawn_again_and_has_no_damage() {
 
     // Another Scene is drawn, and the damage tracker sees it.
     let near = rectangle([-0.5, 0.5], [-0.5, 0.5], -1., [1., 0., 0.]);
-    f.niri().scene = Some(Rc::new(LoadedScene::new(scene(vec![near]))));
+    f.niri().show_scene(scene(vec![near]));
     assert!(has_damage(&mut f, &mut tracker));
     assert_eq!(draw_count(&mut f), 2);
     assert_color(render(&mut f).at(200, 100), RED);
@@ -494,7 +494,7 @@ fn dimming_multiplies_the_color_of_the_scene_toward_black() {
         let mut config = base_config();
         config.scene.dimming = FloatOrInt(dimming);
         let mut f = set_up(config, (400, 200));
-        f.niri().scene = Some(Rc::new(LoadedScene::new(scene(vec![wall()]))));
+        f.niri().show_scene(scene(vec![wall()]));
         f
     };
 
@@ -661,7 +661,7 @@ pub(super) fn three_walls() -> Scene {
 /// constant speed.
 fn set_up_with_viewpoints(viewpoints: &[&str]) -> Fixture {
     let mut f = set_up(config_with_viewpoints(viewpoints), (400, 200));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     f
 }
 
@@ -810,7 +810,7 @@ fn viewpoint_name_that_the_scene_does_not_contain_hides_the_scene() {
     // With the name removed, the Scene is shown.
     let config = config_with_viewpoints(&["red", "blue", "red"]);
     f.niri_state().reload_config(Ok(config));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     assert_color(middle(&mut f, 1), RED);
 }
 
@@ -826,7 +826,7 @@ fn config_with_own_viewpoint(viewpoints: &[&str], own: &str) -> Config {
 
 fn set_up_with_own_viewpoint(viewpoints: &[&str], own: &str) -> Fixture {
     let mut f = set_up(config_with_own_viewpoint(viewpoints, own), (400, 200));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     f
 }
 
@@ -896,7 +896,7 @@ fn own_viewpoint_name_that_the_scene_does_not_contain_hides_the_scene() {
     // With a name that the Scene contains, the Scene is shown.
     let config = config_with_own_viewpoint(&["red", "blue"], "green");
     f.niri_state().reload_config(Ok(config));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     switch_to_workspace_named(&mut f, "b");
     assert_color(middle(&mut f, 1), GREEN);
 }
@@ -909,13 +909,13 @@ fn config_reload_applies_a_changed_own_viewpoint() {
 
     let config = config_with_own_viewpoint(&["red", "red"], "blue");
     f.niri_state().reload_config(Ok(config));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     assert_color(middle(&mut f, 1), BLUE);
 
     // Without its own Viewpoint the workspace takes that of its position.
     f.niri_state()
         .reload_config(Ok(config_with_viewpoints(&["red", "red"])));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     assert_color(middle(&mut f, 1), RED);
 }
 
@@ -1277,6 +1277,37 @@ fn old_scene_stays_until_the_new_file_has_loaded() {
     assert!(!Rc::ptr_eq(&old, f.niri().scene.as_ref().unwrap()));
     // The new Scene takes the place of the old one without a fade.
     assert!(!samples(&render(&mut f)).contains(&RED));
+}
+
+#[test]
+fn old_scene_stays_at_its_old_viewpoints_while_a_new_file_with_new_names_loads() {
+    let dir = TempDir::new("scene-replace-names");
+    let hall = write_hall(&dir);
+    let mut old_config = config(&dir, Some(&hall));
+    old_config.scene.viewpoints = vec!["choir".to_owned()];
+    old_config.workspaces[0].viewpoint = Some("apse".to_owned());
+    let mut f = set_up(old_config, (640, 360));
+    let old = render(&mut f);
+    assert!(!samples(&old).contains(&RED));
+
+    // The new file has neither of the hall's names, and the hall has not the new one.
+    let pipe = Pipe::new(&dir, "tiles.glb");
+    let mut new_config = config(&dir, Some(&pipe.path));
+    new_config.scene.viewpoints = example::TILES_VIEWPOINTS.map(str::to_owned).to_vec();
+    reload_without_waiting(&mut f, new_config);
+    for _ in 0..3 {
+        f.dispatch();
+    }
+    assert!(f.niri().is_scene_loading());
+    assert!(render(&mut f).pixels == old.pixels);
+    assert_eq!(notice(&mut f), None);
+
+    pipe.write(&example::tiles());
+    finish_loading(&mut f);
+    let new = render(&mut f);
+    assert!(!samples(&new).contains(&RED));
+    assert!(new.pixels != old.pixels);
+    assert_eq!(notice(&mut f), None);
 }
 
 #[test]

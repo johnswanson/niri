@@ -1646,14 +1646,13 @@ impl<W: LayoutElement> Monitor<W> {
     /// Returns `None` when neither gives a name. Positions that have no workspace, below zero
     /// and past the last one, have the Viewpoint of the list.
     pub fn viewpoint_at(&self, position: i64) -> Option<&str> {
+        let names = self.options.scene_viewpoints.as_ref()?;
         let own = usize::try_from(position)
             .ok()
             .and_then(|idx| self.workspaces.get(idx))
             .and_then(|ws| ws.name())
-            .and_then(|name| self.options.viewpoint_for_workspace(name));
-        own.or_else(|| {
-            scene::path::viewpoint_for_position(&self.options.scene_viewpoints, position)
-        })
+            .and_then(|name| names.for_workspace(name));
+        own.or_else(|| scene::path::viewpoint_for_position(&names.list, position))
     }
 
     /// Returns the place of this monitor's camera on its path through the Scene: the position of
@@ -1762,7 +1761,8 @@ impl<W: LayoutElement> Monitor<W> {
     /// There is no camera when the config has a Viewpoint name that the Scene does not contain,
     /// in its list or as a named workspace's own, also while no workspace looks from the name.
     pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
-        if let Some(name) = self.options.unknown_scene_viewpoint(viewpoints) {
+        let names = self.options.scene_viewpoints.as_ref();
+        if let Some(name) = names.and_then(|names| names.first_unknown(viewpoints)) {
             return Err(CameraError::UnknownViewpoint(name.to_owned()));
         }
 

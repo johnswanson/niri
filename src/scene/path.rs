@@ -10,6 +10,7 @@ use std::iter::zip;
 use std::ops::{Add, Mul, Sub};
 
 use glam::Vec3;
+use niri_config::Config;
 
 use super::reader::Viewpoint;
 
@@ -66,12 +67,49 @@ pub fn viewpoint_for_position(names: &[String], position: i64) -> Option<&str> {
     Some(&names[idx])
 }
 
-/// Returns the first of `names` that is not the name of one of `viewpoints`.
-pub fn unknown_viewpoint<'a>(viewpoints: &[Viewpoint], names: &'a [String]) -> Option<&'a str> {
-    names
-        .iter()
-        .map(String::as_str)
-        .find(|name| !viewpoints.iter().any(|v| v.name == *name))
+/// The Viewpoint names that a config gives to the workspaces.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ViewpointNames {
+    /// The names for the workspace positions of every output, in the order of the positions.
+    pub list: Vec<String>,
+    /// The own Viewpoints of named workspaces: the name of a workspace, and the name of the
+    /// Viewpoint from which that workspace looks in place of the Viewpoint of its position.
+    pub own: Vec<(String, String)>,
+}
+
+impl ViewpointNames {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            list: config.scene.viewpoints.clone(),
+            own: config
+                .workspaces
+                .iter()
+                .filter_map(|ws| Some((ws.name.0.clone(), ws.viewpoint.clone()?)))
+                .collect(),
+        }
+    }
+
+    /// Returns the name of the own Viewpoint of a workspace with the given name, if the
+    /// workspace has one.
+    pub fn for_workspace(&self, name: &str) -> Option<&str> {
+        self.own
+            .iter()
+            .find(|(ws_name, _)| ws_name.eq_ignore_ascii_case(name))
+            .map(|(_, viewpoint)| viewpoint.as_str())
+    }
+
+    /// Returns the first name that is not the name of one of `viewpoints`: the names of the list
+    /// first, then the own names of the named workspaces.
+    ///
+    /// An own name counts also while no workspace has the name of its workspace.
+    pub fn first_unknown(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
+        let own = self.own.iter().map(|(_, name)| name);
+        self.list
+            .iter()
+            .chain(own)
+            .map(String::as_str)
+            .find(|name| !viewpoints.iter().any(|v| v.name == *name))
+    }
 }
 
 /// Returns the camera at `place` on the camera path of an output.
@@ -573,23 +611,26 @@ mod tests {
     }
 
     #[test]
-    fn unknown_viewpoint_is_the_first_name_that_the_scene_does_not_contain() {
+    fn first_unknown_is_the_first_name_that_the_scene_does_not_contain() {
         let viewpoints = hall_viewpoints();
+        let list = |list: &[&str]| ViewpointNames {
+            list: names(list),
+            own: Vec::new(),
+        };
 
+        assert_eq!(list(&HALL_VIEWPOINTS).first_unknown(&viewpoints), None);
+        assert_eq!(list(&[]).first_unknown(&viewpoints), None);
         assert_eq!(
-            unknown_viewpoint(&viewpoints, &names(&HALL_VIEWPOINTS)),
-            None
-        );
-        assert_eq!(unknown_viewpoint(&viewpoints, &[]), None);
-        assert_eq!(
-            unknown_viewpoint(&viewpoints, &names(&["nave", "crypt", "tower"])),
+            list(&["nave", "crypt", "tower"]).first_unknown(&viewpoints),
             Some("crypt"),
         );
         // Names are compared exactly.
-        assert_eq!(
-            unknown_viewpoint(&viewpoints, &names(&["Nave"])),
-            Some("Nave")
-        );
+        assert_eq!(list(&["Nave"]).first_unknown(&viewpoints), Some("Nave"));
+
+        // The own names come after the list.
+        let mut with_own = list(&["nave"]);
+        with_own.own = vec![("mail".to_owned(), "tower".to_owned())];
+        assert_eq!(with_own.first_unknown(&viewpoints), Some("tower"));
     }
 
     #[test]

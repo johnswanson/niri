@@ -15,7 +15,10 @@ const LINEAR: Kind = Kind::Easing(EasingParams {
 /// speed.
 fn options_with_viewpoints(count: usize) -> Options {
     let mut options = Options {
-        scene_viewpoints: test_scene_viewpoints(count),
+        scene_viewpoints: Some(ViewpointNames {
+            list: test_scene_viewpoints(count),
+            own: Vec::new(),
+        }),
         ..Default::default()
     };
     options.animations.workspace_switch.0.kind = LINEAR;
@@ -302,10 +305,9 @@ fn the_camera_does_not_move_when_scrolling_between_columns() {
 /// Options with `count` Viewpoints in the list, and an own Viewpoint `own1` for the workspace
 /// `ws1`, and so on for each of `ws_names`.
 fn options_with_own_viewpoints(count: usize, ws_names: &[usize]) -> Options {
-    Options {
-        workspace_viewpoints: test_workspace_viewpoints(ws_names),
-        ..options_with_viewpoints(count)
-    }
+    let mut options = options_with_viewpoints(count);
+    options.scene_viewpoints.as_mut().unwrap().own = test_workspace_viewpoints(ws_names);
+    options
 }
 
 /// A Scene's Viewpoints with the given names in a row along the X axis: the first at x = 0, the

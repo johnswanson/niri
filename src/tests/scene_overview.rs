@@ -1,6 +1,5 @@
 //! The Scene in the overview.
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use niri_config::animations::{Curve, EasingParams, Kind};
@@ -16,7 +15,6 @@ use super::scene::{
 use super::scene_effects::{open_window, with_effect, xray};
 use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
-use crate::scene::render::LoadedScene;
 
 /// The gray workspace background color of these tests, at the opacity of the tint, over each wall
 /// color.
@@ -50,7 +48,7 @@ fn config() -> Config {
 /// Sets up a 400 × 200 output that shows the three walls.
 fn set_up_walls(config: Config) -> Fixture {
     let mut f = set_up(config, (400, 200));
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     f
 }
 
@@ -272,7 +270,7 @@ fn surface_placed_within_the_backdrop_is_behind_the_scene() {
     assert_color(at(&screen, ON_MINIATURE), GRAY);
 
     // The Scene stands in the place of the backdrop, in the overview and in the normal view.
-    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f.niri().show_scene(three_walls());
     let screen = render(&mut f);
     assert_color(at(&screen, BESIDE), RED);
     assert_color(at(&screen, ON_MINIATURE), TINTED_RED);

@@ -184,7 +184,7 @@ use crate::render_helpers::{
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
 use crate::scene::loader::{Loaded, Loader, Request};
-use crate::scene::path::CameraError;
+use crate::scene::path::{CameraError, ViewpointNames};
 use crate::scene::render::{LoadedScene, SceneTarget};
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
@@ -1811,6 +1811,11 @@ impl State {
                 .show_background_image_error(&path);
         }
         let scene_changed = self.niri.request_scene(&config);
+        // While the Scene of the new config loads, the old Scene stays on screen, and with it
+        // the Viewpoint names of the old config, which may not be in the new file.
+        if !self.niri.scene_loader.awaits_result() {
+            self.niri.apply_scene_viewpoints(&config);
+        }
         // After the notice of a background image, so that the Scene has the notice when both
         // are wrong.
         self.niri.show_scene_problem(&config);
@@ -4930,8 +4935,23 @@ impl Niri {
             }
         }
         let config = self.config.clone();
+        self.apply_scene_viewpoints(&config.borrow());
         self.show_scene_problem(&config.borrow());
         self.queue_redraw_all();
+    }
+
+    /// Gives the layout the Viewpoint names of `config` for the Scene on screen.
+    fn apply_scene_viewpoints(&mut self, config: &Config) {
+        let names = self.scene.as_ref().map(|_| ViewpointNames::from_config(config));
+        self.layout.set_scene_viewpoints(names);
+    }
+
+    /// Shows a Scene that was not read from a file.
+    #[cfg(test)]
+    pub fn show_scene(&mut self, scene: scene::reader::Scene) {
+        self.scene = Some(Rc::new(LoadedScene::new(scene)));
+        let config = self.config.clone();
+        self.apply_scene_viewpoints(&config.borrow());
     }
 
     /// Raises the notice of what keeps the Scene that `config` names off the screen, if

@@ -1,6 +1,5 @@
 //! Window background effects over the Scene.
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
@@ -16,7 +15,6 @@ use super::*;
 use crate::render_helpers::background_image::testing::TempDir;
 use crate::scene::example;
 use crate::scene::reader::{Mesh, Scene};
-use crate::scene::render::LoadedScene;
 
 // The wall colors below, as they appear on screen. Linear 0.5 is 188 in sRGB.
 const PURPLE: [u8; 4] = [188, 0, 255, 255];
@@ -79,7 +77,7 @@ pub(super) fn open_window(f: &mut Fixture) -> ClientId {
 }
 
 fn show(f: &mut Fixture, scene: Scene) {
-    f.niri().scene = Some(Rc::new(LoadedScene::new(scene)));
+    f.niri().show_scene(scene);
 }
 
 /// A wall of one linear color that fills the view.

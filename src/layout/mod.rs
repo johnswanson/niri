@@ -72,6 +72,7 @@ use crate::render_helpers::texture::TextureBuffer;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{BakedBuffer, RenderCtx};
 use crate::rubber_band::RubberBand;
+use crate::scene::path::ViewpointNames;
 use crate::scene::reader::Viewpoint;
 use crate::utils::transaction::{Transaction, TransactionBlocker};
 use crate::utils::{
@@ -427,11 +428,8 @@ pub struct Options {
     pub background_images: Vec<Rc<BackgroundImage>>,
     /// The own background images of named workspaces, by workspace name.
     pub workspace_background_images: Vec<(String, Rc<BackgroundImage>)>,
-    /// The names of the Scene's Viewpoints for workspaces, by workspace position.
-    pub scene_viewpoints: Vec<String>,
-    /// The own Viewpoints of named workspaces: the name of a workspace, and the name of the
-    /// Viewpoint from which that workspace looks in place of the Viewpoint of its position.
-    pub workspace_viewpoints: Vec<(String, String)>,
+    /// The Viewpoint names of the Scene on screen, or `None` while no Scene is on screen.
+    pub scene_viewpoints: Option<ViewpointNames>,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -766,12 +764,7 @@ impl Options {
             drawer: config.drawer,
             background_images: Vec::new(),
             workspace_background_images: Vec::new(),
-            scene_viewpoints: config.scene.viewpoints.clone(),
-            workspace_viewpoints: config
-                .workspaces
-                .iter()
-                .filter_map(|ws| Some((ws.name.0.clone(), ws.viewpoint.clone()?)))
-                .collect(),
+            scene_viewpoints: None,
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
@@ -787,28 +780,6 @@ impl Options {
             return None;
         }
         Some(images[idx % images.len()].clone())
-    }
-
-    /// Returns the name of the own Viewpoint of a workspace with the given name, if the
-    /// workspace has one.
-    pub fn viewpoint_for_workspace(&self, name: &str) -> Option<&str> {
-        self.workspace_viewpoints
-            .iter()
-            .find(|(ws_name, _)| ws_name.eq_ignore_ascii_case(name))
-            .map(|(_, viewpoint)| viewpoint.as_str())
-    }
-
-    /// Returns the first Viewpoint name of the config that is not the name of one of
-    /// `viewpoints`: the names of the list first, then the own names of the named workspaces.
-    ///
-    /// An own name counts also while no workspace has the name of its workspace.
-    pub fn unknown_scene_viewpoint(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
-        let own = self.workspace_viewpoints.iter().map(|(_, name)| name);
-        self.scene_viewpoints
-            .iter()
-            .chain(own)
-            .map(String::as_str)
-            .find(|name| !viewpoints.iter().any(|v| v.name == *name))
     }
 
     /// Returns the background image of a workspace with the given name at position `idx` on its
@@ -3168,8 +3139,9 @@ impl<W: LayoutElement> Layout<W> {
             );
         }
 
-        let viewpoints = &self.options.scene_viewpoints;
-        let own_viewpoints = &self.options.workspace_viewpoints;
+        let names = self.options.scene_viewpoints.clone().unwrap_or_default();
+        let viewpoints = &names.list;
+        let own_viewpoints = &names.own;
         for (mon, idx, ws) in self.workspaces() {
             let Some(mon) = mon else { continue };
             let own = own_viewpoints
@@ -3933,10 +3905,13 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         // The config holds only the paths of the background images. The loaded images are set
-        // through set_background_images() and set_workspace_background_images().
+        // through set_background_images() and set_workspace_background_images(). The Viewpoint
+        // names of the config take effect when its Scene is on screen, through
+        // set_scene_viewpoints().
         self.update_options(Options {
             background_images: self.options.background_images.clone(),
             workspace_background_images: self.options.workspace_background_images.clone(),
+            scene_viewpoints: self.options.scene_viewpoints.clone(),
             ..Options::from_config(config)
         });
     }
@@ -3953,10 +3928,23 @@ impl<W: LayoutElement> Layout<W> {
         });
     }
 
-    /// Returns the first Viewpoint name of the config that is not the name of one of
-    /// `viewpoints`, which keeps a Scene with these Viewpoints off every output.
+    /// Sets the Viewpoint names of the Scene on screen, or `None` when no Scene is on screen.
+    pub fn set_scene_viewpoints(&mut self, names: Option<ViewpointNames>) {
+        if self.options.scene_viewpoints == names {
+            return;
+        }
+
+        self.update_options(Options {
+            scene_viewpoints: names,
+            ..Options::clone(&self.options)
+        });
+    }
+
+    /// Returns the first Viewpoint name in effect that is not the name of one of `viewpoints`,
+    /// which keeps a Scene with these Viewpoints off every output.
     pub fn unknown_scene_viewpoint(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
-        self.options.unknown_scene_viewpoint(viewpoints)
+        let names = self.options.scene_viewpoints.as_ref()?;
+        names.first_unknown(viewpoints)
     }
 
     pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
