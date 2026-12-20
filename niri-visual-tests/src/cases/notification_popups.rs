@@ -93,6 +93,7 @@ impl TestCase for NotificationPopups {
             area,
             &self.config,
             niri_config::Blur::default(),
+            niri_config::Glass::default(),
             self.notifications.popups(),
             &mut |elem| rv.push(Box::new(elem)),
         );

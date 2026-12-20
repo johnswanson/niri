@@ -10,6 +10,7 @@ use gtk::{gdk, gio, glib};
 use smithay_view::SmithayView;
 use tracing_subscriber::EnvFilter;
 
+use crate::cases::glass::Glass;
 use crate::cases::gradient_angle::GradientAngle;
 use crate::cases::gradient_area::GradientArea;
 use crate::cases::gradient_oklab::GradientOklab;
@@ -133,6 +134,8 @@ fn build_ui(app: &adw::Application) {
         NotificationPopups::blocked_out,
         "Notification Popups - Blocked Out",
     );
+
+    s.add(Glass::xray, "Glass - Xray Over Stripes And Text");
 
     s.add(GradientAngle::new, "Gradient - Angle");
     s.add(GradientArea::new, "Gradient - Area");
