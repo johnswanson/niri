@@ -116,6 +116,7 @@ fn glass_with_every_amount_at_zero_and_full_frost_draws_plain_blur() {
     );
 
     let flat = Glass {
+        off: false,
         refraction: 0.,
         edge_width: 0.,
         chromatic_aberration: 0.,
@@ -148,6 +149,93 @@ fn rim_on_the_edge_that_faces_the_light_is_brighter_than_on_an_edge_at_right_ang
     let [_, left, _, _] = at(&screen, (16, 100));
     assert!(top > left + 40, "top {top}, left {left}");
     assert!(left > 0);
+}
+
+#[test]
+fn turning_the_light_moves_the_brighter_rim_to_the_other_edges() {
+    let rim = |light_angle| {
+        let glass = Glass {
+            frost: 0.,
+            tint: 0.,
+            light_angle,
+            ..Default::default()
+        };
+        let screen = render(glass, effect(true));
+        let [_, top, _, _] = at(&screen, (60, 16));
+        let [_, left, _, _] = at(&screen, (16, 100));
+        (top, left)
+    };
+
+    // Lit from the top, the top edge is the brighter one.
+    let (top, left) = rim(0.);
+    assert!(top > left + 40, "lit from the top: top {top}, left {left}");
+
+    // Lit from the right, the left edge (opposite the light) is.
+    let (top, left) = rim(90.);
+    assert!(
+        left > top + 40,
+        "lit from the right: top {top}, left {left}"
+    );
+}
+
+/// Asserts that two renders are the same, pixel for pixel.
+#[track_caller]
+fn assert_same_pixels(actual: &Screen, expected: &Screen) {
+    let differ = (0..200)
+        .flat_map(|y| (0..400).map(move |x| (x, y)))
+        .find(|&point| at(actual, point) != at(expected, point));
+    assert_eq!(
+        differ.map(|point| (point, at(actual, point), at(expected, point))),
+        None,
+        "the first pixel that differs, and its colors"
+    );
+}
+
+#[test]
+fn glass_off_draws_plain_blur_on_a_surface_with_glass() {
+    let off = Glass {
+        off: true,
+        ..Default::default()
+    };
+    let blurred = render(off, effect(false));
+    let glass = render(off, effect(true));
+    assert_same_pixels(&glass, &blurred);
+
+    // The same holds when the rule leaves xray unset.
+    let unset_xray = |effect: BackgroundEffectRule| BackgroundEffectRule {
+        xray: None,
+        ..effect
+    };
+    let blurred = render(off, unset_xray(effect(false)));
+    let glass = render(off, unset_xray(effect(true)));
+    assert_same_pixels(&glass, &blurred);
+}
+
+#[test]
+fn changing_glass_on_a_config_reload_redraws_the_glass() {
+    let clear = Glass {
+        frost: 0.,
+        ..Default::default()
+    };
+    let mut f = set_up_window(config(clear, effect(true)));
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+    let before = tracked.render(&mut f);
+    assert_color(at(&before, MIDDLE), [20, 20, 255, 255]);
+
+    let tinted = Glass { tint: 0.5, ..clear };
+    f.niri_state()
+        .reload_config(Ok(config(tinted, effect(true))));
+    let after = tracked.render(&mut f);
+    assert_color(at(&after, MIDDLE), [128, 128, 255, 255]);
+    assert_same_pixels(&after, &render_output(&mut f, 1));
+
+    let off = Glass {
+        off: true,
+        ..tinted
+    };
+    f.niri_state().reload_config(Ok(config(off, effect(true))));
+    let after = tracked.render(&mut f);
+    assert_same_pixels(&after, &render(off, effect(false)));
 }
 
 #[test]

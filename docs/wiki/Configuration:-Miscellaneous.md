@@ -71,6 +71,17 @@ blur {
     noise 0.02
     saturation 1.5
 }
+
+glass {
+    // off
+    refraction 28
+    edge-width 26
+    chromatic-aberration 0.35
+    rim 0.7
+    frost 0.3
+    tint 0.08
+    light-angle 315
+}
 ```
 
 ### `spawn-at-startup`
@@ -614,5 +625,110 @@ Values above `1` increase saturation; values below `1` reduce it.
 ```kdl
 blur {
     saturation 1.5
+}
+```
+
+### `glass`
+
+<sup>Since: next release</sup>
+
+Defaults for [glass](./Window-Effects.md#glass), which a surface turns on with `glass true` in its `background-effect {}` block.
+Glass uses the passes, offset, noise and saturation of [`blur {}`](#blur).
+
+```kdl
+// These are the default values:
+glass {
+    // off
+    refraction 28
+    edge-width 26
+    chromatic-aberration 0.35
+    rim 0.7
+    frost 0.3
+    tint 0.08
+    light-angle 315
+}
+```
+
+#### `off`
+
+Setting the `off` flag turns glass off everywhere: surfaces with `glass true` get plain blur instead.
+This is useful to compare glass with plain blur, or to rule glass out when looking for a rendering bug.
+
+A later config part, such as an [included file](./Configuration:-Include.md), can turn glass back on with `on`.
+
+```kdl
+glass {
+    off
+}
+```
+
+#### `refraction` and `edge-width`
+
+Inside a band along the edge of the surface, the backdrop bends inward, so that what lies just beyond the edge shows inside the surface.
+`edge-width` is the width of that band, and `refraction` is how far the backdrop bends at the very edge.
+Both are in logical pixels, from `0` to `200`, and shrink with the window in the overview.
+
+`refraction 0` turns the bend off.
+
+```kdl
+glass {
+    refraction 28
+    edge-width 26
+}
+```
+
+#### `chromatic-aberration`
+
+How far red and blue split in the bend, as a fraction of the bend, from `0` (no split) to `1`.
+
+```kdl
+glass {
+    chromatic-aberration 0.35
+}
+```
+
+#### `rim`
+
+Brightness of the thin highlight along the rim, from `0` (no highlight) to `1`.
+
+```kdl
+glass {
+    rim 0.7
+}
+```
+
+#### `frost`
+
+Mix from the sharp backdrop (`0`, clear glass) to the blurred backdrop (`1`, the same as plain blur).
+
+```kdl
+glass {
+    frost 0.3
+}
+```
+
+#### `tint`
+
+Mix toward white, from `0` to `1`.
+A little tint keeps text on the glass legible over a dark backdrop.
+
+```kdl
+glass {
+    tint 0.08
+}
+```
+
+#### `light-angle`
+
+Direction of the light that the rim catches, in degrees clockwise from the top, from `0` to `360`, like the angle of a CSS gradient.
+The default `315` lights the glass from the top-left.
+
+The rim is brightest on the edges that face the light and on the edges opposite them.
+The direction is the same for every glass surface, so neighboring surfaces are lit from the same side.
+
+```kdl
+glass {
+    // Light from the top.
+    light-angle 0
 }
 ```

@@ -125,9 +125,10 @@ impl BackgroundEffect {
             effect.blur == Some(true)
         };
 
-        // Glass is built on blur, so it turns blur on.
-        let glass = effect.glass == Some(true);
-        let blur = blur || glass;
+        // Glass is built on blur, so it turns blur on. With `glass { off }` it falls back to
+        // plain blur.
+        let blur = blur || effect.glass == Some(true);
+        let glass = effect.glass == Some(true) && !self.glass_config.off;
 
         let mut options = Options {
             blur,

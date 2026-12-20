@@ -1076,6 +1076,8 @@ impl MergeWith<BlurPart> for Blur {
 /// from the top.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
+    /// Whether glass is off everywhere; surfaces that ask for glass get plain blur.
+    pub off: bool,
     /// How far the backdrop is sampled outward at the very edge.
     pub refraction: f64,
     /// Width of the band along the edge in which the backdrop bends.
@@ -1094,6 +1096,7 @@ pub struct Glass {
 impl Default for Glass {
     fn default() -> Self {
         Self {
+            off: false,
             refraction: 28.,
             edge_width: 26.,
             chromatic_aberration: 0.35,
@@ -1102,6 +1105,48 @@ impl Default for Glass {
             tint: 0.08,
             light_angle: 315.,
         }
+    }
+}
+
+#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+pub struct GlassPart {
+    #[knuffel(child)]
+    pub off: bool,
+    #[knuffel(child)]
+    pub on: bool,
+    #[knuffel(child, unwrap(argument))]
+    pub refraction: Option<FloatOrInt<0, 200>>,
+    #[knuffel(child, unwrap(argument))]
+    pub edge_width: Option<FloatOrInt<0, 200>>,
+    #[knuffel(child, unwrap(argument))]
+    pub chromatic_aberration: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub frost: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub tint: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub light_angle: Option<FloatOrInt<0, 360>>,
+}
+
+impl MergeWith<GlassPart> for Glass {
+    fn merge_with(&mut self, part: &GlassPart) {
+        self.off |= part.off;
+        if part.on {
+            self.off = false;
+        }
+
+        merge!(
+            (self, part),
+            refraction,
+            edge_width,
+            chromatic_aberration,
+            rim,
+            frost,
+            tint,
+            light_angle,
+        );
     }
 }
 
@@ -1441,5 +1486,209 @@ mod tests {
         assert_eq!(resolve(&rules[..2]), Some(true));
         // A later `glass false` turns it off.
         assert_eq!(resolve(rules), Some(false));
+    }
+
+    #[test]
+    fn a_config_without_glass_has_the_default_amounts() {
+        let config = Config::parse_mem("").unwrap();
+        assert_debug_snapshot!(config.glass, @"
+        Glass {
+            off: false,
+            refraction: 28.0,
+            edge_width: 26.0,
+            chromatic_aberration: 0.35,
+            rim: 0.7,
+            frost: 0.3,
+            tint: 0.08,
+            light_angle: 315.0,
+        }
+        ");
+    }
+
+    #[test]
+    fn parse_glass_section() {
+        let config = Config::parse_mem(
+            r##"
+            glass {
+                refraction 40
+                edge-width 12.5
+                chromatic-aberration 0
+                rim 1
+                frost 0.75
+                tint 0.2
+                light-angle 90
+            }
+            "##,
+        )
+        .unwrap();
+        assert_debug_snapshot!(config.glass, @"
+        Glass {
+            off: false,
+            refraction: 40.0,
+            edge_width: 12.5,
+            chromatic_aberration: 0.0,
+            rim: 1.0,
+            frost: 0.75,
+            tint: 0.2,
+            light_angle: 90.0,
+        }
+        ");
+    }
+
+    #[test]
+    fn glass_section_keeps_the_defaults_that_it_does_not_set() {
+        let config = Config::parse_mem("glass { frost 1; }").unwrap();
+        assert_debug_snapshot!(config.glass, @"
+        Glass {
+            off: false,
+            refraction: 28.0,
+            edge_width: 26.0,
+            chromatic_aberration: 0.35,
+            rim: 0.7,
+            frost: 1.0,
+            tint: 0.08,
+            light_angle: 315.0,
+        }
+        ");
+    }
+
+    #[test]
+    fn glass_off() {
+        let config = Config::parse_mem("glass { off; }").unwrap();
+        assert!(config.glass.off);
+        assert!(!Config::parse_mem("").unwrap().glass.off);
+    }
+
+    /// Parses `main` as config.kdl in a fresh directory that also holds `included` as
+    /// included.kdl.
+    fn parse_with_include(name: &str, main: &str, included: &str) -> Config {
+        let dir =
+            std::env::temp_dir().join(format!("niri-config-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("included.kdl"), included).unwrap();
+        let path = dir.join("config.kdl");
+        let result = Config::parse(&path, main).config;
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.map_err(miette::Report::new).unwrap()
+    }
+
+    #[test]
+    fn glass_off_and_on_across_config_parts() {
+        // A later part turns glass back on, and options merge one by one.
+        let config = parse_with_include(
+            "glass-on",
+            r#"
+            glass { off; rim 0.5; }
+            include "included.kdl"
+            "#,
+            "glass { on; tint 0.5; }",
+        );
+        assert_debug_snapshot!(config.glass, @"
+        Glass {
+            off: false,
+            refraction: 28.0,
+            edge_width: 26.0,
+            chromatic_aberration: 0.35,
+            rim: 0.5,
+            frost: 0.3,
+            tint: 0.5,
+            light_angle: 315.0,
+        }
+        ");
+
+        // A later part without `on` keeps glass off.
+        let config = parse_with_include(
+            "glass-stays-off",
+            r#"
+            glass { off; }
+            include "included.kdl"
+            "#,
+            "glass { tint 0.5; }",
+        );
+        assert!(config.glass.off);
+
+        // A later part can turn glass off.
+        let config = parse_with_include(
+            "glass-later-off",
+            r#"
+            include "included.kdl"
+            glass { off; }
+            "#,
+            "glass { on; }",
+        );
+        assert!(config.glass.off);
+    }
+
+    #[track_caller]
+    fn glass_error(text: &str) -> String {
+        let err = Config::parse_mem(text).unwrap_err();
+        // knuffel keeps the individual diagnostics in a private field; its Debug form includes
+        // their messages.
+        let err = format!("{err:?}");
+        let start = err.find("errors: [").unwrap();
+        let end = err[start..].find("] }").unwrap();
+        err[start..start + end + 1].to_owned()
+    }
+
+    #[test]
+    fn glass_rejects_values_out_of_range() {
+        assert_snapshot!(glass_error("glass { refraction -1; }"), @"
+        errors: [  × value must be between 0 and 200
+          ╰─▶ value must be between 0 and 200
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { refraction 201; }"), @"
+        errors: [  × value must be between 0 and 200
+          ╰─▶ value must be between 0 and 200
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { edge-width -1; }"), @"
+        errors: [  × value must be between 0 and 200
+          ╰─▶ value must be between 0 and 200
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { edge-width 201; }"), @"
+        errors: [  × value must be between 0 and 200
+          ╰─▶ value must be between 0 and 200
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { chromatic-aberration 1.1; }"), @"
+        errors: [  × value must be between 0 and 1
+          ╰─▶ value must be between 0 and 1
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { rim 1.1; }"), @"
+        errors: [  × value must be between 0 and 1
+          ╰─▶ value must be between 0 and 1
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { frost 1.1; }"), @"
+        errors: [  × value must be between 0 and 1
+          ╰─▶ value must be between 0 and 1
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { tint -0.1; }"), @"
+        errors: [  × value must be between 0 and 1
+          ╰─▶ value must be between 0 and 1
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { light-angle 361; }"), @"
+        errors: [  × value must be between 0 and 360
+          ╰─▶ value must be between 0 and 360
+        ]
+        ");
+        assert_snapshot!(glass_error("glass { light-angle -1; }"), @"
+        errors: [  × value must be between 0 and 360
+          ╰─▶ value must be between 0 and 360
+        ]
+        ");
+    }
+
+    #[test]
+    fn glass_rejects_an_unknown_key() {
+        assert_snapshot!(glass_error("glass { light 90; }"), @"
+        errors: [  × unexpected node `light`
+        ]
+        ");
     }
 }
