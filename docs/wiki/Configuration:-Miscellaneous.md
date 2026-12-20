@@ -224,6 +224,12 @@ While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#w
 niri draws the Scene's triangles with their textures and vertex colors and without lights, so the file must hold its lighting baked into the colors.
 The Scene is drawn again only when its view changes, so a still Scene costs no GPU time.
 
+In the [Overview](./Overview.md), the Scene fills the whole output behind the workspaces, in the place of the backdrop.
+Opening and closing the overview does not move the view, and a workspace switch inside the overview moves it as it does outside.
+Each workspace is drawn as a pane over the Scene, tinted with the workspace [background color](./Configuration:-Layout.md#background-color) at 30% opacity, so that you can see where the workspace ends.
+The tint appears as the overview opens, and outside the overview a workspace has none.
+While the Scene is shown, the [`backdrop-color`](#backdrop-color) and a layer-shell surface that you put [into the backdrop](./Overview.md#backdrop-customization) with `place-within-backdrop true` are behind the Scene and do not show.
+
 Windows and layer-shell surfaces with a [background effect](./Window-Effects.md#xray) such as blur see the workspace background color, not the Scene, while xray is on (the default for these effects).
 Set `xray false` in the `background-effect` rule to show the Scene through a translucent surface: a blurred window then shows the blurred Scene.
 
@@ -250,6 +256,7 @@ If the file cannot be loaded, niri logs a warning and shows the workspace backgr
 
 > [!IMPORTANT]
 > A wallpaper tool like swaybg draws a layer-shell surface above the Scene and hides it, as it hides the `workspace-backgrounds` images.
+> A wallpaper tool that is placed within the backdrop does not: it is behind the Scene.
 
 #### Viewpoints
 
