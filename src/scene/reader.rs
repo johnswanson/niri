@@ -999,4 +999,88 @@ mod tests {
 
         assert_eq!(scene.meshes, []);
     }
+
+    #[test]
+    fn a_file_that_requires_an_extension_other_than_unlit_is_refused() {
+        let (mut json, bin) = triangle_and_camera();
+        json["extensionsUsed"] = json!(["KHR_draco_mesh_compression"]);
+        json["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected an error");
+        };
+        assert!(reason.contains("extensionsRequired"), "{reason}");
+
+        // An extension that the file only uses does not stand in the way.
+        json["extensionsUsed"] = json!(["KHR_lights_punctual", "KHR_texture_transform"]);
+        json["extensionsRequired"] = json!(["KHR_materials_unlit"]);
+        assert!(read(&glb(&json, &bin)).is_ok());
+    }
+
+    #[test]
+    fn only_the_scene_that_the_file_names_as_its_default_is_read() {
+        let (mut json, bin) = triangle_and_camera();
+        // The triangle and the camera `door` are in the first scene, and the second is the
+        // default.
+        json["nodes"].as_array_mut().unwrap().extend([
+            json!({ "mesh": 0, "translation": [5.0, 0.0, 0.0] }),
+            json!({ "name": "window", "camera": 0 }),
+        ]);
+        json["scenes"] = json!([{ "nodes": [0, 1] }, { "nodes": [2, 3] }]);
+        json["scene"] = json!(1);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        let names: Vec<_> = scene.viewpoints.iter().map(|v| &v.name).collect();
+        assert_eq!(names, ["window"]);
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(positions(&scene.meshes[0])[0], [5., 0., 0.]);
+    }
+
+    #[test]
+    fn a_mesh_that_two_nodes_use_is_read_once_for_each() {
+        let (mut json, bin) = triangle_and_camera();
+        json["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "mesh": 0, "translation": [5.0, 0.0, 0.0] }));
+        json["scenes"][0]["nodes"] = json!([0, 1, 2]);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.meshes.len(), 2);
+        assert_eq!(positions(&scene.meshes[1])[0], [5., 0., 0.]);
+    }
+
+    #[test]
+    fn two_textures_of_one_image_are_read_as_two() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        json["textures"] = json!([{ "source": 0 }, { "source": 0 }]);
+        json["materials"].as_array_mut().unwrap().push(json!({
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": 1 } },
+        }));
+        let mut primitive = json["meshes"][0]["primitives"][0].clone();
+        primitive["material"] = json!(1);
+        json["meshes"][0]["primitives"]
+            .as_array_mut()
+            .unwrap()
+            .push(primitive);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.textures.len(), 2);
+    }
+
+    #[test]
+    fn a_texture_whose_only_picture_is_in_an_extension_is_refused() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        json["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+        json["textures"] = json!([{ "extensions": { "KHR_texture_basisu": { "source": 0 } } }]);
+
+        assert!(matches!(
+            read(&glb(&json, &bin)),
+            Err(ReadError::Invalid(_))
+        ));
+    }
 }
