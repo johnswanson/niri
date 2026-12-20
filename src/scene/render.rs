@@ -644,64 +644,17 @@ unsafe fn upload_texture(
     limits: TextureLimits,
     gles3: bool,
 ) -> anyhow::Result<GLuint> {
-    // Before a GL object is made, so that a refusal leaves none behind.
-    let blocks = match &texture.data {
-        reader::TextureData::Rgba8(_) => None,
+    let (width, height) = (texture.width, texture.height);
+    let filled = match &texture.data {
+        reader::TextureData::Rgba8(pixels) => {
+            upload_pixels(gl, width, height, pixels, limits, gles3)
+        }
         reader::TextureData::Compressed { format, levels } => {
-            let format = limits.block_format(*format)?;
-            let (width, height) = (texture.width, texture.height);
-            let (first, levels) = levels_that_fit(width, height, levels, limits.max_size)?;
-            if first > 0 {
-                let (fitting_width, fitting_height) = ktx2::level_size(width, height, first);
-                warn!(
-                    "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
-                     it is drawn from its mip level of {fitting_width} × {fitting_height}",
-                    limits.max_size,
-                );
-            }
-            Some((format, first, levels))
+            upload_blocks(gl, width, height, *format, levels, limits)?
         }
     };
 
-    let mut name = 0;
-    gl.GenTextures(1, &mut name);
-    gl.ActiveTexture(ffi::TEXTURE0);
-    gl.BindTexture(ffi::TEXTURE_2D, name);
-
-    // Whether the texture can repeat, and whether it has mipmaps.
-    let (complete, mipmaps) = match (&texture.data, blocks) {
-        (reader::TextureData::Rgba8(pixels), _) => {
-            let complete = upload_pixels(gl, texture, pixels, limits, gles3);
-            (complete, complete)
-        }
-        (_, Some((format, first, levels))) => {
-            for (level, data) in zip(0.., levels) {
-                let (width, height) =
-                    ktx2::level_size(texture.width, texture.height, first + level);
-                gl.CompressedTexImage2D(
-                    ffi::TEXTURE_2D,
-                    level as GLint,
-                    format,
-                    width as i32,
-                    height as i32,
-                    0,
-                    data.len() as i32,
-                    data.as_ptr().cast(),
-                );
-            }
-            // The GL cannot make the levels that the file lacks, and without this the texture
-            // would be incomplete, and so black, for the lack of them.
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_MAX_LEVEL,
-                levels.len() as GLint - 1,
-            );
-            (true, levels.len() > 1)
-        }
-        (reader::TextureData::Compressed { .. }, None) => unreachable!(),
-    };
-
-    let min_filter = if mipmaps {
+    let min_filter = if filled.has_mipmaps {
         ffi::LINEAR_MIPMAP_LINEAR
     } else {
         ffi::LINEAR
@@ -719,7 +672,7 @@ unsafe fn upload_texture(
 
     for (axis, wrap) in zip([ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T], texture.wrap) {
         let wrap = match wrap {
-            _ if !complete => ffi::CLAMP_TO_EDGE,
+            _ if !filled.can_repeat => ffi::CLAMP_TO_EDGE,
             reader::Wrap::Repeat => ffi::REPEAT,
             reader::Wrap::MirroredRepeat => ffi::MIRRORED_REPEAT,
             reader::Wrap::ClampToEdge => ffi::CLAMP_TO_EDGE,
@@ -727,23 +680,37 @@ unsafe fn upload_texture(
         gl.TexParameteri(ffi::TEXTURE_2D, axis, wrap as GLint);
     }
 
-    Ok(name)
+    Ok(filled.name)
 }
 
-/// Fills the bound GL texture with the uncompressed pixels of `texture`, made smaller first if
-/// they are more than the GL context allows, and makes its mipmaps if the context can.
-///
-/// Returns whether it made them, which is also whether the texture can repeat.
+/// A GL texture that holds its picture and has no filters and no wrap modes yet. It is bound.
+struct FilledTexture {
+    name: GLuint,
+    has_mipmaps: bool,
+    /// Whether the GL context can repeat the texture.
+    can_repeat: bool,
+}
+
+/// Makes a GL texture and binds it.
+unsafe fn bind_new_texture(gl: &ffi::Gles2) -> GLuint {
+    let mut name = 0;
+    gl.GenTextures(1, &mut name);
+    gl.ActiveTexture(ffi::TEXTURE0);
+    gl.BindTexture(ffi::TEXTURE_2D, name);
+    name
+}
+
+/// Makes a GL texture of uncompressed pixels, made smaller first if they are more than the GL
+/// context allows, with its mipmaps if the context can make them.
 unsafe fn upload_pixels(
     gl: &ffi::Gles2,
-    texture: &reader::Texture,
+    mut width: u32,
+    mut height: u32,
     pixels: &[u8],
     limits: TextureLimits,
     gles3: bool,
-) -> bool {
-    let (mut width, mut height) = (texture.width, texture.height);
-
-    let shrunk = shrink_to_fit(texture, limits.max_size);
+) -> FilledTexture {
+    let shrunk = shrink_to_fit(width, height, pixels, limits.max_size);
     let pixels = match &shrunk {
         Some(shrunk) => {
             warn!(
@@ -758,6 +725,8 @@ unsafe fn upload_pixels(
         }
         None => pixels,
     };
+
+    let name = bind_new_texture(gl);
 
     // With an sRGB format the GL converts to linear before it filters and before it makes the
     // mipmaps, which is where the averaging belongs. GLES 2 has no such format.
@@ -775,12 +744,70 @@ unsafe fn upload_pixels(
         pixels.as_ptr().cast(),
     );
 
+    // Without this the GL context can neither make the mipmaps nor repeat the texture.
     let complete =
         limits.any_size_is_complete || (width.is_power_of_two() && height.is_power_of_two());
     if complete {
         gl.GenerateMipmap(ffi::TEXTURE_2D);
     }
-    complete
+    FilledTexture {
+        name,
+        has_mipmaps: complete,
+        can_repeat: complete,
+    }
+}
+
+/// Makes a GL texture of the blocks of a compressed texture, from those of its mip levels that
+/// the GL context allows.
+///
+/// Fails, before it makes a GL object, if the context cannot hold the format or if no level
+/// fits.
+unsafe fn upload_blocks(
+    gl: &ffi::Gles2,
+    width: u32,
+    height: u32,
+    format: BlockFormat,
+    levels: &[Vec<u8>],
+    limits: TextureLimits,
+) -> anyhow::Result<FilledTexture> {
+    let format = limits.block_format(format)?;
+    let (first, levels) = levels_that_fit(width, height, levels, limits.max_size)?;
+    if first > 0 {
+        let (fitting_width, fitting_height) = ktx2::level_size(width, height, first);
+        warn!(
+            "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
+             it is drawn from its mip level of {fitting_width} × {fitting_height}",
+            limits.max_size,
+        );
+    }
+
+    let name = bind_new_texture(gl);
+    for (level, data) in zip(0.., levels) {
+        let (width, height) = ktx2::level_size(width, height, first + level);
+        gl.CompressedTexImage2D(
+            ffi::TEXTURE_2D,
+            level as GLint,
+            format,
+            width as i32,
+            height as i32,
+            0,
+            data.len() as i32,
+            data.as_ptr().cast(),
+        );
+    }
+    // The GL cannot make the levels that the file lacks, and without this the texture would be
+    // incomplete, and so black, for the lack of them.
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_MAX_LEVEL,
+        levels.len() as GLint - 1,
+    );
+
+    Ok(FilledTexture {
+        name,
+        has_mipmaps: levels.len() > 1,
+        can_repeat: true,
+    })
 }
 
 /// Returns the mip levels of a compressed texture that fit in `max_size` in both directions,
@@ -810,23 +837,20 @@ fn levels_that_fit(
     Ok((first, &levels[first as usize..]))
 }
 
-/// Returns the texture at a size that fits in `max_size` in both directions and keeps its
-/// proportions, or `None` if it fits as it is.
-fn shrink_to_fit(texture: &reader::Texture, max_size: u32) -> Option<RgbaImage> {
-    let longer = texture.width.max(texture.height);
+/// Returns the picture of the given size and pixels, four bytes each, at a size that fits in
+/// `max_size` in both directions and keeps its proportions, or `None` if it fits as it is.
+fn shrink_to_fit(width: u32, height: u32, pixels: &[u8], max_size: u32) -> Option<RgbaImage> {
+    let longer = width.max(height);
     if longer <= max_size {
         return None;
     }
 
-    let reader::TextureData::Rgba8(pixels) = &texture.data else {
-        return None;
-    };
-    let image = ImageBuffer::<Rgba<u8>, _>::from_raw(texture.width, texture.height, &pixels[..])?;
+    let image = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, pixels)?;
     let fit = |length: u32| ((u64::from(length) * u64::from(max_size)) / u64::from(longer)) as u32;
     Some(imageops::resize(
         &image,
-        fit(texture.width).max(1),
-        fit(texture.height).max(1),
+        fit(width).max(1),
+        fit(height).max(1),
         FilterType::Triangle,
     ))
 }
@@ -1429,22 +1453,15 @@ mod tests {
                 });
             }
         }
-        let texture = reader::Texture {
-            width: 8,
-            height: 4,
-            wrap: [reader::Wrap::Repeat; 2],
-            data: reader::TextureData::Rgba8(pixels),
-        };
+        assert_eq!(shrink_to_fit(8, 4, &pixels, 8), None);
 
-        assert_eq!(shrink_to_fit(&texture, 8), None);
-
-        let shrunk = shrink_to_fit(&texture, 4).unwrap();
+        let shrunk = shrink_to_fit(8, 4, &pixels, 4).unwrap();
         assert_eq!(shrunk.dimensions(), (4, 2));
         assert_eq!(shrunk.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(shrunk.get_pixel(3, 1).0, [0, 0, 255, 255]);
 
         // The shorter side does not vanish.
-        let shrunk = shrink_to_fit(&texture, 1).unwrap();
+        let shrunk = shrink_to_fit(8, 4, &pixels, 1).unwrap();
         assert_eq!(shrunk.dimensions(), (1, 1));
     }
 
