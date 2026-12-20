@@ -38,7 +38,7 @@ fn blur_without_xray() -> BackgroundEffectRule {
     }
 }
 
-fn xray() -> BackgroundEffectRule {
+pub(super) fn xray() -> BackgroundEffectRule {
     BackgroundEffectRule {
         xray: Some(true),
         ..Default::default()
@@ -46,7 +46,7 @@ fn xray() -> BackgroundEffectRule {
 }
 
 /// Gives every window the background effect, and turns off what else niri draws behind a window.
-fn with_effect(mut config: Config, effect: Option<BackgroundEffectRule>) -> Config {
+pub(super) fn with_effect(mut config: Config, effect: Option<BackgroundEffectRule>) -> Config {
     config.layout.focus_ring.off = true;
     config.layout.border.off = true;
     if let Some(background_effect) = effect {
@@ -60,7 +60,7 @@ fn with_effect(mut config: Config, effect: Option<BackgroundEffectRule>) -> Conf
 
 /// Opens a window whose buffer is fully transparent, so that the screen shows its background
 /// effect alone. On a 400 × 200 output the window is 200 × 168 from (16, 16).
-fn open_window(f: &mut Fixture) -> ClientId {
+pub(super) fn open_window(f: &mut Fixture) -> ClientId {
     let id = f.add_client();
     let window = f.client(id).create_window();
     let surface = window.surface.clone();

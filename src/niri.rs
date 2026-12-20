@@ -5217,9 +5217,23 @@ impl Niri {
         // the Scene that is behind it, drawn above its background.
         let scene_above_backgrounds = scene.as_ref().filter(|_| self.scene_fade.is_some());
         let draw_backgrounds = scene.is_none() || scene_above_backgrounds.is_some();
+        // In the overview the Scene shows through each workspace, and a tint in the workspace
+        // background color marks the workspace's bounds. The tint fades in with the Scene.
+        let scene_alpha = self.scene_alpha();
+        let full_tint = self
+            .layout
+            .monitor_for_output(output)
+            .filter(|_| scene.is_some())
+            .map_or(0., |mon| mon.workspace_tint_opacity());
+        let tint = full_tint * scene_alpha;
+        // The Scene below the tint and above the background, at the opacity that makes the three
+        // together a mix of the background and the tinted Scene in the proportion of the fade.
+        let scene_cut_alpha = (1. - full_tint) * scene_alpha / (1. - tint);
         let scene_cut_to = |geo: Rectangle<f64, Logical>| {
             let geo = geo.to_physical_precise_round(output_scale);
-            CropRenderElement::from_element(scene_above_backgrounds?.clone(), output_scale, geo)
+            let mut scene = scene_above_backgrounds?.clone();
+            scene.0 = scene.0.with_alpha(scene_cut_alpha);
+            CropRenderElement::from_element(scene, output_scale, geo)
         };
 
         // Draw the hotkey overlay on top.
@@ -5417,6 +5431,10 @@ impl Niri {
                 push_normal_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
                 push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
+                if tint > 0. {
+                    let push_tint: &mut dyn FnMut(WorkspaceBackgroundRenderElement) = process!(geo);
+                    push_tint(ws.render_tint(tint).into());
+                }
                 if draw_backgrounds {
                     if let Some(elem) = scene_cut_to(geo) {
                         push(elem.into());
@@ -5474,14 +5492,18 @@ impl Niri {
         let size = output.current_mode()?.size;
         let size = output.current_transform().transform_size(size);
         let scale = Scale::from(output.current_scale().fractional_scale());
-        let alpha = self
-            .scene_fade
-            .as_ref()
-            .map_or(1., |fade| fade.clamped_value().clamp(0., 1.) as f32);
         let dimming = self.config.borrow().scene.dimming.0 as f32;
+        let alpha = self.scene_alpha();
         state
             .scene_target
             .render_with_alpha(renderer, scene, camera, size, scale, dimming, alpha)
+    }
+
+    /// Returns the opacity of the Scene, which is below 1 while the Scene fades in.
+    fn scene_alpha(&self) -> f32 {
+        self.scene_fade
+            .as_ref()
+            .map_or(1., |fade| fade.clamped_value().clamp(0., 1.) as f32)
     }
 
     pub fn fill_xray_elements(&self, mut ctx: RenderCtx<GlesRenderer>, output: &Output) {

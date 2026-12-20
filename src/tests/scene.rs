@@ -30,7 +30,7 @@ use crate::tests::client::LayerConfigureProps;
 
 pub(super) const BLACK: [u8; 4] = [0, 0, 0, 255];
 pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
+pub(super) const BLUE: [u8; 4] = [0, 0, 255, 255];
 // The workspace background color in these tests.
 pub(super) const GRAY: [u8; 4] = [51, 51, 51, 255];
 
@@ -243,7 +243,7 @@ fn texture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Text
     }
 }
 
-const GREEN: [u8; 4] = [0, 255, 0, 255];
+pub(super) const GREEN: [u8; 4] = [0, 255, 0, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 /// The pixels of a grid of sample points over a 640 × 360 screen, below the place of the config
@@ -423,7 +423,7 @@ fn has_damage(f: &mut Fixture, tracker: &mut OutputDamageTracker) -> bool {
         .unwrap()
 }
 
-fn draw_count(f: &mut Fixture) -> u64 {
+pub(super) fn draw_count(f: &mut Fixture) -> u64 {
     let output = f.niri_output(1);
     f.niri().output_state[&output].scene_target.draw_count()
 }
@@ -633,7 +633,7 @@ fn drawing_the_scene_leaves_the_gl_state_as_it_was() {
 
 /// A Scene of three walls in a row along the X axis, each of one color, and a Viewpoint in front
 /// of each, in the file in this order: `red` at x = 0, `blue` at x = 100, `green` at x = 50.
-fn three_walls() -> Scene {
+pub(super) fn three_walls() -> Scene {
     let wall = |x: f32, color| rectangle([x - 4., x + 4.], [-2., 2.], -2., color);
     let in_front = |name: &str, x: f32| Viewpoint {
         name: name.to_owned(),
@@ -664,7 +664,7 @@ fn set_up_with_viewpoints(viewpoints: &[&str]) -> Fixture {
     f
 }
 
-fn config_with_viewpoints(viewpoints: &[&str]) -> Config {
+pub(super) fn config_with_viewpoints(viewpoints: &[&str]) -> Config {
     let mut config = base_config();
     // A third workspace position.
     config.workspaces.push(niri_config::Workspace {
@@ -687,7 +687,7 @@ fn middle(f: &mut Fixture, output: u8) -> [u8; 4] {
 }
 
 /// Starts a switch to the workspace at `idx` at time zero and advances to `msec` after it.
-fn switch_workspace_and_wait(f: &mut Fixture, idx: usize, msec: u64) {
+pub(super) fn switch_workspace_and_wait(f: &mut Fixture, idx: usize, msec: u64) {
     let niri = f.niri();
     set_time(niri, Duration::ZERO);
     niri.layout.switch_workspace(idx, true);
