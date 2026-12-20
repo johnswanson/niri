@@ -9,7 +9,7 @@ use niri::layout::{
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
-use niri::scene::render::SceneTarget;
+use niri::scene::render::{Fog, Look, SceneTarget};
 use niri::scene::{self, example, reader};
 use niri_config::{Color, Config, OutputName, PresetSize};
 use smithay::backend::allocator::Fourcc;
@@ -38,7 +38,7 @@ pub struct Layout {
     /// The Scene that is drawn behind the workspaces, and what the output last drew of it.
     scene: Option<(scene::State, SceneTarget)>,
     /// The dimming and the fog of the Scene.
-    scene_config: niri_config::Scene,
+    scene_look: Look,
 }
 
 /// Makes an opaque image with stripes of two colors, `period` pixels apart.
@@ -117,7 +117,7 @@ impl Layout {
             steps: HashMap::new(),
             draw_backgrounds: false,
             scene: None,
-            scene_config: niri_config::Scene::default(),
+            scene_look: Look::default(),
         }
     }
 
@@ -162,7 +162,7 @@ impl Layout {
         let names = scene.show(hall, &Config::default());
         self.layout.set_scene_viewpoints(names);
         self.scene = Some((scene, SceneTarget::new()));
-        self.scene_config.fog = example::hall_fog();
+        self.scene_look.fog = Fog::from_config(&example::hall_fog());
     }
 
     /// The example hall behind six workspaces with one window each. The view travels between the
@@ -473,7 +473,7 @@ impl TestCase for Layout {
                 monitor.workspace_tint_opacity(),
                 size,
                 scale.into(),
-                &self.scene_config,
+                self.scene_look,
             );
 
             // In the overview each workspace is a tinted pane over the Scene.

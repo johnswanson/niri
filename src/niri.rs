@@ -5473,7 +5473,7 @@ impl Niri {
             mon.workspace_tint_opacity(),
             size,
             scale,
-            &self.config.borrow().scene,
+            scene::render::Look::from_config(&self.config.borrow().scene),
         )
     }
 

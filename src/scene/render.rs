@@ -181,13 +181,28 @@ struct Batch {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     pub camera: Camera,
+    pub look: Look,
+    /// The opacity of the Scene, from 0 to 1.
+    pub alpha: f32,
+}
+
+/// What the config does to the colors of the Scene, on every output alike.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Look {
     /// How much the Scene is darkened, from 0 to 1. The colors are multiplied by `1. - dimming`
     /// as the screen holds them, in sRGB, so the result is that of a black surface of opacity
     /// `dimming` over the Scene.
     pub dimming: f32,
     pub fog: Option<Fog>,
-    /// The opacity of the Scene, from 0 to 1.
-    pub alpha: f32,
+}
+
+impl Look {
+    pub fn from_config(config: &niri_config::Scene) -> Self {
+        Self {
+            dimming: config.dimming.0 as f32,
+            fog: Fog::from_config(&config.fog),
+        }
+    }
 }
 
 /// Fog between the camera and the Scene.
@@ -224,12 +239,11 @@ impl Fog {
 }
 
 impl From<Camera> for View {
-    /// The view of the camera on the Scene as it is: not darkened, and opaque.
+    /// The view of the camera on the Scene as it is: not darkened, without fog, and opaque.
     fn from(camera: Camera) -> Self {
         Self {
             camera,
-            dimming: 0.,
-            fog: None,
+            look: Look::default(),
             alpha: 1.,
         }
     }
@@ -280,8 +294,8 @@ struct Made {
     depth: GLuint,
     /// The multisampled framebuffer that the Scene is drawn into, where the context has one.
     multisampled: Option<GLuint>,
-    /// The Scene, the camera, the dimming, and the fog of the last draw.
-    drawn: Option<(u64, Camera, f32, Option<Fog>)>,
+    /// The Scene, the camera, and the look of the last draw.
+    drawn: Option<(u64, Camera, Look)>,
     _objects: Objects,
 }
 
@@ -916,8 +930,7 @@ impl SceneTarget {
     ) -> Option<PrimaryGpuTextureRenderElement> {
         let View {
             camera,
-            dimming,
-            fog,
+            look,
             alpha,
         } = view;
         let _span = tracy_client::span!("SceneTarget::render");
@@ -937,7 +950,7 @@ impl SceneTarget {
 
         let mut buffers = self.buffers.borrow_mut();
 
-        let key = (scene.id, camera, dimming, fog);
+        let key = (scene.id, camera, look);
         let context_id = renderer.context_id();
         let reusable = buffers.as_mut().is_some_and(|buffers| {
             buffers.context_id == context_id
@@ -970,7 +983,7 @@ impl SceneTarget {
         let made = buffers.made.as_mut()?;
 
         if made.drawn != Some(key) {
-            if let Err(err) = made.draw(renderer, geometry, camera, dimming, fog, size) {
+            if let Err(err) = made.draw(renderer, geometry, camera, look, size) {
                 warn!("error drawing the Scene: {err:?}");
                 // Do not try again with these buffers.
                 buffers.made = None;
@@ -1196,11 +1209,12 @@ impl Made {
         renderer: &mut GlesRenderer,
         geometry: &Geometry,
         camera: Camera,
-        dimming: f32,
-        fog: Option<Fog>,
+        look: Look,
         size: Size<i32, Buffer>,
     ) -> anyhow::Result<()> {
         trace!("drawing the Scene");
+
+        let Look { dimming, fog } = look;
 
         let brightness = 1. - dimming;
         let program = match fog {
