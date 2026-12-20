@@ -128,6 +128,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
+                // Neither does a Scene that cannot be shown: niri shows the workspace
+                // backgrounds.
+                for problem in scene::check::check(&config) {
+                    warn!("{problem}");
+                }
+
                 info!("config is valid");
                 return Ok(());
             }

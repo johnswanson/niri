@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use anyhow::Context as _;
 
+pub mod check;
 pub mod example;
 pub mod loader;
 pub mod memory;
