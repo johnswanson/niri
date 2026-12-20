@@ -42,6 +42,7 @@ pub mod misc;
 pub mod notifications;
 pub mod output;
 pub mod recent_windows;
+pub mod scene;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
@@ -62,6 +63,7 @@ pub use crate::notifications::{Notifications, PopupPosition};
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
+pub use crate::scene::{Scene, ScenePath};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
@@ -83,6 +85,7 @@ pub struct Config {
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
     pub workspace_backgrounds: WorkspaceBackgrounds,
+    pub scene: Scene,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -264,6 +267,12 @@ where
                 "workspace-backgrounds" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().workspace_backgrounds = part;
+                }
+
+                // A later block replaces the earlier one as a whole.
+                "scene" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().scene = part;
                 }
 
                 "layout" => {
@@ -1346,6 +1355,77 @@ mod tests {
     }
 
     #[test]
+    fn parse_scene() {
+        // No block, and a block without a file, both leave the Scene off.
+        assert_debug_snapshot!(do_parse("").scene, @"
+        Scene {
+            file: None,
+        }
+        ");
+        assert_debug_snapshot!(do_parse("scene {}").scene, @"
+        Scene {
+            file: None,
+        }
+        ");
+
+        let parsed = do_parse(
+            r#"
+            scene {
+                file "/scenes/hall.glb"
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.scene, @r#"
+        Scene {
+            file: Some(
+                ScenePath(
+                    "/scenes/hall.glb",
+                ),
+            ),
+        }
+        "#);
+
+        // A relative path is resolved against the directory of the config file.
+        let parsed = Config::parse(
+            Path::new("/etc/niri/config.kdl"),
+            r#"scene { file "scenes/hall.glb"; }"#,
+        )
+        .config
+        .unwrap();
+        assert_eq!(
+            parsed.scene.file,
+            Some(ScenePath(PathBuf::from("/etc/niri/scenes/hall.glb"))),
+        );
+    }
+
+    #[test]
+    fn parse_scene_errors() {
+        assert_parse_error(
+            r#"scene { file; }"#,
+            "additional argument `file` is required",
+        );
+        assert_parse_error(r#"scene { file ""; }"#, "Scene file path must not be empty");
+        assert_parse_error(r#"scene { file 1; }"#, "expected string");
+        assert_parse_error(
+            r#"scene { file "/a.glb" "/b.glb"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"scene { file "/a.glb"; file "/b.glb"; }"#,
+            "duplicate node `file`",
+        );
+        assert_parse_error(r#"scene { path "/a.glb"; }"#, "unexpected node `path`");
+        assert_parse_error(r#"scene "/a.glb""#, "unexpected argument");
+        assert_parse_error(
+            r#"
+            scene { file "/a.glb"; }
+            scene { file "/b.glb"; }
+            "#,
+            "duplicate node `scene`",
+        );
+    }
+
+    #[test]
     fn parse_workspace_background_image() {
         // A workspace has no image of its own unless it sets one.
         assert_debug_snapshot!(do_parse(r#"workspace "a""#).workspaces[0].background_image, @"None");
@@ -1587,6 +1667,10 @@ mod tests {
             workspace-backgrounds {
                 image "/usr/share/backgrounds/one.png"
                 image "pictures/two.jpg"
+            }
+
+            scene {
+                file "scenes/hall.glb"
             }
 
             clipboard {
@@ -2331,6 +2415,13 @@ mod tests {
                         "pictures/two.jpg",
                     ),
                 ],
+            },
+            scene: Scene {
+                file: Some(
+                    ScenePath(
+                        "scenes/hall.glb",
+                    ),
+                ),
             },
             clipboard: Clipboard {
                 disable_primary: true,
