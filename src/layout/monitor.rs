@@ -1481,11 +1481,20 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     /// Returns the name of the Scene's Viewpoint for a position on this monitor, counted from
-    /// zero, or `None` when the config lists no Viewpoints.
+    /// zero: the own Viewpoint of the named workspace at the position, or else the Viewpoint
+    /// that the config's list gives the position.
     ///
-    /// Positions that have no workspace, below zero and past the last one, have a Viewpoint too.
+    /// Returns `None` when neither gives a name. Positions that have no workspace, below zero
+    /// and past the last one, have the Viewpoint of the list.
     pub fn viewpoint_at(&self, position: i64) -> Option<&str> {
-        scene::path::viewpoint_for_position(&self.options.scene_viewpoints, position)
+        let own = usize::try_from(position)
+            .ok()
+            .and_then(|idx| self.workspaces.get(idx))
+            .and_then(|ws| ws.name())
+            .and_then(|name| self.options.viewpoint_for_workspace(name));
+        own.or_else(|| {
+            scene::path::viewpoint_for_position(&self.options.scene_viewpoints, position)
+        })
     }
 
     /// Returns the place of this monitor's camera on its path through the Scene: the position of
@@ -1499,11 +1508,10 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// Returns this monitor's camera in a Scene that has the given Viewpoints.
     ///
-    /// There is no camera when the config lists a Viewpoint name that the Scene does not contain,
-    /// also while no workspace is at a position that has the name.
+    /// There is no camera when the config has a Viewpoint name that the Scene does not contain,
+    /// in its list or as a named workspace's own, also while no workspace looks from the name.
     pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
-        let names = &self.options.scene_viewpoints;
-        if let Some(name) = scene::path::unknown_viewpoint(viewpoints, names) {
+        if let Some(name) = self.options.unknown_scene_viewpoint(viewpoints) {
             return Err(CameraError::UnknownViewpoint(name.to_owned()));
         }
 

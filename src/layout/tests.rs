@@ -877,11 +877,26 @@ enum Op {
         #[proptest(strategy = "0..=3usize")]
         count: usize,
     },
+    SetWorkspaceViewpoints {
+        #[proptest(strategy = "prop::collection::vec(1..=5usize, 0..=3)")]
+        ws_names: Vec<usize>,
+    },
 }
 
 /// Makes `count` Viewpoint names: `viewpoint0`, `viewpoint1` and so on.
 fn test_scene_viewpoints(count: usize) -> Vec<String> {
     (0..count).map(|idx| format!("viewpoint{idx}")).collect()
+}
+
+/// Makes an own Viewpoint name `own1` for the workspace `ws1`, and so on.
+fn test_workspace_viewpoints(ws_names: &[usize]) -> Vec<(String, String)> {
+    let mut ws_names = ws_names.to_vec();
+    ws_names.sort_unstable();
+    ws_names.dedup();
+    ws_names
+        .into_iter()
+        .map(|ws_name| (format!("ws{ws_name}"), format!("own{ws_name}")))
+        .collect()
 }
 
 /// Makes a background image of one pixel that says it was loaded from the given path.
@@ -1782,6 +1797,7 @@ impl Op {
                     background_images: layout.options.background_images.clone(),
                     workspace_background_images: layout.options.workspace_background_images.clone(),
                     scene_viewpoints: layout.options.scene_viewpoints.clone(),
+                    workspace_viewpoints: layout.options.workspace_viewpoints.clone(),
                     ..Default::default()
                 };
 
@@ -1796,6 +1812,12 @@ impl Op {
             Op::SetSceneViewpoints { count } => {
                 layout.update_options(Options {
                     scene_viewpoints: test_scene_viewpoints(count),
+                    ..Options::clone(&layout.options)
+                });
+            }
+            Op::SetWorkspaceViewpoints { ws_names } => {
+                layout.update_options(Options {
+                    workspace_viewpoints: test_workspace_viewpoints(&ws_names),
                     ..Options::clone(&layout.options)
                 });
             }
@@ -2104,6 +2126,7 @@ fn operations_dont_panic() {
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
         Op::SetSceneViewpoints { count: 2 },
+        Op::SetWorkspaceViewpoints { ws_names: vec![2] },
     ];
 
     for third in &every_op {
@@ -2119,6 +2142,7 @@ fn operations_dont_panic() {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
                         scene_viewpoints: test_scene_viewpoints(3),
+                        workspace_viewpoints: test_workspace_viewpoints(&[1]),
                         ..Default::default()
                     },
                     [],
@@ -2340,6 +2364,7 @@ fn operations_from_starting_state_dont_panic() {
         Op::SetBackgroundImages { count: 2 },
         Op::SetWorkspaceBackgroundImages { ws_names: vec![2] },
         Op::SetSceneViewpoints { count: 2 },
+        Op::SetWorkspaceViewpoints { ws_names: vec![2] },
     ];
 
     for third in &every_op {
@@ -2355,6 +2380,7 @@ fn operations_from_starting_state_dont_panic() {
                         background_images: test_background_images(3),
                         workspace_background_images: test_workspace_background_images(&[1]),
                         scene_viewpoints: test_scene_viewpoints(3),
+                        workspace_viewpoints: test_workspace_viewpoints(&[1]),
                         ..Default::default()
                     },
                     [],
@@ -5100,6 +5126,7 @@ proptest! {
         background_image_count in 0..=3usize,
         ws_names_with_own_image in prop::collection::vec(1..=5usize, 0..=3),
         scene_viewpoint_count in 0..=3usize,
+        ws_names_with_own_viewpoint in prop::collection::vec(1..=5usize, 0..=3),
     ) {
         // eprintln!("{ops:?}");
         let options = Options {
@@ -5109,6 +5136,7 @@ proptest! {
                 &ws_names_with_own_image,
             ),
             scene_viewpoints: test_scene_viewpoints(scene_viewpoint_count),
+            workspace_viewpoints: test_workspace_viewpoints(&ws_names_with_own_viewpoint),
             ..Default::default()
         };
 

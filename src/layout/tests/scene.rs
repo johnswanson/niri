@@ -2,6 +2,8 @@ use approx::assert_abs_diff_eq;
 use niri_config::animations::{Curve, EasingParams, Kind, SpringParams};
 
 use super::*;
+use crate::scene::path::CameraError;
+use crate::scene::reader::Viewpoint;
 
 const LINEAR: Kind = Kind::Easing(EasingParams {
     duration_ms: 1000,
@@ -294,4 +296,201 @@ fn the_camera_does_not_move_when_scrolling_between_columns() {
         advance(&mut layout, 20);
         assert_eq!(camera_place(&layout, 1), 0.);
     }
+}
+
+/// Options with `count` Viewpoints in the list, and an own Viewpoint `own1` for the workspace
+/// `ws1`, and so on for each of `ws_names`.
+fn options_with_own_viewpoints(count: usize, ws_names: &[usize]) -> Options {
+    Options {
+        workspace_viewpoints: test_workspace_viewpoints(ws_names),
+        ..options_with_viewpoints(count)
+    }
+}
+
+/// A Scene's Viewpoints with the given names in a row along the X axis: the first at x = 0, the
+/// second at x = 10, and so on.
+fn viewpoints_in_a_row(names: &[&str]) -> Vec<Viewpoint> {
+    let viewpoint = |(idx, name): (usize, &&str)| Viewpoint {
+        name: name.to_string(),
+        position: glam::Vec3::new(idx as f32 * 10., 0., 0.),
+        direction: glam::Vec3::NEG_Z,
+        fov_y: 1.,
+    };
+    names.iter().enumerate().map(viewpoint).collect()
+}
+
+/// The X coordinate of the camera of the active output at `place`.
+fn camera_x(layout: &mut Layout<TestWindow>, viewpoints: &[Viewpoint], place: f64) -> f32 {
+    // A gesture from the workspace before the place puts the camera at the place.
+    let ops = [
+        Op::FocusWorkspace(place as usize),
+        Op::CompleteAnimations,
+        Op::WorkspaceSwitchGestureBegin {
+            output_idx: 1,
+            is_touchpad: true,
+        },
+        Op::WorkspaceSwitchGestureUpdate {
+            delta: place.fract() * 300.,
+            timestamp: Duration::from_millis(10),
+            is_touchpad: true,
+        },
+    ];
+    check_ops_on_layout(layout, ops);
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_abs_diff_eq!(mon.camera_place(), place, epsilon = 1e-6);
+    mon.scene_camera(viewpoints).unwrap().position.x
+}
+
+#[test]
+fn named_workspace_looks_from_its_own_viewpoint() {
+    // Positions: ws4, ws3, ws2, ws1, the empty workspace.
+    let layout = set_up_five_positions(options_with_own_viewpoints(3, &[2, 4]));
+
+    assert_eq!(
+        viewpoints(&layout),
+        [
+            Some("own4"),
+            Some("viewpoint1"),
+            Some("own2"),
+            Some("viewpoint0"),
+            Some("viewpoint1"),
+        ],
+    );
+}
+
+#[test]
+fn own_viewpoint_follows_its_workspace_to_another_position() {
+    let mut layout = set_up_five_positions(options_with_own_viewpoints(3, &[2]));
+
+    // Positions: ws4, ws2, ws3, ws1, the empty workspace.
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspace(2), Op::MoveWorkspaceUp]);
+
+    assert_eq!(
+        viewpoints(&layout),
+        [
+            Some("viewpoint0"),
+            Some("own2"),
+            Some("viewpoint2"),
+            Some("viewpoint0"),
+            Some("viewpoint1"),
+        ],
+    );
+}
+
+#[test]
+fn own_viewpoint_follows_its_workspace_to_another_output() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddOutput(2),
+        Op::FocusOutput(1),
+        add_named_workspace(1),
+        Op::FocusWorkspace(0),
+        Op::MoveWorkspaceToOutput(2),
+    ];
+    let layout = check_ops_with_options(options_with_own_viewpoints(3, &[1]), ops);
+
+    assert_eq!(viewpoint_of(&layout, 1), Some("own1"));
+    let (mon, _, _) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.name().is_some())
+        .unwrap();
+    assert_eq!(mon.unwrap().output_name(), "output2");
+}
+
+#[test]
+fn own_viewpoint_belongs_to_the_name() {
+    // Positions: ws4, ws3, ws2, ws1, the empty workspace.
+    let mut layout = set_up_five_positions(options_with_own_viewpoints(3, &[5]));
+    assert_eq!(viewpoint_of(&layout, 2), Some("viewpoint2"));
+
+    // The workspace `ws2` takes the name `ws5`, in other letter case than the config has.
+    let ws2 = Some(WorkspaceReference::Name("ws2".to_owned()));
+    layout.set_workspace_name("WS5".to_owned(), ws2);
+    layout.verify_invariants();
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.viewpoint_at(2), Some("own5"));
+
+    layout.unset_workspace_name(Some(WorkspaceReference::Name("ws5".to_owned())));
+    layout.verify_invariants();
+    assert!(!viewpoints(&layout).contains(&Some("own5")));
+}
+
+#[test]
+fn positions_outside_the_workspaces_keep_the_viewpoints_of_the_list() {
+    // The first and the last named workspace, ws4 and ws1, have their own Viewpoints.
+    let layout = set_up_five_positions(options_with_own_viewpoints(3, &[1, 4]));
+    let mon = layout.active_monitor_ref().unwrap();
+
+    assert_eq!(mon.viewpoint_at(0), Some("own4"));
+    assert_eq!(mon.viewpoint_at(3), Some("own1"));
+    assert_eq!(mon.viewpoint_at(-1), Some("viewpoint2"));
+    assert_eq!(mon.viewpoint_at(-3), Some("viewpoint0"));
+    assert_eq!(mon.viewpoint_at(5), Some("viewpoint2"));
+    assert_eq!(mon.viewpoint_at(6), Some("viewpoint0"));
+}
+
+#[test]
+fn own_viewpoint_without_a_list_leaves_the_other_positions_without_a_name() {
+    let layout = set_up_five_positions(options_with_own_viewpoints(0, &[2]));
+
+    assert_eq!(viewpoints(&layout), [None, None, Some("own2"), None, None]);
+}
+
+#[test]
+fn a_changed_own_viewpoint_reaches_its_workspace() {
+    let mut layout = set_up_five_positions(options_with_own_viewpoints(3, &[2]));
+
+    let ops = [Op::SetWorkspaceViewpoints { ws_names: vec![3] }];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_eq!(viewpoint_of(&layout, 2), Some("viewpoint2"));
+    assert_eq!(viewpoint_of(&layout, 3), Some("own3"));
+}
+
+#[test]
+fn the_camera_path_passes_through_an_own_viewpoint_at_its_workspaces_position() {
+    // Positions: ws4, ws3, ws2, ws1, the empty workspace. The Viewpoints of the list stand at
+    // x = 0, 10 and 20, and that of ws2 at x = 40.
+    let mut layout = set_up_five_positions(options_with_own_viewpoints(3, &[2]));
+    let names = ["viewpoint0", "viewpoint1", "viewpoint2", "spare", "own2"];
+    let scene = viewpoints_in_a_row(&names);
+
+    assert_eq!(camera_x(&mut layout, &scene, 1.), 10.);
+    assert_eq!(camera_x(&mut layout, &scene, 2.), 40.);
+    assert_eq!(camera_x(&mut layout, &scene, 3.), 0.);
+
+    // Half-way to ws2 and half-way from it, the camera is between the own Viewpoint and the
+    // neighbor's. With the list's Viewpoint at the third position it would be near x = 17 and
+    // near x = 10.
+    let x = camera_x(&mut layout, &scene, 1.5);
+    assert!(22. < x && x < 38., "{x}");
+    let x = camera_x(&mut layout, &scene, 2.5);
+    assert!(15. < x && x < 30., "{x}");
+}
+
+#[test]
+fn the_camera_path_past_the_last_named_workspace_runs_on_through_the_list() {
+    // ws1 at position 3 has the Viewpoint at x = 30. Position 4, the empty workspace, takes
+    // `viewpoint1` at x = 10.
+    let mut layout = set_up_five_positions(options_with_own_viewpoints(3, &[1]));
+    let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2", "own1"]);
+
+    assert_eq!(camera_x(&mut layout, &scene, 3.), 30.);
+    assert_eq!(camera_x(&mut layout, &scene, 4.), 10.);
+}
+
+#[test]
+fn own_viewpoint_name_that_the_scene_does_not_contain_gives_no_camera() {
+    // The workspace `ws5` does not exist, and still its own name counts.
+    let layout = set_up_five_positions(options_with_own_viewpoints(3, &[5]));
+    let mon = layout.active_monitor_ref().unwrap();
+
+    let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2"]);
+    assert_eq!(
+        mon.scene_camera(&scene),
+        Err(CameraError::UnknownViewpoint("own5".to_owned())),
+    );
+
+    let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2", "own5"]);
+    assert!(mon.scene_camera(&scene).is_ok());
 }

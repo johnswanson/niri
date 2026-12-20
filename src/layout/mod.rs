@@ -72,6 +72,7 @@ use crate::render_helpers::texture::TextureBuffer;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{BakedBuffer, RenderCtx};
 use crate::rubber_band::RubberBand;
+use crate::scene::reader::Viewpoint;
 use crate::utils::transaction::{Transaction, TransactionBlocker};
 use crate::utils::{
     ensure_min_max_size_maybe_zero, output_matches_name, output_size,
@@ -428,6 +429,9 @@ pub struct Options {
     pub workspace_background_images: Vec<(String, Rc<BackgroundImage>)>,
     /// The names of the Scene's Viewpoints for workspaces, by workspace position.
     pub scene_viewpoints: Vec<String>,
+    /// The own Viewpoints of named workspaces: the name of a workspace, and the name of the
+    /// Viewpoint from which that workspace looks in place of the Viewpoint of its position.
+    pub workspace_viewpoints: Vec<(String, String)>,
     // Debug flags.
     pub disable_resize_throttling: bool,
     pub disable_transactions: bool,
@@ -763,6 +767,11 @@ impl Options {
             background_images: Vec::new(),
             workspace_background_images: Vec::new(),
             scene_viewpoints: config.scene.viewpoints.clone(),
+            workspace_viewpoints: config
+                .workspaces
+                .iter()
+                .filter_map(|ws| Some((ws.name.0.clone(), ws.viewpoint.clone()?)))
+                .collect(),
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
             deactivate_unfocused_windows: config.debug.deactivate_unfocused_windows,
@@ -778,6 +787,28 @@ impl Options {
             return None;
         }
         Some(images[idx % images.len()].clone())
+    }
+
+    /// Returns the name of the own Viewpoint of a workspace with the given name, if the
+    /// workspace has one.
+    pub fn viewpoint_for_workspace(&self, name: &str) -> Option<&str> {
+        self.workspace_viewpoints
+            .iter()
+            .find(|(ws_name, _)| ws_name.eq_ignore_ascii_case(name))
+            .map(|(_, viewpoint)| viewpoint.as_str())
+    }
+
+    /// Returns the first Viewpoint name of the config that is not the name of one of
+    /// `viewpoints`: the names of the list first, then the own names of the named workspaces.
+    ///
+    /// An own name counts also while no workspace has the name of its workspace.
+    pub fn unknown_scene_viewpoint(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
+        let own = self.workspace_viewpoints.iter().map(|(_, name)| name);
+        self.scene_viewpoints
+            .iter()
+            .chain(own)
+            .map(String::as_str)
+            .find(|name| !viewpoints.iter().any(|v| v.name == *name))
     }
 
     /// Returns the background image of a workspace with the given name at position `idx` on its
@@ -3134,14 +3165,30 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let viewpoints = &self.options.scene_viewpoints;
+        let own_viewpoints = &self.options.workspace_viewpoints;
         for (mon, idx, ws) in self.workspaces() {
             let Some(mon) = mon else { continue };
-            let expected = (!viewpoints.is_empty()).then(|| &viewpoints[idx % viewpoints.len()]);
+            let own = own_viewpoints
+                .iter()
+                .find(|(name, _)| ws.name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                .map(|(_, viewpoint)| viewpoint);
+            let for_position = |position: usize| {
+                (!viewpoints.is_empty()).then(|| &viewpoints[position % viewpoints.len()])
+            };
             assert_eq!(
                 mon.viewpoint_at(idx as i64),
-                expected.map(String::as_str),
-                "workspace {:?} at position {idx} must have the Viewpoint for its position",
+                own.or(for_position(idx)).map(String::as_str),
+                "workspace {:?} at position {idx} must have its own Viewpoint, or else the one \
+                 for its position",
                 ws.name(),
+            );
+
+            // The positions past the last workspace keep the Viewpoints of the list.
+            let past = idx + mon.workspaces.len();
+            assert_eq!(
+                mon.viewpoint_at(past as i64),
+                for_position(past).map(String::as_str),
+                "position {past} has no workspace and must have the Viewpoint of the list",
             );
         }
 
