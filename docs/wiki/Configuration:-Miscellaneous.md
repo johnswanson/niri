@@ -259,7 +259,7 @@ The `disable-failed` flag of [`config-notification`](#config-notification) turns
 
 `memory-limit-mib` sets how much memory the Scene may take before `niri validate` warns about it, in MiB.
 The default is 1024.
-niri holds a Scene uncompressed, once on the GPU and once in main memory, and `niri validate` counts both: [Scene Files](./Scene-Files.md#memory) says what each vertex and each texture takes.
+niri holds a Scene once on the GPU and once in main memory, with its PNG and JPEG textures uncompressed, and `niri validate` counts both: [Scene Files](./Scene-Files.md#memory) says what each vertex and each texture takes.
 The limit changes only this warning: niri loads and shows a Scene that is over it.
 
 ```kdl

@@ -55,7 +55,7 @@ It reads every node of that scene with the node's position, rotation, and scale 
 Nodes outside that scene are not read.
 
 niri refuses a file that is not valid glTF, also when the fault is in a part that niri does not draw.
-It refuses a file that lists an extension under `extensionsRequired`, with one exception, `KHR_materials_unlit`.
+It refuses a file that lists an extension under `extensionsRequired`, with two exceptions: `KHR_materials_unlit`, and `KHR_texture_basisu`, through which a texture names a [compressed picture](#compressed-textures).
 A file that requires an extension for mesh compression, such as Draco or meshopt, is therefore refused.
 An extension that the file lists only under `extensionsUsed` does not stand in the way: niri does not read its data.
 
@@ -126,9 +126,11 @@ The density is per unit of the file, so a file at another scale needs another de
 
 ### Textures
 
-A texture's picture must be a PNG or a JPEG that is stored inside the file.
+A texture's picture must be a PNG, a JPEG, or a KTX2 file of BC7 blocks, and it must be stored inside the file.
+niri decodes a PNG or a JPEG and holds its pixels uncompressed.
+It hands the blocks of a KTX2 file to the GPU as they are: see [Compressed textures](#compressed-textures).
 niri tells the format from the picture's data, not from the type that the file states.
-It refuses the file when a texture that a drawn mesh uses has a picture in another format, has a picture that cannot be decoded, or has no picture of its own, as a texture has whose only picture is given by an extension such as WebP or KTX2.
+It refuses the file when a texture that a drawn mesh uses has a picture in another format, has a picture that cannot be decoded, or has no picture that niri reads, as a texture has whose only picture is given by an extension such as `EXT_texture_webp`.
 A picture that no drawn mesh uses is not looked at.
 
 niri reads only the base color texture of a material.
@@ -142,12 +144,74 @@ niri uses no anisotropic filtering, so a texture on a surface that the view meet
 A picture with 16 bits per channel is reduced to 8 bits.
 niri does not read the EXIF orientation of a JPEG, and it does not read the `KHR_texture_transform` extension.
 
-A texture that is wider or taller than the GPU allows is shrunk in proportion to fit, and niri logs a warning.
+A PNG or JPEG texture that is wider or taller than the GPU allows is shrunk in proportion to fit, and niri logs a warning.
 The limit depends on the GPU, and every GPU with OpenGL ES 3 allows at least 2048 pixels.
 niri refuses a picture that needs more than 512 MiB to decode, which a picture with 8 bits per channel and an alpha channel reaches at about 11,500 × 11,500 pixels.
 
-On a GPU that has only OpenGL ES 2 without the `GL_OES_texture_npot` extension, a texture whose width or height is not a power of two is drawn without mipmaps and does not repeat.
+On a GPU that has only OpenGL ES 2 without the `GL_OES_texture_npot` extension, a PNG or JPEG texture whose width or height is not a power of two is drawn without mipmaps and does not repeat.
 A power of two for both avoids this.
+
+### Compressed textures
+
+A PNG or a JPEG is small in the file and large in memory: niri must unpack it, and a 4096 × 4096 picture then takes 85 MiB on the GPU.
+A GPU can instead draw from blocks of 4 × 4 pixels that stay packed in its memory.
+The same picture in BC7 blocks takes 21 MiB there, and looks nearly the same.
+[Memory](#memory) has the figures.
+
+niri accepts one such form: a KTX2 file whose format is BC7, which KTX2 calls `VK_FORMAT_BC7_SRGB_BLOCK` or `VK_FORMAT_BC7_UNORM_BLOCK`.
+niri reads the colors of both as sRGB, as it does those of a PNG.
+The KTX2 file must hold one flat picture and must not be supercompressed, with Zstandard or otherwise.
+niri names the fault when it refuses a KTX2 file for any of this.
+
+BC7 is the format of desktop GPUs.
+With Mesa, the integrated graphics of AMD and of Intel draw it, the latter from the Ivy Bridge processors of 2012 on.
+niri asks the GPU when it uploads the Scene.
+On a GPU that cannot draw BC7, niri does not unpack the blocks itself: it shows no Scene, and raises the notice `Failed to draw the Scene "…"`, as [Checking a file](#checking-a-file) describes.
+`niri validate` uses no GPU and cannot warn of this.
+A compressed texture also needs OpenGL ES 3.
+
+#### Mip levels
+
+niri cannot make the mipmaps of a compressed texture, so the KTX2 file must bring them as its mip levels.
+niri draws a texture from the levels that its file has.
+A texture without the smaller levels flickers where it is drawn small, as a far wall is while the view moves, and `niri validate` warns of it.
+A compressed texture may have any width and height, and it repeats whatever they are.
+
+A compressed texture that is wider or taller than the GPU allows cannot be shrunk.
+niri draws it from the largest of its mip levels that fits, and logs a warning.
+If no level fits, which is so when the file has no smaller levels, niri shows no Scene and raises the notice.
+
+#### How a texture names a KTX2 file
+
+A texture names a KTX2 picture in one of two places:
+
+- In its `KHR_texture_basisu` extension, as `"extensions": { "KHR_texture_basisu": { "source": 3 } }`, where 3 is the index of the image.
+  The texture may name a PNG or a JPEG in its plain `source` as well, for other programs.
+  niri takes the KTX2 file if it can use it, and the plain picture if it cannot.
+- In its plain `source`, where a PNG would be.
+
+Both are a convention of niri and not standard glTF.
+`KHR_texture_basisu` is the glTF extension for KTX2 pictures, but it allows only Basis Universal data in them, which every program must transcode for its GPU when it loads the file.
+niri has no transcoder, so it takes blocks that are already in the form of the GPU.
+Other glTF programs therefore do not show the compressed textures of a niri Scene, and niri refuses a KTX2 file of Basis Universal data, with a message that says to transcode it.
+Keep the file with the PNG pictures as the one that you edit.
+
+#### Making a KTX2 file
+
+The `ktx` tool of the [KTX-Software](https://github.com/KhronosGroup/KTX-Software) package of Khronos makes such a file from a PNG in two steps.
+The first writes Basis Universal data with all mip levels, and the second transcodes it to BC7:
+
+```sh
+ktx create --format R8G8B8A8_SRGB --encode uastc --generate-mipmap wall.png wall-uastc.ktx2
+ktx transcode --target bc7 wall-uastc.ktx2 wall.ktx2
+```
+
+`ktx info wall.ktx2` then shows `VK_FORMAT_BC7_SRGB_BLOCK`, a `levelCount` above 1, and `KTX_SS_NONE` as the supercompression scheme.
+Do not pass `--zstd` or `--zlib` to either step.
+
+No exporter writes the KTX2 file into the `.glb` for you.
+One way is [glTF Transform](https://gltf-transform.dev/cli): its `uastc` command converts every picture of a `.glb` to Basis Universal data in a `KHR_texture_basisu` extension, and its `copy` command unpacks a `.glb` into a `.gltf` file with the pictures beside it, and packs it again.
+Between the two `copy` runs, transcode each `.ktx2` file in place with `ktx transcode --target bc7`.
 
 ### What niri does not read
 
@@ -242,23 +306,28 @@ If the Scene is meant for own Viewpoints, give every Viewpoint a clear line to e
 
 ## Memory
 
-niri holds a Scene uncompressed.
-The size of the `.glb` file says little about the memory that the Scene takes, since PNG and JPEG are compressed and niri stores every vertex in one fixed form.
+niri holds the geometry of a Scene and its PNG and JPEG textures uncompressed.
+The size of the `.glb` file says little about the memory that such a Scene takes, since PNG and JPEG are compressed and niri stores every vertex in one fixed form.
+A [compressed texture](#compressed-textures) is the exception: it takes in memory what it takes in the file.
 
 - A vertex takes 36 bytes, whatever the file stores for it: 12 for the position, 16 for the color, and 8 for the texture coordinates.
 - An index takes 4 bytes, whatever its type in the file, and a primitive without indices gets one index per vertex.
-- A texture takes its width × its height × 4 bytes, and one third more with its mipmaps.
+- A PNG or JPEG texture takes its width × its height × 4 bytes, and one third more with its mipmaps.
+- A BC7 texture takes its width × its height × 1 byte, and one third more with all its mip levels.
 
-| Texture | Without mipmaps | With mipmaps |
-| --- | --- | --- |
-| 1024 × 1024 | 4 MiB | 5.3 MiB |
-| 2048 × 2048 | 16 MiB | 21.3 MiB |
-| 4096 × 4096 | 64 MiB | 85.3 MiB |
-| 8192 × 8192 | 256 MiB | 341.3 MiB |
+| Texture | PNG or JPEG, without mipmaps | PNG or JPEG, with mipmaps | BC7, with all mip levels |
+| --- | --- | --- | --- |
+| 1024 × 1024 | 4 MiB | 5.3 MiB | 1.3 MiB |
+| 2048 × 2048 | 16 MiB | 21.3 MiB | 5.3 MiB |
+| 4096 × 4096 | 64 MiB | 85.3 MiB | 21.3 MiB |
+| 8192 × 8192 | 256 MiB | 341.3 MiB | 85.3 MiB |
 
-niri holds the Scene twice: once on the GPU, where the textures have their mipmaps, and once in main memory, where they do not.
-On a GPU that shares the main memory, as an integrated GPU does, both come out of the same RAM.
-For such a machine, count 72 bytes per vertex, 8 bytes per index, and for each texture its width × its height × 9.3 bytes.
+niri holds the Scene twice: once on the GPU, and once in main memory, to upload it again when the GPU context is replaced.
+A PNG or JPEG texture has its mipmaps on the GPU and not in main memory.
+A BC7 texture has the mip levels of its file in both.
+On a GPU that shares the main memory, as an integrated GPU does, both copies come out of the same RAM.
+For such a machine, count 72 bytes per vertex, 8 bytes per index, for each PNG or JPEG texture its width × its height × 9.3 bytes, and for each BC7 texture with all its mip levels its width × its height × 2.7 bytes.
+A 4096 × 4096 texture is then 149 MiB as a PNG and 43 MiB as BC7.
 
 What counts is what niri draws:
 
@@ -266,19 +335,21 @@ What counts is what niri draws:
 - A picture is stored once however many meshes and however many glTF textures use it.
   The exception is a picture whose textures have different wrap modes: it is stored once for each combination of wrap modes.
 - A picture that no drawn mesh uses takes no memory.
-- A texture that niri had to shrink for the GPU still takes its full size in main memory.
+- A texture that niri had to shrink for the GPU still takes its full size in main memory, and so does a compressed texture of which the GPU holds only the smaller mip levels.
 
 niri does not make a Scene smaller.
 It draws every triangle of the file each time it draws the Scene, with no levels of detail and no culling, and it uploads every texture at its full size up to the GPU's limit.
+It does not compress a texture: a PNG stays uncompressed in memory.
 The budget of triangles and of texture sizes is the author's to keep.
 `niri validate` warns when the Scene takes more than the [`memory-limit-mib`](./Configuration:-Miscellaneous.md#scene) of the config, which is 1024 MiB by default.
 It counts both copies, and every texture at the size that the file gives it, also where the GPU holds a shrunk one.
+It counts a compressed texture at the bytes of its blocks.
 niri draws the Scene again only while the view moves, so a heavy Scene costs time during a workspace switch and none at rest.
 
 ## Checking a file
 
 To check a file, name it in the config and run `niri validate`.
-It reads the file as niri does, decoding every texture, and prints a warning for each thing that is wrong.
+It reads the file as niri does, decoding every PNG and JPEG texture, and prints a warning for each thing that is wrong.
 A running niri is not needed, and nothing changes on screen.
 
 | Warning | Meaning |
@@ -290,6 +361,7 @@ A running niri is not needed, and nothing changes on screen.
 | `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, the camera, or the fault. |
 | `Scene "…" has no Viewpoint named "…", which the scene section lists, …` | The `scene` section of the config lists a name that the file does not contain. The rest of the line gives the names that it does contain. |
 | `Scene "…" has no Viewpoint named "…", which the workspace "…" names, …` | A named workspace of the config has an own Viewpoint that the file does not contain. |
+| `Scene "…" has … compressed texture(s) without all mip levels, …` | KTX2 pictures of the file lack some of their [mip levels](#mip-levels). niri shows the Scene, and those textures flicker where they are drawn small. |
 | `Scene "…" takes about … MiB of memory, which is more than the memory-limit-mib of …` | The Scene is over the limit of the config. niri shows it all the same. The rest of the line gives the size of each [copy](#memory). |
 
 With no such warning, the file loads, and `niri validate` ends with `config is valid`.
@@ -305,7 +377,7 @@ When niri runs as a systemd service, the log is in the journal: `journalctl -ef 
 
 A file that loads can still fail on the GPU, which `niri validate` does not use.
 niri then shows the notice `Failed to draw the Scene "…"` and keeps the workspace backgrounds.
-Its log has the line `Scene "…" cannot be uploaded to the GPU`, and before it the line `error uploading the Scene: …` with the reason, for example a GPU with only OpenGL ES 2 that has no 32-bit indices.
+Its log has the line `Scene "…" cannot be uploaded to the GPU`, and before it the line `error uploading the Scene: …` with the reason, for example a GPU that cannot draw the BC7 blocks of a [compressed texture](#compressed-textures), or a GPU with only OpenGL ES 2 that has no 32-bit indices.
 
 When a Scene loads and looks wrong, check these causes first:
 
