@@ -1,8 +1,9 @@
 //! The Scene: a 3D world behind the workspaces.
 //!
 //! [`reader`] turns the bytes of a Scene file into meshes and Viewpoints, and knows nothing about
-//! GL. [`render`] uploads what the reader produced and draws it. [`example`] generates the example
-//! Scene.
+//! GL. Neither does [`path`], which gives each workspace position its Viewpoint and moves the
+//! camera between them. [`render`] uploads what the reader produced and draws it. [`example`]
+//! generates the example Scene.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use anyhow::Context as _;
 
 pub mod example;
 pub mod loader;
+pub mod path;
 pub mod reader;
 pub mod render;
 

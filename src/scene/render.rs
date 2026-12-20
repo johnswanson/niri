@@ -26,6 +26,7 @@ use smithay::backend::renderer::{ContextId, Offscreen as _, Renderer as _};
 use smithay::gpu_span_location;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, Size, Transform};
 
+pub use super::path::Camera;
 use super::reader::{self, Vertex, Viewpoint};
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
@@ -36,26 +37,6 @@ const SAMPLES: i32 = 4;
 /// The distances of the near and far clipping planes from the camera, in the units of the Scene.
 const Z_NEAR: f32 = 0.1;
 const Z_FAR: f32 = 1000.;
-
-/// Where a Scene is seen from.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Camera {
-    pub position: Vec3,
-    /// The direction in which the camera looks. It need not be a unit vector.
-    pub direction: Vec3,
-    /// The vertical field of view in radians.
-    pub fov_y: f32,
-}
-
-impl From<&Viewpoint> for Camera {
-    fn from(viewpoint: &Viewpoint) -> Self {
-        Self {
-            position: viewpoint.position,
-            direction: viewpoint.direction,
-            fov_y: viewpoint.fov_y,
-        }
-    }
-}
 
 impl Camera {
     /// The matrix that takes a point of the Scene to clip coordinates, for a target whose width
