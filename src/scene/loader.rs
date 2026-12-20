@@ -1,7 +1,11 @@
 //! Reads Scene files on a thread of their own, so that niri does not wait for them.
 
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
+
+use anyhow::anyhow;
 
 use calloop::channel::{Channel, Sender};
 
@@ -10,8 +14,9 @@ use super::{reader, SceneFile};
 /// Starts the loads of Scene files and tells which results are still wanted.
 ///
 /// Each load reads and parses one file on its own thread and sends a [`Loaded`] through the
-/// channel that [`Loader::new`] returns. Nothing waits for these threads: a thread whose result is
-/// no longer wanted runs to its end, and its result is dropped.
+/// channel that [`Loader::new`] returns. Every load that starts sends one, also when its thread
+/// cannot be started or panics: the result is then an error. Nothing waits for these threads: a
+/// thread whose result is no longer wanted runs to its end, and its result is dropped.
 #[derive(Debug)]
 pub struct Loader {
     /// The file that was last asked for.
@@ -23,7 +28,11 @@ pub struct Loader {
     /// How many loads have started and have not delivered their result.
     running: usize,
     to_niri: Sender<Loaded>,
+    /// Reads a Scene file.
+    read: Reader,
 }
+
+type Reader = fn(&Path) -> anyhow::Result<reader::Scene>;
 
 /// The result of one load.
 #[derive(Debug)]
@@ -47,6 +56,10 @@ pub enum Request {
 impl Loader {
     /// Returns the loader, and the channel through which the results arrive.
     pub fn new() -> (Self, Channel<Loaded>) {
+        Self::with_reader(super::read_file)
+    }
+
+    fn with_reader(read: Reader) -> (Self, Channel<Loaded>) {
         let (to_niri, from_loads) = calloop::channel::channel();
         let loader = Self {
             file: None,
@@ -54,6 +67,7 @@ impl Loader {
             awaited: false,
             running: 0,
             to_niri,
+            read,
         };
         (loader, from_loads)
     }
@@ -76,23 +90,27 @@ impl Loader {
         };
 
         let load = self.wanted;
-        let path = path.to_owned();
+        let read = self.read;
         let to_niri = self.to_niri.clone();
-        let res = thread::Builder::new()
-            .name("Scene Loader".to_owned())
-            .spawn(move || {
-                let result = super::read_file(&path);
+        let res = thread::Builder::new().name("Scene Loader".to_owned()).spawn({
+            let path = path.to_owned();
+            move || {
+                // A panic must not end the thread without a result, for which niri would wait
+                // without end.
+                let result = panic::catch_unwind(AssertUnwindSafe(|| read(&path)))
+                    .unwrap_or_else(|panic| Err(anyhow!("the reader panicked: {}", text(&*panic))));
                 // The receiver is gone when niri is shutting down.
                 let _ = to_niri.send(Loaded { load, path, result });
-            });
-        match res {
-            Ok(_) => {
-                self.running += 1;
-                self.awaited = true;
             }
-            // No result will arrive, and the file is not tried again until it changes.
-            Err(err) => warn!("error spawning the Scene loader thread: {err:?}"),
+        });
+        if let Err(err) = res {
+            // The file is not tried again until it changes.
+            let result = Err(anyhow!("error spawning the Scene loader thread: {err}"));
+            let path = path.to_owned();
+            let _ = self.to_niri.send(Loaded { load, path, result });
         }
+        self.running += 1;
+        self.awaited = true;
         Request::Started
     }
 
@@ -118,5 +136,47 @@ impl Loader {
     /// Whether a load has started and has not delivered its result, wanted or not.
     pub fn is_loading(&self) -> bool {
         self.running > 0
+    }
+}
+
+/// Returns the message of a panic.
+fn text(panic: &(dyn Any + Send)) -> &str {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or(panic.downcast_ref::<&str>().copied())
+        .unwrap_or("no message")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::TryRecvError;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_load_whose_reader_panics_ends_in_an_error() {
+        let (mut loader, results) = Loader::with_reader(|_| panic!("the reader broke"));
+        let path = Path::new("/nowhere/hall.glb");
+
+        assert_eq!(loader.request(Some(path)), Request::Started);
+        assert!(loader.awaits_result());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let loaded = loop {
+            match results.try_recv() {
+                Ok(loaded) => break loaded,
+                Err(TryRecvError::Empty) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(1))
+                }
+                Err(err) => panic!("the load sent no result: {err}"),
+            }
+        };
+
+        let (loaded_path, result) = loader.finish(loaded).unwrap();
+        assert_eq!(loaded_path, path);
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "the reader panicked: the reader broke");
+        assert!(!loader.awaits_result());
+        assert!(!loader.is_loading());
     }
 }
