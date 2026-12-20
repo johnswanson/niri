@@ -27,6 +27,7 @@ fn effect(glass: bool) -> BackgroundEffectRule {
         glass: glass.then_some(true),
         noise: Some(FloatOrInt(0.)),
         saturation: Some(FloatOrInt(1.)),
+        ..Default::default()
     }
 }
 

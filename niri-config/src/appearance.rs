@@ -1162,6 +1162,18 @@ pub struct BackgroundEffectRule {
     pub saturation: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
     pub glass: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub refraction: Option<FloatOrInt<0, 200>>,
+    #[knuffel(child, unwrap(argument))]
+    pub edge_width: Option<FloatOrInt<0, 200>>,
+    #[knuffel(child, unwrap(argument))]
+    pub chromatic_aberration: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub frost: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub tint: Option<FloatOrInt<0, 1>>,
 }
 
 /// Resolved background effect rule.
@@ -1189,6 +1201,35 @@ pub struct BackgroundEffect {
     ///
     /// `None` and `Some(false)` mean no glass.
     pub glass: Option<bool>,
+
+    pub glass_overrides: GlassOverrides,
+}
+
+/// Glass options set for one surface; `None` falls back to the `glass {}` section.
+///
+/// The light angle is global and cannot be overridden.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct GlassOverrides {
+    pub refraction: Option<f64>,
+    pub edge_width: Option<f64>,
+    pub chromatic_aberration: Option<f64>,
+    pub rim: Option<f64>,
+    pub frost: Option<f64>,
+    pub tint: Option<f64>,
+}
+
+impl Glass {
+    /// Returns these amounts with each option that `overrides` sets replaced.
+    pub fn with_overrides(mut self, overrides: &GlassOverrides) -> Self {
+        let o = overrides;
+        self.refraction = o.refraction.unwrap_or(self.refraction);
+        self.edge_width = o.edge_width.unwrap_or(self.edge_width);
+        self.chromatic_aberration = o.chromatic_aberration.unwrap_or(self.chromatic_aberration);
+        self.rim = o.rim.unwrap_or(self.rim);
+        self.frost = o.frost.unwrap_or(self.frost);
+        self.tint = o.tint.unwrap_or(self.tint);
+        self
+    }
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
@@ -1201,6 +1242,24 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.saturation {
             self.saturation = Some(x.0);
+        }
+
+        let o = &mut self.glass_overrides;
+        let fields = [
+            (&mut o.refraction, part.refraction.map(|x| x.0)),
+            (&mut o.edge_width, part.edge_width.map(|x| x.0)),
+            (
+                &mut o.chromatic_aberration,
+                part.chromatic_aberration.map(|x| x.0),
+            ),
+            (&mut o.rim, part.rim.map(|x| x.0)),
+            (&mut o.frost, part.frost.map(|x| x.0)),
+            (&mut o.tint, part.tint.map(|x| x.0)),
+        ];
+        for (field, value) in fields {
+            if value.is_some() {
+                *field = value;
+            }
         }
     }
 }
@@ -1486,6 +1545,212 @@ mod tests {
         assert_eq!(resolve(&rules[..2]), Some(true));
         // A later `glass false` turns it off.
         assert_eq!(resolve(rules), Some(false));
+    }
+
+    #[test]
+    fn rules_override_glass_options_later_over_earlier_option_by_option() {
+        let config = Config::parse_mem(
+            r##"
+            window-rule {
+                background-effect {
+                    glass true
+                    refraction 10
+                    edge-width 12
+                    chromatic-aberration 0.1
+                    rim 0.2
+                    frost 0.3
+                    tint 0.4
+                }
+            }
+            window-rule {
+                background-effect {
+                    refraction 50
+                    frost 0.9
+                }
+            }
+            window-rule {
+                background-effect { tint 0; }
+            }
+            "##,
+        )
+        .unwrap();
+
+        let mut effect = BackgroundEffect::default();
+        for rule in &config.window_rules {
+            effect.merge_with(&rule.background_effect);
+        }
+        assert_debug_snapshot!(effect.glass_overrides, @"
+        GlassOverrides {
+            refraction: Some(
+                50.0,
+            ),
+            edge_width: Some(
+                12.0,
+            ),
+            chromatic_aberration: Some(
+                0.1,
+            ),
+            rim: Some(
+                0.2,
+            ),
+            frost: Some(
+                0.9,
+            ),
+            tint: Some(
+                0.0,
+            ),
+        }
+        ");
+    }
+
+    #[test]
+    fn layer_rules_and_popups_override_glass_options() {
+        let config = Config::parse_mem(
+            r##"
+            layer-rule {
+                background-effect { glass true; frost 0.1; rim 0.5; }
+                popups {
+                    background-effect { edge-width 40; }
+                }
+            }
+            layer-rule {
+                background-effect { rim 0; chromatic-aberration 1; }
+            }
+            window-rule {
+                popups {
+                    background-effect { refraction 60; tint 0.2; }
+                }
+            }
+            window-rule {
+                popups {
+                    background-effect { tint 0.5; }
+                }
+            }
+            "##,
+        )
+        .unwrap();
+
+        let mut layer = BackgroundEffect::default();
+        let mut layer_popups = crate::ResolvedPopupsRules::default();
+        for rule in &config.layer_rules {
+            layer.merge_with(&rule.background_effect);
+            layer_popups.merge_with(&rule.popups);
+        }
+        assert_debug_snapshot!(layer.glass_overrides, @"
+        GlassOverrides {
+            refraction: None,
+            edge_width: None,
+            chromatic_aberration: Some(
+                1.0,
+            ),
+            rim: Some(
+                0.0,
+            ),
+            frost: Some(
+                0.1,
+            ),
+            tint: None,
+        }
+        ");
+        assert_debug_snapshot!(layer_popups.background_effect.glass_overrides, @"
+        GlassOverrides {
+            refraction: None,
+            edge_width: Some(
+                40.0,
+            ),
+            chromatic_aberration: None,
+            rim: None,
+            frost: None,
+            tint: None,
+        }
+        ");
+
+        let mut window_popups = crate::ResolvedPopupsRules::default();
+        for rule in &config.window_rules {
+            window_popups.merge_with(&rule.popups);
+        }
+        assert_debug_snapshot!(window_popups.background_effect.glass_overrides, @"
+        GlassOverrides {
+            refraction: Some(
+                60.0,
+            ),
+            edge_width: None,
+            chromatic_aberration: None,
+            rim: None,
+            frost: None,
+            tint: Some(
+                0.5,
+            ),
+        }
+        ");
+    }
+
+    #[test]
+    fn an_option_that_no_rule_overrides_falls_back_to_the_glass_section() {
+        let config = Config::parse_mem(
+            r##"
+            glass { frost 0.5; tint 0.2; }
+            window-rule {
+                background-effect { glass true; tint 0.6; refraction 40; }
+            }
+            "##,
+        )
+        .unwrap();
+
+        let mut effect = BackgroundEffect::default();
+        effect.merge_with(&config.window_rules[0].background_effect);
+        let glass = config.glass.with_overrides(&effect.glass_overrides);
+        // tint and refraction from the rule, frost from `glass {}`, the rest built-in defaults.
+        assert_debug_snapshot!(glass, @"
+        Glass {
+            off: false,
+            refraction: 40.0,
+            edge_width: 26.0,
+            chromatic_aberration: 0.35,
+            rim: 0.7,
+            frost: 0.5,
+            tint: 0.6,
+            light_angle: 315.0,
+        }
+        ");
+    }
+
+    #[test]
+    fn light_angle_in_a_background_effect_is_an_error() {
+        assert_snapshot!(
+            glass_error("window-rule { background-effect { light-angle 90; }; }"),
+            @"
+        errors: [  × unexpected node `light-angle`
+        ]
+        "
+        );
+        assert_snapshot!(
+            glass_error("drawer { background-effect { light-angle 90; }; }"),
+            @"
+        errors: [  × unexpected node `light-angle`
+        ]
+        "
+        );
+    }
+
+    #[test]
+    fn glass_overrides_reject_values_out_of_range() {
+        assert_snapshot!(
+            glass_error("window-rule { background-effect { refraction 201; }; }"),
+            @"
+        errors: [  × value must be between 0 and 200
+          ╰─▶ value must be between 0 and 200
+        ]
+        "
+        );
+        assert_snapshot!(
+            glass_error("layer-rule { background-effect { frost 1.1; }; }"),
+            @"
+        errors: [  × value must be between 0 and 1
+          ╰─▶ value must be between 0 and 1
+        ]
+        "
+        );
     }
 
     #[test]

@@ -179,6 +179,56 @@ mod tests {
     }
 
     #[test]
+    fn background_effect_overrides_glass_options_and_a_later_part_merges_option_by_option() {
+        let mut merged = do_parse(
+            r#"
+            drawer {
+                background-effect {
+                    glass true
+                    refraction 10
+                    edge-width 12
+                    chromatic-aberration 0.1
+                    rim 0.2
+                    frost 0.3
+                    tint 0.4
+                }
+            }
+            "#,
+        );
+        merged.merge_with(&DrawerPart {
+            background_effect: BackgroundEffectRule {
+                frost: Some(FloatOrInt(1.)),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(merged.background_effect.glass, Some(true));
+        assert_debug_snapshot!(merged.background_effect.glass_overrides, @"
+        GlassOverrides {
+            refraction: Some(
+                10.0,
+            ),
+            edge_width: Some(
+                12.0,
+            ),
+            chromatic_aberration: Some(
+                0.1,
+            ),
+            rim: Some(
+                0.2,
+            ),
+            frost: Some(
+                1.0,
+            ),
+            tint: Some(
+                0.4,
+            ),
+        }
+        ");
+    }
+
+    #[test]
     fn parse_absent() {
         assert_debug_snapshot!(do_parse(""), @"
         Drawer {
@@ -197,6 +247,14 @@ mod tests {
                 noise: None,
                 saturation: None,
                 glass: None,
+                glass_overrides: GlassOverrides {
+                    refraction: None,
+                    edge_width: None,
+                    chromatic_aberration: None,
+                    rim: None,
+                    frost: None,
+                    tint: None,
+                },
             },
             shadow: Shadow {
                 on: false,
@@ -364,6 +422,14 @@ mod tests {
                     2.0,
                 ),
                 glass: None,
+                glass_overrides: GlassOverrides {
+                    refraction: None,
+                    edge_width: None,
+                    chromatic_aberration: None,
+                    rim: None,
+                    frost: None,
+                    tint: None,
+                },
             },
             shadow: Shadow {
                 on: false,
