@@ -9,6 +9,8 @@ use niri::layout::{
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
+use niri::scene::render::{Camera, LoadedScene, SceneTarget};
+use niri::scene::{example, reader};
 use niri_config::{Color, OutputName, PresetSize};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
@@ -31,6 +33,8 @@ pub struct Layout {
     start_time: Duration,
     steps: HashMap<Duration, DynStepFn>,
     draw_backgrounds: bool,
+    /// The Scene that is drawn behind the workspaces, and what the output last drew of it.
+    scene: Option<(LoadedScene, SceneTarget)>,
 }
 
 /// Makes an opaque image with stripes of two colors, `period` pixels apart.
@@ -108,6 +112,7 @@ impl Layout {
             start_time,
             steps: HashMap::new(),
             draw_backgrounds: false,
+            scene: None,
         }
     }
 
@@ -139,6 +144,18 @@ impl Layout {
         // It moves on to the third position in the middle of a crossfade.
         rv.add_step(3500, |l| l.layout.move_workspace_down());
         rv.add_step(3650, |l| l.layout.move_workspace_down());
+
+        rv
+    }
+
+    /// The example hall behind a workspace with one window, seen from its first Viewpoint.
+    pub fn scene(args: Args) -> Self {
+        let mut rv = Self::new(args);
+
+        let hall = reader::read(&example::hall()).unwrap();
+        rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
+
+        rv.add_window(TestWindow::freeform(0), Some(PresetSize::Proportion(0.3)));
 
         rv
     }
@@ -350,7 +367,7 @@ impl TestCase for Layout {
     fn render(
         &mut self,
         renderer: &mut GlesRenderer,
-        _size: Size<i32, Physical>,
+        size: Size<i32, Physical>,
     ) -> Vec<Box<dyn RenderElement<GlesRenderer>>> {
         self.layout.update_render_elements(Some(&self.output));
 
@@ -380,6 +397,17 @@ impl TestCase for Layout {
                     let elem = RelocateRenderElement::from_element(elem, loc, Relocate::Relative);
                     rv.push(Box::new(elem) as _);
                 });
+            }
+        }
+
+        // The Scene is behind everything, fixed to the screen.
+        if let Some((scene, target)) = &self.scene {
+            if let Some(viewpoint) = scene.viewpoints().first() {
+                let scale = self.output.current_scale().fractional_scale();
+                let camera = Camera::from(viewpoint);
+                if let Some(elem) = target.render(renderer, scene, camera, size, scale.into()) {
+                    rv.push(Box::new(elem) as _);
+                }
             }
         }
 
