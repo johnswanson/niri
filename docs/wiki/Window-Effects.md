@@ -3,7 +3,7 @@
 <sup>Since: 26.04</sup>
 
 You can apply background effects to windows and layer-shell surfaces.
-These include blur, xray, saturation, and noise.
+These include blur, xray, saturation, noise, and glass.
 They can be enabled in the `background-effect {}` section of [window](./Configuration:-Window-Rules.md#background-effect) or [layer](./Configuration:-Layer-Rules.md#background-effect) rules.
 
 ![Screenshot with blur](./img/blur.png)
@@ -75,6 +75,40 @@ Keep in mind that non-xray blur and other non-xray effects are more expensive as
 >
 > - They disappear during window open/close animations and while dragging a tiled window.
 > Fixing this requires a refactor to the niri rendering code to defer offscreen rendering, and possibly other refactors.
+
+### Glass
+
+Glass draws blur behind a surface and, inside the surface's rounded rectangle, makes it look like a sheet of glass:
+
+- the backdrop bends inward in a band along the edge, so that what lies just beyond the edge shows inside it;
+- a thin rim highlight is lit from the top-left and from the opposite side;
+- red and blue split slightly in the bend;
+- frost mixes the sharp backdrop with the blurred one;
+- a tint mixes the result slightly toward white.
+
+Turn it on with `glass true` in a `background-effect {}` block.
+For now, glass needs `xray true` as well: a surface with `glass true` and without `xray true` gets plain blur.
+
+```kdl
+window-rule {
+    match app-id="^Alacritty$"
+
+    background-effect {
+        glass true
+        xray true
+    }
+}
+```
+
+`glass true` turns blur on for the surface, so you do not need `blur true` too.
+A later rule with `glass false` turns glass off again.
+
+Glass follows the window's [`geometry-corner-radius`](./Configuration:-Window-Rules.md#geometry-corner-radius).
+It uses the passes, offset, saturation and noise of the [`blur {}` config section](./Configuration:-Miscellaneous.md#blur).
+The bend and the width of its band are in logical pixels, so in the overview they shrink with the window.
+
+The amounts of glass cannot be set yet.
+They are: refraction (how far the backdrop bends at the very edge) 28 px, edge width (the width of the band in which it bends) 26 px, chromatic aberration 0.35, rim 0.7, frost 0.3, and tint 0.08.
 
 ### Implementation notes
 
