@@ -61,6 +61,9 @@ If you have an animated wallpaper, xray will still have to recompute blur every 
 Xray does not see the images of [`workspace-backgrounds`](./Configuration:-Miscellaneous.md#workspace-backgrounds): it shows the workspace background color in their place.
 Set `xray false` to show such an image through a translucent surface.
 
+Xray does not see the [Scene](./Configuration:-Miscellaneous.md#scene) either: it shows the workspace background color in its place.
+Set `xray false` to show the Scene through a translucent surface.
+
 #### Non-xray effects (experimental)
 
 You can disable xray with `xray false` background effect window rule.

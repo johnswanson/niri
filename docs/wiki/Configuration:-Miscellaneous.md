@@ -222,6 +222,9 @@ While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#w
 niri draws the Scene's triangles with their vertex colors and without lights, so the file must hold its lighting baked into the colors.
 The Scene is drawn again only when its view changes, so a still Scene costs no GPU time.
 
+Windows and layer-shell surfaces with a [background effect](./Window-Effects.md#xray) such as blur see the workspace background color, not the Scene, while xray is on (the default for these effects).
+Set `xray false` in the `background-effect` rule to show the Scene through a translucent surface: a blurred window then shows the blurred Scene.
+
 Niri reads the file in the background, so neither startup nor a config reload waits for it.
 Until the Scene is ready, niri shows the workspace background images and the background color.
 The Scene then fades in with the [`workspace-background-crossfade`](./Configuration:-Animations.md#workspace-background-crossfade) animation, and appears at once when that animation is off.
