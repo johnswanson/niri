@@ -424,6 +424,19 @@ impl SceneTarget {
         size: Size<i32, Physical>,
         scale: Scale<f64>,
     ) -> Option<PrimaryGpuTextureRenderElement> {
+        self.render_with_alpha(renderer, scene, camera, size, scale, 1.)
+    }
+
+    /// Does what [`SceneTarget::render`] does, and gives the element the opacity `alpha`.
+    pub fn render_with_alpha(
+        &self,
+        renderer: &mut GlesRenderer,
+        scene: &LoadedScene,
+        camera: Camera,
+        size: Size<i32, Physical>,
+        scale: Scale<f64>,
+        alpha: f32,
+    ) -> Option<PrimaryGpuTextureRenderElement> {
         let _span = tracy_client::span!("SceneTarget::render");
 
         if size.w <= 0 || size.h <= 0 {
@@ -501,7 +514,7 @@ impl SceneTarget {
             TextureRenderElement::from_texture_buffer(
                 buffer,
                 (0., 0.),
-                1.,
+                alpha,
                 None,
                 None,
                 Kind::Unspecified,
