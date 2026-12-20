@@ -27,6 +27,8 @@ use crate::render_helpers::solid_color::SolidColorRenderElement;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
 use crate::rubber_band::RubberBand;
+use crate::scene::path::{Camera, CameraError};
+use crate::scene::reader::Viewpoint;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
     output_size, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
@@ -1490,6 +1492,23 @@ impl<W: LayoutElement> Monitor<W> {
     /// all move it, also below zero and past the last workspace.
     pub fn camera_place(&self) -> f64 {
         self.workspace_render_idx()
+    }
+
+    /// Returns this monitor's camera in a Scene that has the given Viewpoints.
+    ///
+    /// There is no camera when the config lists a Viewpoint name that the Scene does not contain,
+    /// also while no workspace is at a position that has the name.
+    pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
+        let names = &self.options.scene_viewpoints;
+        if let Some(name) = scene::path::unknown_viewpoint(viewpoints, names) {
+            return Err(CameraError::UnknownViewpoint(name.to_owned()));
+        }
+
+        scene::path::camera(
+            viewpoints,
+            |position| self.viewpoint_at(position),
+            self.camera_place(),
+        )
     }
 
     pub fn workspace_render_idx(&self) -> f64 {

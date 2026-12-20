@@ -184,7 +184,8 @@ use crate::render_helpers::{
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
 use crate::scene::loader::{Loaded, Loader, Request};
-use crate::scene::render::{Camera, LoadedScene, SceneTarget};
+use crate::scene::path::CameraError;
+use crate::scene::render::{LoadedScene, SceneTarget};
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
@@ -470,6 +471,8 @@ pub struct Niri {
     scene_loader: Loader,
     /// The fade-in of `scene` over the Positional backgrounds, from 0 to 1.
     scene_fade: Option<Animation>,
+    /// Why the last frame had no camera for the Scene, if it had none.
+    scene_camera_error: RefCell<Option<CameraError>>,
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
     #[cfg(feature = "dbus")]
@@ -3194,6 +3197,7 @@ impl Niri {
             scene: None,
             scene_loader,
             scene_fade: None,
+            scene_camera_error: RefCell::new(None),
             hotkey_overlay,
             exit_confirm_dialog,
             #[cfg(feature = "dbus")]
@@ -5451,8 +5455,21 @@ impl Niri {
         };
         let state = self.output_state.get(output)?;
 
-        // The view of every workspace position is the first Viewpoint of the file.
-        let camera = Camera::from(scene.viewpoints().first()?);
+        let mon = self.layout.monitor_for_output(output)?;
+        let camera = match mon.scene_camera(scene.viewpoints()) {
+            Ok(camera) => {
+                self.scene_camera_error.take();
+                camera
+            }
+            Err(err) => {
+                // Warn once, not on every frame.
+                let warned = self.scene_camera_error.replace(Some(err.clone()));
+                if warned.as_ref() != Some(&err) {
+                    warn!("the Scene is not shown: {err}");
+                }
+                return None;
+            }
+        };
 
         let size = output.current_mode()?.size;
         let size = output.current_transform().transform_size(size);

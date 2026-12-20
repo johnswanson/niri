@@ -631,27 +631,180 @@ fn drawing_the_scene_leaves_the_gl_state_as_it_was() {
         .unwrap();
 }
 
-#[test]
-fn scene_stays_fixed_to_the_screen_during_a_workspace_switch() {
-    let dir = TempDir::new("scene-switch");
-    let hall = write_hall(&dir);
-    let mut config = config(&dir, Some(&hall));
+/// A Scene of three walls in a row along the X axis, each of one color, and a Viewpoint in front
+/// of each, in the file in this order: `red` at x = 0, `blue` at x = 100, `green` at x = 50.
+fn three_walls() -> Scene {
+    let wall = |x: f32, color| rectangle([x - 4., x + 4.], [-2., 2.], -2., color);
+    let in_front = |name: &str, x: f32| Viewpoint {
+        name: name.to_owned(),
+        position: Vec3::new(x, 0., 0.),
+        ..viewpoint()
+    };
+    Scene {
+        meshes: vec![
+            wall(0., [1., 0., 0.]),
+            wall(100., [0., 0., 1.]),
+            wall(50., [0., 1., 0.]),
+        ],
+        textures: Vec::new(),
+        viewpoints: vec![
+            in_front("red", 0.),
+            in_front("blue", 100.),
+            in_front("green", 50.),
+        ],
+    }
+}
+
+/// Sets up a 400 × 200 output with three workspace positions that shows the three walls, with the
+/// given list of Viewpoint names in the config and a workspace switch that takes one second at a
+/// constant speed.
+fn set_up_with_viewpoints(viewpoints: &[&str]) -> Fixture {
+    let mut f = set_up(config_with_viewpoints(viewpoints), (400, 200));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f
+}
+
+fn config_with_viewpoints(viewpoints: &[&str]) -> Config {
+    let mut config = base_config();
+    // A third workspace position.
+    config.workspaces.push(niri_config::Workspace {
+        name: WorkspaceName("b".to_owned()),
+        open_on_output: vec![],
+        layout: None,
+        background_image: None,
+    });
+    config.scene.viewpoints = viewpoints.iter().map(|name| name.to_string()).collect();
     config.animations.workspace_switch.0.kind = Kind::Easing(EasingParams {
         duration_ms: 1000,
         curve: Curve::Linear,
     });
-    let mut f = set_up(config, (640, 360));
-    let at_rest = samples(&render(&mut f));
+    config
+}
 
+/// The color in the middle of a 400 × 200 output.
+fn middle(f: &mut Fixture, output: u8) -> [u8; 4] {
+    render_output(f, output).at(200, 100)
+}
+
+/// Starts a switch to the workspace at `idx` at time zero and advances to `msec` after it.
+fn switch_workspace_and_wait(f: &mut Fixture, idx: usize, msec: u64) {
     let niri = f.niri();
     set_time(niri, Duration::ZERO);
-    niri.layout.switch_workspace(1, true);
-    set_time(niri, Duration::from_millis(500));
+    niri.layout.switch_workspace(idx, true);
+    set_time(niri, Duration::from_millis(msec));
     niri.advance_animations();
-    assert!(f.niri().layout.are_animations_ongoing(None));
+}
 
-    let half_way = samples(&render(&mut f));
-    assert!(half_way == at_rest, "the Scene moved with the workspaces");
+#[test]
+fn each_position_looks_from_the_viewpoint_that_the_list_gives_it() {
+    let mut f = set_up_with_viewpoints(&["blue", "red"]);
+    assert_color(middle(&mut f, 1), BLUE);
+
+    f.niri().layout.switch_workspace(1, true);
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), RED);
+
+    // The list is shorter than the three positions, and starts again.
+    f.niri().layout.switch_workspace(2, true);
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), BLUE);
+}
+
+#[test]
+fn without_a_list_the_positions_take_the_viewpoints_in_the_order_of_the_file() {
+    let mut f = set_up_with_viewpoints(&[]);
+    assert_color(middle(&mut f, 1), RED);
+
+    f.niri().layout.switch_workspace(1, true);
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), BLUE);
+
+    f.niri().layout.switch_workspace(2, true);
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), GREEN);
+}
+
+#[test]
+fn the_view_travels_between_viewpoints_during_a_workspace_switch() {
+    let mut f = set_up_with_viewpoints(&["red", "blue"]);
+    assert_color(middle(&mut f, 1), RED);
+    let draws_at_rest = draw_count(&mut f);
+
+    // Halfway through the switch the view is halfway between the two Viewpoints, in front of
+    // the green wall.
+    switch_workspace_and_wait(&mut f, 1, 500);
+    assert!(f.niri().layout.are_animations_ongoing(None));
+    assert_color(middle(&mut f, 1), GREEN);
+    assert_eq!(draw_count(&mut f), draws_at_rest + 1);
+
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), BLUE);
+}
+
+#[test]
+fn a_switch_across_two_workspaces_passes_the_viewpoint_in_between() {
+    let mut f = set_up_with_viewpoints(&["red", "blue", "green"]);
+    assert_color(middle(&mut f, 1), RED);
+
+    // Halfway from the first position to the third is the second position.
+    switch_workspace_and_wait(&mut f, 2, 500);
+    assert!(f.niri().layout.are_animations_ongoing(None));
+    assert_color(middle(&mut f, 1), BLUE);
+
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), GREEN);
+}
+
+#[test]
+fn each_output_has_its_own_view() {
+    let mut f = set_up_with_viewpoints(&["red", "blue"]);
+    f.add_output(2, (400, 200));
+
+    let first = f.niri_output(1);
+    let niri = f.niri();
+    niri.layout.focus_output(&first);
+    niri.layout.switch_workspace(1, true);
+    f.niri_complete_animations();
+
+    assert_color(middle(&mut f, 1), BLUE);
+    assert_color(middle(&mut f, 2), RED);
+}
+
+#[test]
+fn viewpoint_name_that_the_scene_does_not_contain_hides_the_scene() {
+    // The name is that of the fourth position. No workspace is there, and the camera path at the
+    // first position does not reach that far.
+    let mut f = set_up_with_viewpoints(&["red", "blue", "red", "crypt", "red", "red"]);
+    assert_color(middle(&mut f, 1), GRAY);
+
+    // With the name removed, the Scene is shown.
+    let config = config_with_viewpoints(&["red", "blue", "red"]);
+    f.niri_state().reload_config(Ok(config));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    assert_color(middle(&mut f, 1), RED);
+}
+
+#[test]
+fn config_reload_applies_a_changed_list_without_reading_the_file_again() {
+    let dir = TempDir::new("scene-reload-viewpoints");
+    let hall = write_hall(&dir);
+    let config_with_viewpoint = |name: &str| {
+        let mut config = config(&dir, Some(&hall));
+        config.scene.viewpoints = vec![name.to_owned()];
+        config
+    };
+    let mut f = set_up(config_with_viewpoint("entrance"), (640, 360));
+    let before = samples(&render(&mut f));
+    let scene = f.niri().scene.clone().unwrap();
+
+    reload_without_waiting(&mut f, config_with_viewpoint("apse"));
+
+    assert!(!f.niri().is_scene_loading());
+    assert!(Rc::ptr_eq(&scene, f.niri().scene.as_ref().unwrap()));
+    assert!(
+        samples(&render(&mut f)) != before,
+        "the view did not change"
+    );
 }
 
 #[test]
