@@ -84,6 +84,12 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 43. As a niri developer, I want the example generated and not stored as a binary, so that the repo stays small and the example can change with the renderer.
 44. As a niri developer, I want the example to be the Scene of the visual tests, so that the thing I check by eye is the thing a user sets up.
 
+### Fog
+
+45. As a niri user, I want to set a fog color and a fog density, so that a deep Scene reads as deep and its far edge is hidden.
+46. As a niri user, I want a config reload that changes only the fog to apply without loading the file again, so that I can tune the fog while I look at it.
+47. As a Scene author, I want the wiki page to say what fog does to the look of my file, so that I know that a user's fog can hide what is far and can stand in for a sky.
+
 ## Implementation Decisions
 
 ### General
@@ -120,10 +126,14 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 ### Rendering
 
 - The Scene is drawn once per output into an offscreen target with a depth buffer, and the result is placed behind all workspaces, fixed to the screen. While the Scene is shown, a workspace draws no background of its own.
-- The offscreen target is redrawn only when the camera, the output size, the dimming, or the Scene changes. At rest the output reuses it, and niri's damage tracking sees an unchanged element.
+- The offscreen target is redrawn only when the camera, the output size, the dimming, the fog, or the Scene changes. At rest the output reuses it, and niri's damage tracking sees an unchanged element.
 - The target uses 4× antialiasing where the GL context supports it, and none where it does not.
 - The depth of the last drawn frame stays available after drawing. Stage one does not read it. Stage two uses it to hide windows behind geometry.
 - Dimming multiplies the Scene's color toward black by the configured amount. The color is multiplied as the screen holds it, sRGB-encoded, so the result is that of a black surface of that opacity over the Scene.
+- Fog is off unless the config gives it a density above 0. With fog, a surface at the distance d from the camera keeps exp(-density × d) of its own color and takes the rest from the fog color. Where the view meets no triangle, the picture has the fog color, so the far edge of a Scene does not show as a cut. Without fog that place is black.
+- The distance of the fog is the length of the straight line from the camera to the surface, not the depth in the view. The fog on a surface therefore stays as it is while the camera turns.
+- The fog mixes linear colors: the surface's color before it is encoded to sRGB, and the fog color converted from the sRGB in which the config writes it. That is how the light of a surface and the light of a haze mix, and it is what a 3D tool shows an author. Dimming comes after the fog and the encoding, so it darkens the fogged picture as a whole, fog color included.
+- Fog changes only what the offscreen target holds. The overview tint, the fade-in, blur, and xray work on that target as they do without fog.
 - In the overview, the Scene fills the output from the Viewpoint of the active workspace, in the place where the backdrop is drawn today. Each workspace miniature draws the workspace background color at partial opacity as its tint.
 - Background effects in xray mode keep showing the workspace's background color, not the Scene, as they do with Positional backgrounds. The docs say that `xray false` shows the Scene through a translucent surface.
 - A background layer-shell client draws above the Scene. The Scene stands in the place of the backdrop on every output, also outside the overview, so it hides the backdrop color and every layer-shell surface that a layer rule places within the backdrop.
@@ -136,12 +146,12 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 - A failed load keeps the Positional backgrounds and raises the config error notice with a text of its own that names the file, as a failed background image does. So does a Scene that loads and then cannot be uploaded to the GPU.
 - A Viewpoint name that the file does not contain raises the same kind of notice, and the Scene is not shown. niri decides this when a Scene becomes ready and when the config changes, not in each frame.
 - niri looks at the file only when it loads the config. A reload that changes the file path, or after which the file has another modification time, loads the new Scene in the background and replaces the old one when ready. Until then the old Scene stays on screen, seen from the Viewpoints of the old config. When the new file fails to load, the old Scene goes too, and the Positional backgrounds are shown.
-- A reload that changes only Viewpoints or dimming does not read the file.
+- A reload that changes only Viewpoints, dimming, or fog does not read the file.
 - The Scene is loaded once and shared by all outputs. Each output has its own camera and its own offscreen target.
 
 ### Config
 
-- A top-level `scene` block holds: the file path (resolved as a background image path is), the ordered list of Viewpoint names, the dimming amount, and the memory limit for the validate warning, which is 1024 MiB by default. Without the block, or without a path, the feature is off.
+- A top-level `scene` block holds: the file path (resolved as a background image path is), the ordered list of Viewpoint names, the dimming amount, the fog, and the memory limit for the validate warning, which is 1024 MiB by default. The fog is a block with a color, written as other colors of the config are, and a density from 0 to 100 per unit of the file. The default density is 0, which is no fog, and the default color is black. The alpha of the color is not used. Without the block, or without a path, the feature is off.
 - Without a list of Viewpoint names, the positions take the Viewpoints of the file in the order in which the file holds them.
 - A named workspace may name its own Viewpoint.
 - `niri validate` warns when the file cannot be read, when a named Viewpoint is missing from it, and when the estimated memory of the loaded Scene exceeds the limit. The estimate counts the two copies that niri holds, one on the GPU and one in main memory: 72 bytes for a vertex, 8 bytes for an index, and about 9.3 bytes for a pixel of a texture, which is the pixel twice and its share of the mipmaps once.
@@ -152,7 +162,7 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 - A generator in this repo builds the example: a hall with a tiled floor, two rows of columns, side walls with tall colored windows, and an apse, colored by vertex colors with baked shading and no textures. Its six Viewpoints form a loop: down the nave, around the apse, and back along the aisles.
 - The generator is the source. The file is not stored in the repo. A user runs the generator with the `niri example-scene` subcommand, which writes the file to a path and prints the names of the Viewpoints.
 - A second generated Scene, a floor of textured tiles, exists only for the tests of the textures.
-- The hall's geometry and Viewpoints come from the prototype at `.scratch/scene-prototype/overview-prototype.html`. Its shader computes shading and a color tint per frame; the generator bakes both into the vertex colors. The prototype's fog is not carried over (see Out of Scope).
+- The hall's geometry and Viewpoints come from the prototype at `.scratch/scene-prototype/overview-prototype.html`. Its shader computes shading and a color tint per frame; the generator bakes both into the vertex colors. The prototype's fog is not in the file: fog is a setting of the config. The commented `scene` example of the default config and the visual-tests cases give the hall a dark blue fog of density 0.025. The prototype's density was 0.014, on sRGB values; on linear colors the greater density gives about the same look.
 
 ## Testing Decisions
 
@@ -168,7 +178,7 @@ A good test here states a behavior that a user can observe (which Viewpoint a po
 
 - **Stage two:** windows drawn inside the Scene during a workspace switch. It has its own design session. Stage one only keeps the depth information that it will need.
 - GPU-compressed textures. A follow-up ticket records them.
-- Fog. Stage one is tried without it, and a ticket records the decision to make after seeing the example in niri.
+- Fog other than one color and one density for the whole Scene: fog that begins at a distance, fog that thins with height, and fog that the file sets.
 - Camera movement when scrolling between columns, and any motion at rest.
 - Lights, shadows, animation inside the Scene, and Scenes published as Gaussian splats.
 - Finding, licensing, and preparing a scan of a real place. niri's part is the file contract.
@@ -180,7 +190,7 @@ A good test here states a behavior that a user can observe (which Viewpoint a po
 ## Further Notes
 
 - Until compressed textures exist, each 4096×4096 texture takes about 149 MiB of the RAM that an integrated GPU shares: 85 MiB on the GPU with its mipmaps, and 64 MiB in main memory. A detailed Scene can take 1 GB or more. The validate warning exists for this.
-- Without fog the example hall will look flatter in niri than in the prototype, because part of the prototype's depth comes from fog. That is the thing to judge when the fog ticket is decided.
+- Fog was first left out, to be decided after seeing the hall in niri without it. The hall looked flatter than in the prototype, part of whose depth comes from fog, and fog was built.
 - niri removes an empty workspace when the user leaves it, and every workspace below moves up one position. With a Scene this shows as motion: after a switch away from an empty workspace, the view travels to the next Viewpoint and then back by one. This follows from ADR 0002 and was accepted in discussion. How it feels in use is not yet known.
 - In stage one the windows slide vertically while the camera moves along its own route, so the two motions do not agree. This was accepted, and stage two exists to remove it.
 - The names of config keys were not fixed in discussion, beyond the `scene` block itself. They are the implementer's to choose in niri's existing style.

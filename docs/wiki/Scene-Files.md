@@ -103,8 +103,26 @@ Every surface is opaque.
 niri does not read the alpha of a vertex color, of a texture, or of the base color factor, and it does not read the alpha mode of a material.
 A transparent part of a texture is drawn with the color that its pixels hold.
 
-Where the view meets no triangle, the screen is black.
+Where the view meets no triangle, the screen is black, or has the color of the fog if the user has set [fog](#fog).
 Close the world around the Viewpoints, or give it a sky of triangles.
+
+### Fog
+
+The file holds no fog.
+A user can set fog in the [`scene` section](./Configuration:-Miscellaneous.md#fog) of the config: one color and one density for the whole Scene.
+With fog, a surface goes toward the fog color the farther it is from the view.
+At a distance of `d` units it keeps `exp(-density × d)` of its own color, so a density of 0.025 leaves a surface half of its color at about 28 units and a tenth at about 92.
+The distance is that of the straight line from the view to the surface.
+The two colors are mixed as linear colors, before niri encodes the picture to sRGB.
+
+Fog changes the look of a file in three ways:
+
+- What is far is hidden, so a world that ends in the distance needs no wall there: its far edge fades into the fog color.
+- Where the view meets no triangle the screen has the fog color, which then serves as a plain sky.
+- A sky of triangles, a backdrop, or any other far surface that should keep its colors is fogged like everything else. niri has no way to exempt a surface.
+
+State the fog that a file was made for, color and density, beside its Viewpoint names when you hand the file over.
+The density is per unit of the file, so a file at another scale needs another density.
 
 ### Textures
 
@@ -177,6 +195,7 @@ Compose each Viewpoint for the tallest and the widest output that will show it.
 niri sets the clip planes itself and does not read the camera's.
 It draws what lies between 0.1 and 1000 units in front of the view.
 A surface nearer than 0.1 units is cut open, and nothing farther than 1000 units is drawn.
+The place of a surface that is not drawn is black, or has the color of the [fog](#fog) if the user has set one.
 
 ### Scale and axes
 
@@ -294,4 +313,4 @@ When a Scene loads and looks wrong, check these causes first:
 - The Scene is evenly lit, without shading: the lighting was not baked, and niri has none of its own.
 - Parts are missing: they are not triangle lists, they are in a scene of the file that is not its default, or they lie beyond the clip planes.
 - A surface shows stripes that crawl while the view moves: two surfaces lie in the same plane, or nearly so, and one of them must move or go.
-- The screen is black: the Viewpoint looks at nothing, or the world is at a scale that puts it beyond the clip planes.
+- The screen is black, or has the one color of the fog: the Viewpoint looks at nothing, or the world is at a scale that puts it beyond the clip planes.

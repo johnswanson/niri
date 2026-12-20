@@ -251,7 +251,7 @@ scene {
 
 A changed file is picked up at the next config reload.
 When a reload names another file, or the file has changed, the Scene on screen stays until the new one is ready, and the new one takes its place without a fade.
-A reload that changes other settings, `viewpoint` and `dimming` among them, does not read the file again.
+A reload that changes other settings, `viewpoint`, `dimming`, and `fog` among them, does not read the file again.
 If the file cannot be loaded, niri shows the workspace background images and the background color as it does without a Scene, and shows a notice at the top of the screen that names the file.
 The notice returns at each config reload until the file loads.
 Run `niri validate` to see why the file cannot be loaded.
@@ -272,6 +272,36 @@ scene {
 > [!IMPORTANT]
 > A wallpaper tool like swaybg draws a layer-shell surface above the Scene and hides it, as it hides the `workspace-backgrounds` images.
 > A wallpaper tool that is placed within the backdrop does not: it is behind the Scene.
+
+#### Fog
+
+`fog` makes the Scene fade into one color with distance, so that a deep Scene reads as deep and its far edge is hidden.
+It is off by default.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+
+    fog {
+        color "#0a0a12"
+        density 0.025
+    }
+}
+```
+
+`color` is the color that far surfaces take, written as other colors are, for example `"#0a0a12"` or `"rgb(10 10 18)"`.
+The default is black.
+Its alpha is not used.
+
+`density` sets how fast surfaces fade.
+It is a number from 0 to 100, per unit of length of the Scene file: at a distance of `d` units from the view, a surface keeps `exp(-density × d)` of its own color and takes the rest from the fog color.
+At 0, the default, there is no fog, whatever the `color`.
+With the 0.025 of the example, a surface keeps half of its color at about 28 units and a tenth at about 92, which suits the example hall, whose nave is about 110 units long.
+A Scene at another scale needs another density.
+
+Where the view meets no surface, the screen shows the fog color in place of black.
+`dimming` darkens the fogged Scene as a whole, fog color included.
+[Scene Files](./Scene-Files.md#fog) says how the fog is computed.
 
 #### Viewpoints
 
