@@ -1,6 +1,6 @@
 //! How much memory a Scene takes while niri shows it.
 
-use super::reader::{Scene, Texture, Vertex};
+use super::reader::{Scene, Texture, TextureData, Vertex};
 
 /// The memory that a Scene takes, in bytes.
 ///
@@ -10,7 +10,8 @@ use super::reader::{Scene, Texture, Vertex};
 pub struct Memory {
     /// The copy on the GPU: the vertices, the indices, and the textures with their mipmaps.
     pub gpu: u64,
-    /// The copy in main memory: the vertices, the indices, and the textures without mipmaps.
+    /// The copy in main memory: the vertices, the indices, and the textures, without mipmaps
+    /// where the GPU makes them and with them where the file brings them.
     pub main: u64,
 }
 
@@ -31,13 +32,26 @@ pub fn estimate(scene: &Scene) -> Memory {
     let indices: usize = scene.meshes.iter().map(|mesh| mesh.indices.len()).sum();
     let geometry = (vertices * size_of::<Vertex>() + indices * size_of::<u32>()) as u64;
 
-    let pictures: u64 = scene.textures.iter().map(pixels).sum();
-    let with_mipmaps: u64 = scene.textures.iter().map(pixels_with_mipmaps).sum();
-
-    Memory {
-        gpu: geometry + with_mipmaps * 4,
-        main: geometry + pictures * 4,
+    let mut memory = Memory {
+        gpu: geometry,
+        main: geometry,
+    };
+    for texture in &scene.textures {
+        match &texture.data {
+            // The GPU makes the mipmaps, and main memory holds the picture alone.
+            TextureData::Rgba8(_) => {
+                memory.gpu += pixels_with_mipmaps(texture) * 4;
+                memory.main += pixels(texture) * 4;
+            }
+            // Both copies are the blocks of the file, with the mip levels that it has.
+            TextureData::Compressed { levels, .. } => {
+                let blocks: u64 = levels.iter().map(|level| level.len() as u64).sum();
+                memory.gpu += blocks;
+                memory.main += blocks;
+            }
+        }
     }
+    memory
 }
 
 fn pixels(texture: &Texture) -> u64 {
@@ -61,7 +75,8 @@ fn pixels_with_mipmaps(texture: &Texture) -> u64 {
 mod tests {
     use super::*;
     use crate::scene::example;
-    use crate::scene::reader::{self, Mesh, TextureData, Wrap};
+    use crate::scene::ktx2::BlockFormat;
+    use crate::scene::reader::{self, Mesh, Wrap};
 
     #[test]
     fn tiles_take_their_known_memory() {
@@ -101,5 +116,49 @@ mod tests {
         assert_eq!(memory.main, 64 << 20);
         // 85.3 MiB.
         assert_eq!(memory.gpu, 89_478_484);
+    }
+
+    #[test]
+    fn compressed_texture_takes_the_bytes_of_its_levels_in_both_copies() {
+        // 4096 × 4096 in BC7 is 1024 × 1024 blocks of 16 bytes, and each level down to
+        // 4 × 4 pixels has a quarter of the blocks of the one before it: 1 398 101 blocks.
+        // The levels of 2 × 2 and of 1 × 1 pixels take one block each.
+        let levels: Vec<Vec<u8>> = (0..13)
+            .map(|level| vec![0; ((1024usize >> level).max(1)).pow(2) * 16])
+            .collect();
+        let texture = Texture {
+            width: 4096,
+            height: 4096,
+            wrap: [Wrap::Repeat; 2],
+            data: TextureData::Compressed {
+                format: BlockFormat::Bc7,
+                levels,
+            },
+        };
+        let scene = Scene {
+            meshes: vec![Mesh::default()],
+            textures: vec![texture],
+            viewpoints: Vec::new(),
+        };
+
+        let memory = estimate(&scene);
+        // 21.3 MiB, a quarter of what the texture takes on the GPU when it is not compressed.
+        assert_eq!(memory.gpu, 1_398_103 * 16);
+        assert_eq!(memory.main, 1_398_103 * 16);
+    }
+
+    #[test]
+    fn compressed_tiles_take_their_known_memory() {
+        let scene = reader::read(&example::compressed_tiles()).unwrap();
+
+        let geometry = 32 * 36 + 48 * 4;
+        // The floor is 8 × 8 blocks of 16 bytes, with the levels of 4 × 4 and of 2 × 2 blocks
+        // and three more of one block. The painting is 8 × 4 blocks, and has no other level.
+        let textures = (64 + 16 + 4 + 1 + 1 + 1) * 16 + 32 * 16;
+
+        let memory = estimate(&scene);
+        assert_eq!(memory.gpu, geometry + textures);
+        assert_eq!(memory.main, geometry + textures);
+        assert_eq!(memory.total(), 6496);
     }
 }
