@@ -734,6 +734,37 @@ fn fogged_scene_fades_in_as_a_whole() {
 }
 
 #[test]
+fn fog_of_the_hall_hides_the_far_end_of_the_nave_and_leaves_what_is_near() {
+    let dir = TempDir::new("scene-hall-fog");
+    let hall = write_hall(&dir);
+    let entrance = |fog| {
+        let mut config = config(&dir, Some(&hall));
+        config.scene.viewpoints = vec!["entrance".to_owned()];
+        config.scene.fog = fog;
+        let mut f = set_up(config, (960, 540));
+        render(&mut f)
+    };
+    let clear = entrance(Fog::default());
+    let fogged = entrance(example::hall_fog());
+
+    let brightness = |color: [u8; 4]| color[..3].iter().map(|c| u32::from(*c)).sum::<u32>();
+    let kept = |point: (usize, usize)| {
+        brightness(at(&fogged, point)) as f32 / brightness(at(&clear, point)) as f32
+    };
+
+    // A window of the apse, at the far end of the nave, loses most of its light.
+    let far_window = (458, 280);
+    assert_eq!(at(&clear, far_window), [221, 255, 11, 255]);
+    assert!(kept(far_window) < 0.3, "{}", kept(far_window));
+
+    // The floor before the entrance and the nearest column keep most of theirs.
+    let near_floor = (480, 500);
+    let near_column = (300, 200);
+    assert!(kept(near_floor) > 0.9, "{}", kept(near_floor));
+    assert!(kept(near_column) > 0.8, "{}", kept(near_column));
+}
+
+#[test]
 fn drawing_the_scene_leaves_the_gl_state_as_it_was() {
     let mut f = set_up(base_config(), (400, 200));
     // Draw a frame first, so that the state is the one that smithay leaves.

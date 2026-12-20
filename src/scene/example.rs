@@ -27,6 +27,17 @@ pub const HALL_VIEWPOINTS: [&str; 6] = [
     "left-aisle",
 ];
 
+/// The fog that suits the hall: a dark blue in which the far end of the nave fades, and the
+/// columns beside a Viewpoint keep their color.
+///
+/// The commented `scene` example of the default config has the same fog.
+pub fn hall_fog() -> niri_config::Fog {
+    niri_config::Fog {
+        color: niri_config::Color::from_rgba8_unpremul(10, 10, 18, 255),
+        density: niri_config::FloatOrInt(0.025),
+    }
+}
+
 /// Generates the hall as the bytes of a binary glTF file.
 pub fn hall() -> Vec<u8> {
     let mut hall = Boxes::default();
@@ -468,6 +479,17 @@ mod tests {
 
         let names: Vec<_> = scene.viewpoints.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, HALL_VIEWPOINTS);
+    }
+
+    #[test]
+    fn the_scene_example_of_the_default_config_shows_the_hall_in_its_fog() {
+        let default = include_str!("../../resources/default-config.kdl");
+        assert_eq!(default.matches("/-scene {").count(), 1);
+        let uncommented = default.replace("/-scene {", "scene {");
+        let config = niri_config::Config::parse_mem(&uncommented).unwrap();
+
+        assert_eq!(config.scene.viewpoints, HALL_VIEWPOINTS);
+        assert_eq!(config.scene.fog, hall_fog());
     }
 
     #[test]

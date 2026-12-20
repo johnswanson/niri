@@ -37,6 +37,8 @@ pub struct Layout {
     draw_backgrounds: bool,
     /// The Scene that is drawn behind the workspaces, and what the output last drew of it.
     scene: Option<(scene::State, SceneTarget)>,
+    /// The dimming and the fog of the Scene.
+    scene_config: niri_config::Scene,
 }
 
 /// Makes an opaque image with stripes of two colors, `period` pixels apart.
@@ -115,6 +117,7 @@ impl Layout {
             steps: HashMap::new(),
             draw_backgrounds: false,
             scene: None,
+            scene_config: niri_config::Scene::default(),
         }
     }
 
@@ -150,7 +153,7 @@ impl Layout {
         rv
     }
 
-    /// Shows the example hall as niri shows a Scene.
+    /// Shows the example hall as niri shows a Scene, in the fog that suits it.
     fn show_hall(&mut self) {
         let hall = reader::read(&example::hall()).unwrap();
         // No file is loaded, so the results of the loads are not needed.
@@ -159,6 +162,7 @@ impl Layout {
         let names = scene.show(hall, &Config::default());
         self.layout.set_scene_viewpoints(names);
         self.scene = Some((scene, SceneTarget::new()));
+        self.scene_config.fog = example::hall_fog();
     }
 
     /// The example hall behind six workspaces with one window each. The view travels between the
@@ -469,7 +473,7 @@ impl TestCase for Layout {
                 monitor.workspace_tint_opacity(),
                 size,
                 scale.into(),
-                &niri_config::Scene::default(),
+                &self.scene_config,
             );
 
             // In the overview each workspace is a tinted pane over the Scene.
