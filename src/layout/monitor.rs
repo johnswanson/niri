@@ -80,6 +80,9 @@ pub struct Monitor<W: LayoutElement> {
     pub(super) previous_workspace_id: Option<WorkspaceId>,
     /// In-progress switch between workspaces.
     pub(super) workspace_switch: Option<WorkspaceSwitch>,
+    /// How far the Scene's camera is from the place where it belongs, while the view travels
+    /// there after a workspace position changed without a switch.
+    camera_travel: Option<Animation>,
     /// Indication where an interactively-moved window is about to be placed.
     pub(super) insert_hint: Option<InsertHint>,
     /// Insert hint element for rendering.
@@ -134,6 +137,51 @@ pub struct WorkspaceSwitchGesture {
     //
     // If `None` then the scroll delta is currently zero.
     dnd_nonzero_start_time: Option<Duration>,
+}
+
+/// What the Scene's camera of a monitor shows at one moment.
+///
+/// Take it with [`Monitor::camera_view`] before a change to the workspaces that is not a
+/// workspace switch, and give it to [`Monitor::keep_camera_view`] after the change.
+#[derive(Debug)]
+pub(super) struct CameraView {
+    /// The camera's place.
+    place: f64,
+    /// The camera path around the place.
+    path: PathAround,
+    /// The travel of the camera that was under way.
+    travel: Option<Animation>,
+}
+
+/// The stretch of a monitor's camera path that decides what the camera shows at one place.
+#[derive(Debug)]
+struct PathAround {
+    /// The position at or before the place.
+    position: i64,
+    /// How far the place is past `position`, from 0 to 1.
+    fraction: f64,
+    /// The Viewpoint names of `position - 1`, `position`, `position + 1`, and `position + 2`.
+    viewpoints: [Option<String>; 4],
+}
+
+impl PathAround {
+    /// Returns whether a camera on this stretch shows the same picture as a camera on `other`.
+    fn shows_the_same_as(&self, other: &Self) -> bool {
+        // A position without a name takes a Viewpoint by its number, so two such positions
+        // are known to have the same Viewpoint only when they are the same position.
+        let same_viewpoint = |idx: usize| match (&self.viewpoints[idx], &other.viewpoints[idx]) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.position == other.position,
+            _ => false,
+        };
+
+        if self.fraction == 0. && other.fraction == 0. {
+            // At a whole place the camera is at that position's Viewpoint exactly.
+            return same_viewpoint(1);
+        }
+
+        (self.fraction - other.fraction).abs() < 1e-9 && (0..4).all(same_viewpoint)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +408,7 @@ impl<W: LayoutElement> Monitor<W> {
             overview_open: false,
             overview_progress: None,
             workspace_switch: None,
+            camera_travel: None,
             clock,
             base_options,
             options,
@@ -462,6 +511,7 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn add_workspace_at(&mut self, idx: usize) {
+        let camera_view = self.camera_view();
         let mut ws = Workspace::new(
             self.output.clone(),
             self.clock.clone(),
@@ -480,6 +530,8 @@ impl<W: LayoutElement> Monitor<W> {
                 switch.offset(1);
             }
         }
+
+        self.keep_camera_view(camera_view);
     }
 
     /// Returns the index of an empty workspace at `idx` that a window can be put into.
@@ -715,6 +767,8 @@ impl<W: LayoutElement> Monitor<W> {
     pub fn clean_up_workspaces(&mut self) {
         assert!(self.workspace_switch.is_none());
 
+        let camera_view = self.camera_view();
+
         let range_start = if self.options.layout.empty_workspace_above_first {
             1
         } else {
@@ -743,6 +797,7 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         self.update_workspace_backgrounds();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn unname_workspace(&mut self, id: WorkspaceId) -> bool {
@@ -764,6 +819,8 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn remove_workspace_by_idx(&mut self, mut idx: usize) -> Workspace<W> {
+        let camera_view = self.camera_view();
+
         if idx == self.workspaces.len() - 1 {
             self.add_workspace_bottom();
         }
@@ -784,11 +841,14 @@ impl<W: LayoutElement> Monitor<W> {
 
         self.workspace_switch = None;
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
 
         ws
     }
 
     pub fn insert_workspace(&mut self, mut ws: Workspace<W>, mut idx: usize, activate: bool) {
+        let camera_view = self.camera_view();
+
         ws.set_output(Some(self.output.clone()));
         ws.update_config(self.options.clone());
         ws.set_view_inset(self.view_inset, None);
@@ -816,6 +876,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         self.workspace_switch = None;
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn append_workspaces(&mut self, mut workspaces: Vec<Workspace<W>>) {
@@ -829,6 +890,7 @@ impl<W: LayoutElement> Monitor<W> {
             ws.set_view_inset(self.view_inset, None);
         }
 
+        let camera_view = self.camera_view();
         let empty_was_focused = self.active_workspace_idx == self.workspaces.len() - 1;
 
         // Push the workspaces from the removed monitor in the end, right before the
@@ -854,6 +916,7 @@ impl<W: LayoutElement> Monitor<W> {
         // (outside the workspace switch), we don't need to cancel it.
         self.workspace_switch = None;
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn move_down_or_to_workspace_down(&mut self) {
@@ -1112,6 +1175,10 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn advance_animations(&mut self) {
+        if self.camera_travel.as_ref().is_some_and(Animation::is_done) {
+            self.camera_travel = None;
+        }
+
         match &mut self.workspace_switch {
             Some(WorkspaceSwitch::Animation(anim)) => {
                 if anim.is_done() {
@@ -1159,6 +1226,7 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn are_transitions_ongoing(&self) -> bool {
+        // The travel of the Scene's camera moves no window, so it is not a transition.
         self.workspace_switch.is_some()
             || self
                 .workspaces
@@ -1269,6 +1337,8 @@ impl<W: LayoutElement> Monitor<W> {
         let options =
             Rc::new(Options::clone(&base_options).with_merged_layout(self.layout_config.as_ref()));
 
+        let camera_view = self.camera_view();
+
         if self.options.layout.empty_workspace_above_first
             != options.layout.empty_workspace_above_first
             && self.workspaces.len() > 1
@@ -1292,6 +1362,7 @@ impl<W: LayoutElement> Monitor<W> {
         self.options = options;
 
         self.update_workspace_backgrounds();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn update_layout_config(&mut self, layout_config: Option<niri_config::LayoutPart>) -> bool {
@@ -1329,6 +1400,7 @@ impl<W: LayoutElement> Monitor<W> {
             return;
         }
 
+        let camera_view = self.camera_view();
         self.workspaces.swap(self.active_workspace_idx, new_idx);
 
         if new_idx == self.workspaces.len() - 1 {
@@ -1347,6 +1419,7 @@ impl<W: LayoutElement> Monitor<W> {
         self.previous_workspace_id = previous_workspace_id;
 
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn move_workspace_up(&mut self) {
@@ -1355,6 +1428,7 @@ impl<W: LayoutElement> Monitor<W> {
             return;
         }
 
+        let camera_view = self.camera_view();
         self.workspaces.swap(self.active_workspace_idx, new_idx);
 
         if self.active_workspace_idx == self.workspaces.len() - 1 {
@@ -1373,6 +1447,7 @@ impl<W: LayoutElement> Monitor<W> {
         self.previous_workspace_id = previous_workspace_id;
 
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
     }
 
     pub fn move_workspace_to_idx(&mut self, old_idx: usize, new_idx: usize) {
@@ -1385,6 +1460,7 @@ impl<W: LayoutElement> Monitor<W> {
             return;
         }
 
+        let camera_view = self.camera_view();
         let ws = self.workspaces.remove(old_idx);
         self.workspaces.insert(new_idx, ws);
 
@@ -1424,6 +1500,7 @@ impl<W: LayoutElement> Monitor<W> {
         self.workspace_switch = None;
 
         self.clean_up_workspaces();
+        self.keep_camera_view(camera_view);
     }
 
     /// Returns the geometry of the active window relative to and clamped to the output.
@@ -1502,8 +1579,75 @@ impl<W: LayoutElement> Monitor<W> {
     ///
     /// The place follows a workspace switch: an animation, a gesture, and a spring that overshoots
     /// all move it, also below zero and past the last workspace.
+    ///
+    /// A change to the workspaces that is not a switch, such as the removal of an empty workspace
+    /// above the active one, does not move the place at once: the camera travels from where it
+    /// was to where it now belongs.
     pub fn camera_place(&self) -> f64 {
-        self.workspace_render_idx()
+        let travel = self.camera_travel.as_ref().map_or(0., Animation::value);
+        self.workspace_render_idx() + travel
+    }
+
+    /// Returns whether the camera is travelling to the place where it belongs after a change that
+    /// was not a workspace switch.
+    ///
+    /// The travel is not among the animations that [`Self::are_animations_ongoing`] reports,
+    /// because it changes the picture only where a Scene is shown.
+    pub fn is_camera_travelling(&self) -> bool {
+        self.camera_travel.is_some()
+    }
+
+    fn path_around(&self, place: f64) -> PathAround {
+        let before = place.floor();
+        let position = before as i64;
+        PathAround {
+            position,
+            fraction: place - before,
+            viewpoints: [-1, 0, 1, 2].map(|delta| {
+                self.viewpoint_at(position.saturating_add(delta))
+                    .map(str::to_owned)
+            }),
+        }
+    }
+
+    /// Returns what this monitor's camera shows now.
+    pub(super) fn camera_view(&self) -> CameraView {
+        let place = self.camera_place();
+        CameraView {
+            place,
+            path: self.path_around(place),
+            travel: self.camera_travel.clone(),
+        }
+    }
+
+    /// Makes the camera show what it showed at `before`, and travel from there to the place where
+    /// it now belongs.
+    ///
+    /// Call this after every change to the order of the workspaces or to the active workspace
+    /// that is not a workspace switch, with the view from before the change. Calls may nest: the
+    /// outermost one decides.
+    ///
+    /// The camera travels as a workspace switch animates, and does not travel when that animation
+    /// is off. It also does not travel when it would show the same picture without: the same
+    /// Viewpoints are around its new place as were around its old one.
+    pub(super) fn keep_camera_view(&mut self, before: CameraView) {
+        let belongs = self.workspace_render_idx();
+
+        let travel = before.travel.as_ref().map_or(0., Animation::value);
+        if self
+            .path_around(belongs + travel)
+            .shows_the_same_as(&before.path)
+        {
+            self.camera_travel = before.travel;
+            return;
+        }
+
+        // The Viewpoints of the positions around the old place are the ones of before, unless a
+        // workspace took its own Viewpoint along, so the camera starts from the old place.
+        let distance = before.place - belongs;
+        let config = self.options.animations.workspace_switch.0;
+        self.camera_travel = (distance != 0. && !config.off)
+            .then(|| Animation::new(self.clock.clone(), distance, 0., 0., config));
     }
 
     /// Returns this monitor's camera in a Scene that has the given Viewpoints.

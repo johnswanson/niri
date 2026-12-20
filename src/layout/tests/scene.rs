@@ -1,8 +1,9 @@
 use approx::assert_abs_diff_eq;
+use glam::Vec3;
 use niri_config::animations::{Curve, EasingParams, Kind, SpringParams};
 
 use super::*;
-use crate::scene::path::CameraError;
+use crate::scene::path::{Camera, CameraError};
 use crate::scene::reader::Viewpoint;
 
 const LINEAR: Kind = Kind::Easing(EasingParams {
@@ -493,4 +494,493 @@ fn own_viewpoint_name_that_the_scene_does_not_contain_gives_no_camera() {
 
     let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2", "own5"]);
     assert!(mon.scene_camera(&scene).is_ok());
+}
+
+/// One output with a window on each of its first two workspaces, the second one active, and the
+/// empty workspace after them.
+fn set_up_on_second_workspace(options: Options) -> Layout<TestWindow> {
+    let ops = [
+        Op::AddOutput(1),
+        add_window(1),
+        Op::FocusWorkspaceDown,
+        add_window(2),
+        Op::CompleteAnimations,
+    ];
+    let layout = check_ops_with_options(options, ops);
+    assert_eq!(camera_place(&layout, 1), 1.);
+    layout
+}
+
+#[test]
+fn the_camera_travels_when_a_workspace_above_is_removed() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+
+    // The first workspace becomes empty, and niri removes it: the active workspace is now at
+    // position 0.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        0
+    );
+
+    // The camera is still at the place where it was.
+    assert_eq!(camera_place(&layout, 1), 1.);
+
+    advance(&mut layout, 250);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.75, epsilon = 1e-6);
+
+    advance(&mut layout, 750);
+    assert_eq!(camera_place(&layout, 1), 0.);
+}
+
+/// Asserts that the camera of output 1 is at `from` now, half way after half the time of a
+/// workspace switch, and at `to` when the time is over.
+#[track_caller]
+fn assert_travels(layout: &mut Layout<TestWindow>, output_id: usize, from: f64, to: f64) {
+    assert_abs_diff_eq!(camera_place(layout, output_id), from, epsilon = 1e-6);
+
+    advance(layout, 500);
+    let half_way = (from + to) / 2.;
+    assert_abs_diff_eq!(camera_place(layout, output_id), half_way, epsilon = 1e-6);
+
+    advance(layout, 500);
+    assert_eq!(camera_place(layout, output_id), to);
+}
+
+/// Asserts that the camera of the output goes from `from` to `to` within the time of a
+/// workspace switch, never backwards, and never faster than two positions in that time.
+#[track_caller]
+fn assert_goes_without_a_cut(
+    layout: &mut Layout<TestWindow>,
+    output_id: usize,
+    from: f64,
+    to: f64,
+) {
+    let mut places = vec![camera_place(layout, output_id)];
+    assert_abs_diff_eq!(places[0], from, epsilon = 1e-6);
+
+    for _ in 0..20 {
+        advance(layout, 50);
+        places.push(camera_place(layout, output_id));
+    }
+    let steps = places.windows(2).map(|pair| pair[1] - pair[0]);
+    let direction = (to - from).signum();
+    assert!(
+        steps.clone().all(|step| -1e-9 < step * direction),
+        "{places:?}"
+    );
+    assert!(
+        steps.clone().all(|step| step.abs() < 0.1 + 1e-9),
+        "{places:?}"
+    );
+    assert_eq!(camera_place(layout, output_id), to);
+}
+
+#[test]
+fn the_camera_travels_back_when_the_empty_workspace_that_the_user_left_is_removed() {
+    let ops = [
+        Op::AddOutput(1),
+        add_window(1),
+        Op::FocusWorkspaceDown,
+        add_window(2),
+        Op::FocusWorkspaceDown,
+        add_window(3),
+        Op::FocusWorkspaceUp,
+        Op::CompleteAnimations,
+        // The second workspace is active, and now it is empty.
+        Op::CloseWindow(2),
+        Op::FocusWorkspaceDown,
+    ];
+    let mut layout = check_ops_with_options(options_with_viewpoints(3), ops);
+
+    // The switch ends, and niri removes the empty workspace: the active one is at position 1.
+    advance(&mut layout, 1000);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        1
+    );
+
+    assert_travels(&mut layout, 1, 2., 1.);
+}
+
+#[test]
+fn the_camera_travels_when_a_workspace_is_inserted_above() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+
+    // A new named workspace goes to position 0.
+    check_ops_on_layout(&mut layout, [add_named_workspace(1)]);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        2
+    );
+
+    assert_travels(&mut layout, 1, 1., 2.);
+}
+
+#[test]
+fn the_camera_travels_when_the_active_workspace_moves_down_and_up() {
+    let mut layout = set_up_five_positions(options_with_viewpoints(3));
+
+    check_ops_on_layout(&mut layout, [Op::MoveWorkspaceDown]);
+    assert_travels(&mut layout, 1, 0., 1.);
+
+    check_ops_on_layout(&mut layout, [Op::MoveWorkspaceUp]);
+    assert_travels(&mut layout, 1, 1., 0.);
+}
+
+#[test]
+fn the_camera_travels_when_the_active_workspace_moves_to_another_position() {
+    let mut layout = set_up_five_positions(options_with_viewpoints(3));
+
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: None,
+        target_idx: 2,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_travels(&mut layout, 1, 0., 2.);
+}
+
+#[test]
+fn the_camera_stays_when_the_new_position_has_the_same_viewpoint() {
+    let mut layout = set_up_five_positions(options_with_viewpoints(3));
+
+    // With three Viewpoints, position 3 has the Viewpoint of position 0.
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: None,
+        target_idx: 3,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_eq!(camera_place(&layout, 1), 3.);
+    assert!(!layout.active_monitor_ref().unwrap().is_camera_travelling());
+}
+
+#[test]
+fn the_camera_travels_to_a_position_three_away_when_the_scene_file_orders_the_viewpoints() {
+    // Without a list, niri does not know how many Viewpoints the file has, so it cannot tell
+    // that two positions have the same one.
+    let mut layout = set_up_five_positions(options_with_viewpoints(0));
+
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: None,
+        target_idx: 3,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_travels(&mut layout, 1, 0., 3.);
+}
+
+#[test]
+fn the_camera_cuts_when_the_workspace_switch_animation_is_off() {
+    let mut options = options_with_viewpoints(3);
+    options.animations.workspace_switch.0.off = true;
+    let mut layout = set_up_on_second_workspace(options);
+
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+
+    assert_eq!(camera_place(&layout, 1), 0.);
+}
+
+#[test]
+fn the_camera_is_travelling_until_it_arrives() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [add_named_workspace(1)]);
+    let output = output(&layout, 1);
+
+    advance(&mut layout, 500);
+    assert!(layout
+        .monitor_for_output(&output)
+        .unwrap()
+        .is_camera_travelling());
+    // Without a Scene the travel shows nothing, so the layout does not ask for frames.
+    assert!(!layout.are_animations_ongoing(Some(&output)));
+
+    advance(&mut layout, 500);
+    assert!(!layout
+        .monitor_for_output(&output)
+        .unwrap()
+        .is_camera_travelling());
+}
+
+#[test]
+fn the_travel_of_the_camera_is_not_a_transition_of_the_windows() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [add_named_workspace(1)]);
+
+    // niri holds the pointer focus back during a transition, and no window moves here.
+    advance(&mut layout, 500);
+    let mon = layout.active_monitor_ref().unwrap();
+    assert!(!mon.are_transitions_ongoing());
+}
+
+#[test]
+fn a_position_change_during_a_switch_does_not_cut_the_camera() {
+    let mut layout = set_up_five_positions(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspaceDown]);
+    advance(&mut layout, 500);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+
+    // A new workspace at position 0 ends the switch at once: the active workspace is at
+    // position 2.
+    check_ops_on_layout(&mut layout, [add_named_workspace(5)]);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        2
+    );
+
+    assert_travels(&mut layout, 1, 0.5, 2.);
+}
+
+#[test]
+fn a_workspace_added_above_during_a_switch_does_not_cut_the_camera() {
+    let mut options = options_with_viewpoints(3);
+    options.layout.empty_workspace_above_first = true;
+    let ops = [
+        Op::AddOutput(1),
+        add_window(1),
+        Op::CompleteAnimations,
+        // To the empty workspace above the first.
+        Op::FocusWorkspaceUp,
+    ];
+    let mut layout = check_ops_with_options(options, ops);
+    advance(&mut layout, 500);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+
+    // The window opens on the workspace at position 0, and niri adds an empty workspace above
+    // it. The switch goes on, now to position 1.
+    check_ops_on_layout(&mut layout, [add_window(2)]);
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 1);
+    assert!(mon.workspace_switch.is_some());
+
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+    assert_goes_without_a_cut(&mut layout, 1, 0.5, 1.);
+}
+
+#[test]
+fn a_second_position_change_during_the_travel_does_not_cut_the_camera() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+    advance(&mut layout, 500);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+
+    check_ops_on_layout(&mut layout, [add_named_workspace(1)]);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        1
+    );
+
+    assert_travels(&mut layout, 1, 0.5, 1.);
+}
+
+#[test]
+fn a_switch_during_the_travel_continues_from_where_the_camera_is() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+    advance(&mut layout, 500);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspaceDown]);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+
+    assert_goes_without_a_cut(&mut layout, 1, 0.5, 1.);
+}
+
+#[test]
+fn a_gesture_during_the_travel_starts_from_where_the_camera_is() {
+    let mut layout = set_up_on_second_workspace(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+    advance(&mut layout, 500);
+
+    let ops = [Op::WorkspaceSwitchGestureBegin {
+        output_idx: 1,
+        is_touchpad: true,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+}
+
+#[test]
+fn the_camera_travels_when_a_workspace_above_the_active_one_moves_below_it() {
+    let mut layout = set_up_five_positions(options_with_viewpoints(3));
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspace(2), Op::CompleteAnimations]);
+    assert_eq!(camera_place(&layout, 1), 2.);
+
+    // The first workspace moves to the fourth position, so the active one moves up.
+    let ops = [Op::MoveWorkspaceToIndex {
+        ws_name: Some(4),
+        target_idx: 3,
+    }];
+    check_ops_on_layout(&mut layout, ops);
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        1
+    );
+
+    assert_travels(&mut layout, 1, 2., 1.);
+}
+
+#[test]
+fn the_cameras_of_both_outputs_travel_when_a_workspace_moves_between_them() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddOutput(2),
+        Op::FocusOutput(2),
+        add_window(3),
+        Op::FocusOutput(1),
+        add_window(1),
+        Op::FocusWorkspaceDown,
+        add_window(2),
+        Op::CompleteAnimations,
+    ];
+    let mut layout = check_ops_with_options(options_with_viewpoints(3), ops);
+    assert_eq!(camera_place(&layout, 1), 1.);
+    assert_eq!(camera_place(&layout, 2), 0.);
+
+    // The active workspace of output 1 leaves it, and the workspace above becomes active
+    // there. On output 2 it goes below the active workspace and becomes active.
+    check_ops_on_layout(&mut layout, [Op::MoveWorkspaceToOutput(2)]);
+
+    assert_abs_diff_eq!(camera_place(&layout, 1), 1., epsilon = 1e-6);
+    assert_abs_diff_eq!(camera_place(&layout, 2), 0., epsilon = 1e-6);
+
+    advance(&mut layout, 500);
+    assert_abs_diff_eq!(camera_place(&layout, 1), 0.5, epsilon = 1e-6);
+    assert_abs_diff_eq!(camera_place(&layout, 2), 0.5, epsilon = 1e-6);
+
+    advance(&mut layout, 500);
+    assert_eq!(camera_place(&layout, 1), 0.);
+    assert_eq!(camera_place(&layout, 2), 1.);
+}
+
+/// Three Viewpoints in a row with the names of `test_scene_viewpoints(3)`, each a unit apart and
+/// turned a little further.
+fn three_viewpoints() -> Vec<Viewpoint> {
+    (0..3)
+        .map(|idx| {
+            let angle = idx as f32 * 0.5;
+            Viewpoint {
+                name: format!("viewpoint{idx}"),
+                position: Vec3::new(idx as f32, 0., 0.),
+                direction: Vec3::new(-angle.sin(), 0., -angle.cos()),
+                fov_y: 1.,
+            }
+        })
+        .collect()
+}
+
+/// The camera of each output, by the name of the output.
+fn cameras(layout: &Layout<TestWindow>, viewpoints: &[Viewpoint]) -> Vec<(String, Camera)> {
+    layout
+        .monitors()
+        .map(|mon| {
+            (
+                mon.output_name().clone(),
+                mon.scene_camera(viewpoints).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Whether the operation may move the camera at once: time passes, a finger moves, or the
+/// operation is none of the kind that this test is about.
+fn may_move_the_camera(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::AdvanceAnimations { .. }
+            | Op::CompleteAnimations
+            | Op::InteractiveMoveHoldAtDrawerEdge { .. }
+            | Op::WorkspaceSwitchGestureUpdate { .. }
+            | Op::WorkspaceSwitchGestureEnd { .. }
+            | Op::SetSceneViewpoints { .. }
+    )
+}
+
+proptest! {
+    #[test]
+    fn no_operation_cuts_the_camera(ops: Vec<Op>) {
+        let viewpoints = three_viewpoints();
+        let mut layout =
+            Layout::with_options(Clock::with_time(Duration::ZERO), options_with_viewpoints(3));
+
+        for op in ops {
+            let before = cameras(&layout, &viewpoints);
+            let may_move = may_move_the_camera(&op);
+            let shown = format!("{op:?}");
+            op.apply(&mut layout);
+            if may_move {
+                continue;
+            }
+
+            let after = cameras(&layout, &viewpoints);
+            for (name, camera) in after {
+                let Some((_, was)) = before.iter().find(|(n, _)| *n == name) else {
+                    continue;
+                };
+                prop_assert!(
+                    camera.position.distance(was.position) < 1e-3
+                        && camera.direction.distance(was.direction) < 1e-3,
+                    "{shown} cut the camera of {name} from {was:?} to {camera:?}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_camera_travels_when_the_active_workspace_returns_to_its_own_output() {
+    let ops = [
+        Op::AddOutput(1),
+        add_window(1),
+        Op::AddOutput(2),
+        Op::FocusOutput(2),
+        add_window(2),
+        // The workspace of output 2 goes below the one of output 1.
+        Op::RemoveOutput(2),
+        Op::FocusWindow(2),
+        Op::CompleteAnimations,
+    ];
+    let mut layout = check_ops_with_options(options_with_viewpoints(3), ops);
+    assert_eq!(camera_place(&layout, 1), 1.);
+
+    // The active workspace of output 1 leaves for its own output.
+    check_ops_on_layout(&mut layout, [Op::AddOutput(2)]);
+    assert_eq!(
+        layout
+            .monitor_for_output(&output(&layout, 1))
+            .unwrap()
+            .active_workspace_idx(),
+        0
+    );
+
+    assert_travels(&mut layout, 1, 1., 0.);
+}
+
+#[test]
+fn the_camera_travels_when_the_config_adds_or_removes_the_empty_workspace_above_the_first() {
+    let ops = [Op::AddOutput(1), add_window(1), Op::CompleteAnimations];
+    let mut layout = check_ops_with_options(options_with_viewpoints(3), ops);
+    assert_eq!(camera_place(&layout, 1), 0.);
+
+    let mut options = options_with_viewpoints(3);
+    options.layout.empty_workspace_above_first = true;
+    layout.update_options(options);
+    layout.verify_invariants();
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        1
+    );
+
+    assert_travels(&mut layout, 1, 0., 1.);
+
+    layout.update_options(options_with_viewpoints(3));
+    layout.verify_invariants();
+    assert_eq!(
+        layout.active_monitor_ref().unwrap().active_workspace_idx(),
+        0
+    );
+
+    assert_travels(&mut layout, 1, 1., 0.);
 }

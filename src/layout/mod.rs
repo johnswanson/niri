@@ -928,6 +928,7 @@ impl<W: LayoutElement> Layout<W> {
                 let new_output_idx = monitors.len();
                 let mut workspaces = vec![];
                 for source_idx in 0..monitors.len() {
+                    let camera_view = monitors[source_idx].camera_view();
                     let mut stopped_ws_switch = false;
 
                     for i in (0..monitors[source_idx].workspaces.len()).rev() {
@@ -991,6 +992,7 @@ impl<W: LayoutElement> Layout<W> {
                         source.clean_up_workspaces();
                     }
                     source.update_workspace_backgrounds();
+                    source.keep_camera_view(camera_view);
                 }
                 workspaces.reverse();
 
@@ -1399,6 +1401,7 @@ impl<W: LayoutElement> Layout<W> {
                 MonitorSet::Normal { monitors, .. },
             ) => {
                 let mon = &mut monitors[mon_idx];
+                let camera_view = mon.camera_view();
                 let ws = &mut mon.workspaces[idx];
                 let removed = ws.remove_tile(window, transaction);
 
@@ -1428,6 +1431,7 @@ impl<W: LayoutElement> Layout<W> {
                 }
 
                 mon.update_workspace_backgrounds();
+                mon.keep_camera_view(camera_view);
 
                 Some(removed)
             }
