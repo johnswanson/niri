@@ -91,6 +91,8 @@ pub struct Config {
     pub config_notification: ConfigNotification,
     pub animations: Animations,
     pub blur: Blur,
+    /// Not read from the config file yet.
+    pub glass: Glass,
     pub gestures: Gestures,
     pub overview: Overview,
     pub environment: Environment,
@@ -2983,6 +2985,15 @@ mod tests {
                 noise: 0.02,
                 saturation: 1.5,
             },
+            glass: Glass {
+                refraction: 28.0,
+                edge_width: 26.0,
+                chromatic_aberration: 0.35,
+                rim: 0.7,
+                frost: 0.3,
+                tint: 0.08,
+                light_angle: 315.0,
+            },
             gestures: Gestures {
                 dnd_edge_view_scroll: DndEdgeViewScroll {
                     trigger_width: 10.0,
@@ -3232,6 +3243,7 @@ mod tests {
                         blur: None,
                         noise: None,
                         saturation: None,
+                        glass: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -3241,6 +3253,7 @@ mod tests {
                             blur: None,
                             noise: None,
                             saturation: None,
+                            glass: None,
                         },
                     },
                 },
@@ -3287,6 +3300,7 @@ mod tests {
                         blur: None,
                         noise: None,
                         saturation: None,
+                        glass: None,
                     },
                     popups: PopupsRule {
                         opacity: None,
@@ -3296,6 +3310,7 @@ mod tests {
                             blur: None,
                             noise: None,
                             saturation: None,
+                            glass: None,
                         },
                     },
                 },
@@ -3995,6 +4010,7 @@ mod tests {
                     ),
                     noise: None,
                     saturation: None,
+                    glass: None,
                 },
                 block_out_from: Some(
                     BlockOutFrom {
@@ -4022,6 +4038,7 @@ mod tests {
                     ),
                     noise: None,
                     saturation: None,
+                    glass: None,
                 },
                 shadow: Shadow {
                     on: true,

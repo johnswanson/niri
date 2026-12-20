@@ -33,6 +33,7 @@ fn blur_without_xray() -> BackgroundEffectRule {
         blur: Some(true),
         noise: Some(FloatOrInt(0.)),
         saturation: Some(FloatOrInt(1.)),
+        glass: None,
     }
 }
 

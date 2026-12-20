@@ -196,6 +196,7 @@ mod tests {
                 blur: None,
                 noise: None,
                 saturation: None,
+                glass: None,
             },
             shadow: Shadow {
                 on: false,
@@ -362,6 +363,7 @@ mod tests {
                 saturation: Some(
                     2.0,
                 ),
+                glass: None,
             },
             shadow: Shadow {
                 on: false,

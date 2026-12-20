@@ -1070,6 +1070,41 @@ impl MergeWith<BlurPart> for Blur {
     }
 }
 
+/// The amounts of glass.
+///
+/// Refraction and edge width are in logical pixels, and the light angle is in degrees, clockwise
+/// from the top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glass {
+    /// How far the backdrop is sampled outward at the very edge.
+    pub refraction: f64,
+    /// Width of the band along the edge in which the backdrop bends.
+    pub edge_width: f64,
+    /// How far red and blue split in the bend, as a fraction of the bend.
+    pub chromatic_aberration: f64,
+    /// Brightness of the rim highlight.
+    pub rim: f64,
+    /// Mix from the sharp backdrop (0) to the blurred one (1).
+    pub frost: f64,
+    /// Mix toward white.
+    pub tint: f64,
+    pub light_angle: f64,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            refraction: 28.,
+            edge_width: 26.,
+            chromatic_aberration: 0.35,
+            rim: 0.7,
+            frost: 0.3,
+            tint: 0.08,
+            light_angle: 315.,
+        }
+    }
+}
+
 #[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct BackgroundEffectRule {
     #[knuffel(child, unwrap(argument))]
@@ -1080,6 +1115,8 @@ pub struct BackgroundEffectRule {
     pub noise: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
     pub saturation: Option<FloatOrInt<0, 1000>>,
+    #[knuffel(child, unwrap(argument))]
+    pub glass: Option<bool>,
 }
 
 /// Resolved background effect rule.
@@ -1102,11 +1139,16 @@ pub struct BackgroundEffect {
 
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+
+    /// Whether to draw glass, which turns blur on.
+    ///
+    /// `None` and `Some(false)` mean no glass.
+    pub glass: Option<bool>,
 }
 
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
     fn merge_with(&mut self, part: &BackgroundEffectRule) {
-        merge_clone_opt!((self, part), xray, blur);
+        merge_clone_opt!((self, part), xray, blur, glass);
 
         if let Some(x) = part.noise {
             self.noise = Some(x.0);
@@ -1363,5 +1405,41 @@ mod tests {
         )
         "
         );
+    }
+
+    #[test]
+    fn glass_in_a_window_rule_is_unset_true_or_false_and_merges_like_blur() {
+        let config = Config::parse_mem(
+            r##"
+            window-rule {
+                background-effect { glass true; }
+            }
+            window-rule {
+                background-effect { xray true; }
+            }
+            window-rule {
+                background-effect { glass false; }
+            }
+            "##,
+        )
+        .unwrap();
+
+        let rules = &config.window_rules;
+        assert_eq!(rules[0].background_effect.glass, Some(true));
+        assert_eq!(rules[1].background_effect.glass, None);
+        assert_eq!(rules[2].background_effect.glass, Some(false));
+
+        let resolve = |rules: &[crate::WindowRule]| {
+            let mut effect = BackgroundEffect::default();
+            for rule in rules {
+                effect.merge_with(&rule.background_effect);
+            }
+            effect.glass
+        };
+        assert_eq!(resolve(&[]), None);
+        // A rule that leaves glass unset keeps what an earlier rule set.
+        assert_eq!(resolve(&rules[..2]), Some(true));
+        // A later `glass false` turns it off.
+        assert_eq!(resolve(rules), Some(false));
     }
 }

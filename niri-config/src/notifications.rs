@@ -114,6 +114,7 @@ mod tests {
                 blur: None,
                 noise: None,
                 saturation: None,
+                glass: None,
             },
             block_out_from: None,
         }
@@ -244,6 +245,7 @@ mod tests {
                 saturation: Some(
                     2.0,
                 ),
+                glass: None,
             },
             block_out_from: Some(
                 BlockOutFrom {
@@ -300,6 +302,7 @@ mod tests {
                 blur: Some(true),
                 noise: None,
                 saturation: None,
+                glass: None,
             }
         );
         assert_eq!(
