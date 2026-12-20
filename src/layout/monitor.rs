@@ -27,7 +27,7 @@ use crate::render_helpers::solid_color::SolidColorRenderElement;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
 use crate::rubber_band::RubberBand;
-use crate::scene::path::{Camera, CameraError};
+use crate::scene::path::Camera;
 use crate::scene::reader::Viewpoint;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
@@ -211,10 +211,10 @@ impl CameraSpot {
     }
 
     /// Returns the camera at this spot in a Scene that has the given Viewpoints.
-    fn camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
+    fn camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
         match self {
             Self::OnPath(path) => path.camera(viewpoints),
-            Self::Between { from, to, part } => Ok(scene::path::straight_between(
+            Self::Between { from, to, part } => Some(scene::path::straight_between(
                 from.camera(viewpoints)?,
                 to.camera(viewpoints)?,
                 *part as f32,
@@ -254,7 +254,7 @@ impl PathAround {
     }
 
     /// Returns the camera on this stretch in a Scene that has the given Viewpoints.
-    fn camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
+    fn camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
         let name_at = |position: i64| {
             let idx = usize::try_from(position - (self.position - 1)).ok()?;
             self.viewpoints.get(idx)?.as_deref()
@@ -1758,14 +1758,9 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// Returns this monitor's camera in a Scene that has the given Viewpoints.
     ///
-    /// There is no camera when the config has a Viewpoint name that the Scene does not contain,
-    /// in its list or as a named workspace's own, also while no workspace looks from the name.
-    pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Result<Camera, CameraError> {
-        let names = self.options.scene_viewpoints.as_ref();
-        if let Some(name) = names.and_then(|names| names.first_unknown(viewpoints)) {
-            return Err(CameraError::UnknownViewpoint(name.to_owned()));
-        }
-
+    /// There is no camera when a position around the camera has a Viewpoint name that the Scene
+    /// does not contain, and when the Scene has no Viewpoints.
+    pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
         let on_path = scene::path::camera(
             viewpoints,
             |position| self.viewpoint_at(position),
@@ -1775,13 +1770,13 @@ impl<W: LayoutElement> Monitor<W> {
         if let Some(CameraTravel::FromSpot { spot, left }) = &self.camera_travel {
             // A spot from before the config changed may have a name that the Scene lacks. The
             // camera is then where it belongs.
-            if let Ok(from) = spot.camera(viewpoints) {
+            if let Some(from) = spot.camera(viewpoints) {
                 let part = 1. - left.value();
-                return Ok(scene::path::straight_between(from, on_path, part as f32));
+                return Some(scene::path::straight_between(from, on_path, part as f32));
             }
         }
 
-        Ok(on_path)
+        Some(on_path)
     }
 
     pub fn workspace_render_idx(&self) -> f64 {

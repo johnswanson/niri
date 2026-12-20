@@ -184,7 +184,8 @@ use crate::render_helpers::{
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
 use crate::scene::loader::{Loaded, Loader, Request};
-use crate::scene::path::{CameraError, ViewpointNames};
+use crate::scene::check::{self, Problem};
+use crate::scene::path::ViewpointNames;
 use crate::scene::render::{LoadedScene, SceneTarget};
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
@@ -471,12 +472,12 @@ pub struct Niri {
     scene_loader: Loader,
     /// The fade-in of `scene` over the Positional backgrounds, from 0 to 1.
     scene_fade: Option<Animation>,
-    /// The Scene file that the config names, when its last load failed.
-    scene_load_failed: Option<PathBuf>,
-    /// Whether `scene` is known not to upload to the GPU.
-    scene_draw_failed: bool,
-    /// Why the last frame had no camera for the Scene, if it had none.
-    scene_camera_error: RefCell<Option<CameraError>>,
+    /// The file that `scene` was read from. Empty for a Scene that was not read from a file.
+    scene_path: PathBuf,
+    /// What keeps the Scene that the config names off the screen, if anything does: its file
+    /// failed to load, it cannot be uploaded to the GPU, or the config names a Viewpoint that it
+    /// does not contain.
+    scene_problem: Option<Problem>,
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
     #[cfg(feature = "dbus")]
@@ -1820,7 +1821,7 @@ impl State {
         }
         // After the notice of a background image, so that the Scene has the notice when both
         // are wrong.
-        self.niri.show_scene_problem(&config);
+        self.niri.show_scene_problem();
         if self.niri.layout.background_images() != old_background_images
             || self.niri.layout.workspace_background_images() != old_workspace_background_images
             || scene_changed
@@ -3209,9 +3210,8 @@ impl Niri {
             scene: None,
             scene_loader,
             scene_fade: None,
-            scene_load_failed: None,
-            scene_draw_failed: false,
-            scene_camera_error: RefCell::new(None),
+            scene_path: PathBuf::new(),
+            scene_problem: None,
             hotkey_overlay,
             exit_confirm_dialog,
             #[cfg(feature = "dbus")]
@@ -4899,12 +4899,14 @@ impl Niri {
         match self.scene_loader.request(path) {
             Request::Unchanged => false,
             Request::Started => {
-                self.scene_load_failed = None;
+                // The problem of a Scene on screen stays with it until the new file is ready.
+                if self.scene.is_none() {
+                    self.scene_problem = None;
+                }
                 false
             }
             Request::NoFile => {
-                self.scene_load_failed = None;
-                self.scene_draw_failed = false;
+                self.scene_problem = None;
                 self.scene_fade = None;
                 self.scene.take().is_some()
             }
@@ -4917,7 +4919,7 @@ impl Niri {
         let Some((path, result)) = self.scene_loader.finish(loaded) else {
             return;
         };
-        self.scene_draw_failed = false;
+        self.scene_problem = None;
 
         match result {
             Ok(scene) => {
@@ -4930,32 +4932,61 @@ impl Niri {
                     self.scene_fade = (!anim.is_done()).then_some(anim);
                 }
                 self.scene = Some(Rc::new(LoadedScene::new(scene)));
-                self.scene_load_failed = None;
+                self.scene_path = path;
             }
             Err(err) => {
-                warn!("Scene {path:?} cannot be loaded: {err:#}");
                 self.scene_fade = None;
                 self.scene = None;
-                self.scene_load_failed = Some(path);
+                self.set_scene_problem(Problem::CannotBeLoaded {
+                    path,
+                    error: format!("{err:#}"),
+                });
             }
         }
         let config = self.config.clone();
         self.apply_scene_viewpoints(&config.borrow());
-        self.show_scene_problem(&config.borrow());
+        self.show_scene_problem();
         self.queue_redraw_all();
     }
 
-    /// Gives the layout the Viewpoint names of `config` for the Scene on screen.
+    /// Gives the layout the Viewpoint names of `config` for the Scene on screen, and decides
+    /// whether one of them, which the Scene does not contain, keeps the Scene off the screen.
     fn apply_scene_viewpoints(&mut self, config: &Config) {
-        let names = self.scene.as_ref().map(|_| ViewpointNames::from_config(config));
-        self.layout.set_scene_viewpoints(names);
+        let Some(scene) = &self.scene else {
+            self.layout.set_scene_viewpoints(None);
+            return;
+        };
+        if matches!(self.scene_problem, Some(Problem::CannotBeDrawn { .. })) {
+            return;
+        }
+
+        let names = ViewpointNames::from_config(config);
+        let unknown = check::unknown_viewpoints(&self.scene_path, scene.viewpoints(), &names);
+        match unknown.into_iter().next() {
+            Some(problem) => self.set_scene_problem(problem),
+            None => {
+                self.scene_problem = None;
+                self.layout.set_scene_viewpoints(Some(names));
+            }
+        }
     }
 
-    /// Shows a Scene that was not read from a file.
+    /// Records what keeps the Scene off the screen, and logs it once.
+    fn set_scene_problem(&mut self, problem: Problem) {
+        if self.scene_problem.as_ref() != Some(&problem) {
+            warn!("{problem}");
+        }
+        self.scene_problem = Some(problem);
+        // The monitors need no camera for a Scene that is not shown.
+        self.layout.set_scene_viewpoints(None);
+    }
+
+    /// Shows a Scene that was not read from a file. It counts as read from the file of the Scene
+    /// whose place it takes.
     #[cfg(test)]
     pub fn show_scene(&mut self, scene: scene::reader::Scene) {
         self.scene = Some(Rc::new(LoadedScene::new(scene)));
-        self.scene_draw_failed = false;
+        self.scene_problem = None;
         let config = self.config.clone();
         self.apply_scene_viewpoints(&config.borrow());
     }
@@ -4963,44 +4994,29 @@ impl Niri {
     /// Raises the notice of a Scene that could not be uploaded to the GPU when a frame tried to
     /// draw it. Call this after every frame.
     pub fn show_scene_draw_problem(&mut self) {
-        if self.scene_draw_failed {
+        if self.scene_problem.is_some() {
             return;
         }
         if !self.scene.as_ref().is_some_and(|s| s.failed_to_upload()) {
             return;
         }
 
-        self.scene_draw_failed = true;
-        let config = self.config.clone();
-        self.show_scene_problem(&config.borrow());
+        let path = self.scene_path.clone();
+        self.set_scene_problem(Problem::CannotBeDrawn { path });
+        self.show_scene_problem();
         self.queue_redraw_all();
     }
 
-    /// Raises the notice of what keeps the Scene that `config` names off the screen, if
-    /// anything does: its file failed to load, it could not be uploaded to the GPU, or the
-    /// config names a Viewpoint that the file does not contain.
+    /// Raises the notice of what keeps the Scene that the config names off the screen, if
+    /// anything does.
     ///
     /// Raises nothing while the file is being read: [`Niri::scene_loaded`] calls this again.
-    fn show_scene_problem(&mut self, config: &Config) {
-        if let Some(path) = &self.scene_load_failed {
-            self.config_error_notification.show_scene_error(path);
-            return;
-        }
-
+    fn show_scene_problem(&mut self) {
         if self.scene_loader.awaits_result() {
             return;
         }
-        let (Some(scene), Some(path)) = (&self.scene, &config.scene.file) else {
-            return;
-        };
-        if self.scene_draw_failed {
-            self.config_error_notification
-                .show_scene_draw_error(&path.0);
-            return;
-        }
-        if let Some(name) = self.layout.unknown_scene_viewpoint(scene.viewpoints()) {
-            self.config_error_notification
-                .show_unknown_viewpoint(name, &path.0);
+        if let Some(problem) = &self.scene_problem {
+            self.config_error_notification.show_scene_problem(problem);
         }
     }
 
@@ -5569,21 +5585,12 @@ impl Niri {
         };
         let state = self.output_state.get(output)?;
 
+        if self.scene_problem.is_some() {
+            return None;
+        }
+
         let mon = self.layout.monitor_for_output(output)?;
-        let camera = match mon.scene_camera(scene.viewpoints()) {
-            Ok(camera) => {
-                self.scene_camera_error.take();
-                camera
-            }
-            Err(err) => {
-                // Warn once, not on every frame.
-                let warned = self.scene_camera_error.replace(Some(err.clone()));
-                if warned.as_ref() != Some(&err) {
-                    warn!("the Scene is not shown: {err}");
-                }
-                return None;
-            }
-        };
+        let camera = mon.scene_camera(scene.viewpoints())?;
 
         let size = output.current_mode()?.size;
         let size = output.current_transform().transform_size(size);

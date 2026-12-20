@@ -5,7 +5,6 @@
 //! positions.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use std::fmt;
 use std::iter::zip;
 use std::ops::{Add, Mul, Sub};
 
@@ -33,26 +32,6 @@ impl From<&Viewpoint> for Camera {
         }
     }
 }
-
-/// Why a Scene has no camera for a place.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CameraError {
-    /// A position has a Viewpoint name that the Scene does not contain.
-    UnknownViewpoint(String),
-    /// The Scene has no Viewpoints.
-    NoViewpoints,
-}
-
-impl fmt::Display for CameraError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownViewpoint(name) => write!(f, "the Scene has no Viewpoint named {name:?}"),
-            Self::NoViewpoints => write!(f, "the Scene has no Viewpoints"),
-        }
-    }
-}
-
-impl std::error::Error for CameraError {}
 
 /// Returns the name that the list of Viewpoint names gives to a position: the names in order,
 /// starting again from the first one past the end of the list.
@@ -97,19 +76,6 @@ impl ViewpointNames {
             .find(|(ws_name, _)| ws_name.eq_ignore_ascii_case(name))
             .map(|(_, viewpoint)| viewpoint.as_str())
     }
-
-    /// Returns the first name that is not the name of one of `viewpoints`: the names of the list
-    /// first, then the own names of the named workspaces.
-    ///
-    /// An own name counts also while no workspace has the name of its workspace.
-    pub fn first_unknown(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
-        let own = self.own.iter().map(|(_, name)| name);
-        self.list
-            .iter()
-            .chain(own)
-            .map(String::as_str)
-            .find(|name| !viewpoints.iter().any(|v| v.name == *name))
-    }
 }
 
 /// Returns the camera at `place` on the camera path of an output.
@@ -122,6 +88,9 @@ impl ViewpointNames {
 /// [`viewpoint_for_position`] would give it from the names of `viewpoints`, in the order of the
 /// Scene file.
 ///
+/// Returns `None` when `name_at` gives a name that is not the name of one of `viewpoints`, and
+/// when there are no `viewpoints`.
+///
 /// The path is a smooth curve through the Viewpoints of the positions in order. At a whole
 /// `place` the camera is that position's Viewpoint exactly. In between, the camera position
 /// follows a Catmull-Rom curve, and so do the heading and the elevation of its direction. The
@@ -130,20 +99,16 @@ pub fn camera<'a>(
     viewpoints: &[Viewpoint],
     name_at: impl Fn(i64) -> Option<&'a str>,
     place: f64,
-) -> Result<Camera, CameraError> {
+) -> Option<Camera> {
     if viewpoints.is_empty() {
-        return Err(CameraError::NoViewpoints);
+        return None;
     }
 
     let stop = |position: i64| match name_at(position) {
-        Some(name) => viewpoints
-            .iter()
-            .find(|v| v.name == name)
-            .map(Camera::from)
-            .ok_or_else(|| CameraError::UnknownViewpoint(name.to_owned())),
+        Some(name) => viewpoints.iter().find(|v| v.name == name).map(Camera::from),
         None => {
             let idx = position.rem_euclid(viewpoints.len() as i64) as usize;
-            Ok(Camera::from(&viewpoints[idx]))
+            Some(Camera::from(&viewpoints[idx]))
         }
     };
 
@@ -160,7 +125,7 @@ pub fn camera<'a>(
         stop(before + 1)?,
         stop(before + 2)?,
     ];
-    Ok(between(stops, t))
+    Some(between(stops, t))
 }
 
 /// Returns the camera at the fraction `t` of the way from one camera to another, where no
@@ -255,7 +220,7 @@ mod tests {
     use approx::assert_abs_diff_eq;
 
     use super::*;
-    use crate::scene::example::{hall, HALL_VIEWPOINTS};
+    use crate::scene::example::hall;
     use crate::scene::reader::read;
 
     fn viewpoint(name: &str, position: [f32; 3], direction: Vec3, fov_y: f32) -> Viewpoint {
@@ -604,33 +569,9 @@ mod tests {
         let viewpoints = hall_viewpoints();
         let list = names(&["nave", "crypt"]);
 
-        assert_eq!(
-            camera(&viewpoints, |pos| viewpoint_for_position(&list, pos), 0.),
-            Err(CameraError::UnknownViewpoint("crypt".to_owned())),
-        );
-    }
-
-    #[test]
-    fn first_unknown_is_the_first_name_that_the_scene_does_not_contain() {
-        let viewpoints = hall_viewpoints();
-        let list = |list: &[&str]| ViewpointNames {
-            list: names(list),
-            own: Vec::new(),
-        };
-
-        assert_eq!(list(&HALL_VIEWPOINTS).first_unknown(&viewpoints), None);
-        assert_eq!(list(&[]).first_unknown(&viewpoints), None);
-        assert_eq!(
-            list(&["nave", "crypt", "tower"]).first_unknown(&viewpoints),
-            Some("crypt"),
-        );
-        // Names are compared exactly.
-        assert_eq!(list(&["Nave"]).first_unknown(&viewpoints), Some("Nave"));
-
-        // The own names come after the list.
-        let mut with_own = list(&["nave"]);
-        with_own.own = vec![("mail".to_owned(), "tower".to_owned())];
-        assert_eq!(with_own.first_unknown(&viewpoints), Some("tower"));
+        let camera = camera(&viewpoints, |pos| viewpoint_for_position(&list, pos), 0.);
+        assert_eq!(camera, None);
+        assert_eq!(super::camera(&[], |_| None, 0.), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::animation::{Animation, Clock};
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+use crate::scene::check::Problem;
 use crate::utils::{output_size, to_physical_precise_round};
 
 const PADDING: i32 = 8;
@@ -43,12 +44,8 @@ enum Content {
     Created(PathBuf),
     /// The background image at this path failed to load.
     BackgroundImageError(PathBuf),
-    /// The Scene file at this path failed to load.
-    SceneError(PathBuf),
-    /// The Scene of the file at this path could not be uploaded to the GPU.
-    SceneDrawError(PathBuf),
-    /// The config names a Viewpoint that the Scene file at `path` does not contain.
-    UnknownViewpoint { name: String, path: PathBuf },
+    /// Something keeps the Scene that the config names off the screen.
+    Scene(Problem),
 }
 
 enum State {
@@ -102,32 +99,10 @@ impl ConfigErrorNotification {
         self.show_error(Content::BackgroundImageError(path.to_owned()));
     }
 
-    /// Shows a notice that the Scene file at `path` failed to load.
+    /// Shows a notice of what keeps the Scene that the config names off the screen.
     ///
     /// Does nothing while the notice of a config that failed to parse is on screen.
-    pub fn show_scene_error(&mut self, path: &Path) {
-        self.show_scene_notice(Content::SceneError(path.to_owned()));
-    }
-
-    /// Shows a notice that the Scene of the file at `path` loaded and cannot be drawn.
-    ///
-    /// Does nothing while the notice of a config that failed to parse is on screen.
-    pub fn show_scene_draw_error(&mut self, path: &Path) {
-        self.show_scene_notice(Content::SceneDrawError(path.to_owned()));
-    }
-
-    /// Shows a notice that the config names the Viewpoint `name`, which the Scene file at `path`
-    /// does not contain.
-    ///
-    /// Does nothing while the notice of a config that failed to parse is on screen.
-    pub fn show_unknown_viewpoint(&mut self, name: &str, path: &Path) {
-        self.show_scene_notice(Content::UnknownViewpoint {
-            name: name.to_owned(),
-            path: path.to_owned(),
-        });
-    }
-
-    fn show_scene_notice(&mut self, content: Content) {
+    pub fn show_scene_problem(&mut self, problem: &Problem) {
         // A config that failed to parse is not in use, and the Scene is that of an older config,
         // so the config error is the one to fix first.
         let config_error_on_screen = self.content == Content::ConfigError
@@ -136,7 +111,7 @@ impl ConfigErrorNotification {
             return;
         }
 
-        self.show_error(content);
+        self.show_error(Content::Scene(problem.clone()));
     }
 
     fn show_error(&mut self, content: Content) {
@@ -257,11 +232,9 @@ fn render(
     let text = content.text(true);
     let border_color = match content {
         Content::Created(_) => (0.5, 1., 0.5),
-        Content::ConfigError
-        | Content::BackgroundImageError(_)
-        | Content::SceneError(_)
-        | Content::SceneDrawError(_)
-        | Content::UnknownViewpoint { .. } => (1., 0.3, 0.3),
+        Content::ConfigError | Content::BackgroundImageError(_) | Content::Scene(_) => {
+            (1., 0.3, 0.3)
+        }
     };
 
     let mut font = FontDescription::from_string(FONT);
@@ -327,9 +300,7 @@ impl Content {
                 format!("Created a default config file at {path}")
             }
             Content::BackgroundImageError(path) => background_image_error_text(path, markup),
-            Content::SceneError(path) => scene_error_text(path, markup),
-            Content::SceneDrawError(path) => scene_draw_error_text(path, markup),
-            Content::UnknownViewpoint { name, path } => unknown_viewpoint_text(name, path, markup),
+            Content::Scene(problem) => scene_problem_text(problem, markup),
         }
     }
 }
@@ -361,6 +332,18 @@ pub fn background_image_error_text(path: &Path, markup: bool) -> String {
     let path = format_path(path, markup);
     let command = format_command(markup);
     format!("Failed to load the background image {path}. Please run {command} to see the error.")
+}
+
+/// The text of the notice for what keeps a Scene off the screen. It names the file and says
+/// where the whole of the problem can be read.
+pub fn scene_problem_text(problem: &Problem, markup: bool) -> String {
+    match problem {
+        Problem::CannotBeLoaded { path, .. } => scene_error_text(path, markup),
+        Problem::CannotBeDrawn { path } => scene_draw_error_text(path, markup),
+        Problem::UnknownViewpoint { name, path, .. } => unknown_viewpoint_text(name, path, markup),
+        // niri shows such a Scene, and raises no notice for it.
+        Problem::OverMemoryLimit { .. } => problem.to_string(),
+    }
 }
 
 /// The text of the notice for a Scene file that failed to load.

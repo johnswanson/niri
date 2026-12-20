@@ -1,18 +1,24 @@
-//! What `niri validate` checks of the Scene that a config names. Uses no GL.
+//! What can be wrong with the Scene that a config names: what `niri validate` warns of, and what
+//! niri logs and raises its notice for. Uses no GL.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use niri_config::Config;
 
 use super::memory::{self, Memory};
+use super::path::ViewpointNames;
+use super::reader::Viewpoint;
 
-/// Something about the Scene of a config that its user should know before niri loads it.
-#[derive(Debug, Clone, PartialEq)]
+/// Something about the Scene of a config that its user should know.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    /// The Scene file cannot be loaded, so niri would show no Scene.
+    /// The Scene file cannot be loaded, so niri shows no Scene.
     CannotBeLoaded { path: PathBuf, error: String },
-    /// The config names a Viewpoint that the Scene file does not contain, so niri would show no
+    /// The Scene was loaded and cannot be uploaded to the GPU, so niri shows no Scene. This is
+    /// known only to a running niri.
+    CannotBeDrawn { path: PathBuf },
+    /// The config names a Viewpoint that the Scene file does not contain, so niri shows no
     /// Scene.
     UnknownViewpoint {
         path: PathBuf,
@@ -49,32 +55,8 @@ pub fn check(config: &Config) -> Vec<Problem> {
         }
     };
 
-    let mut problems = Vec::new();
-
-    let known: Vec<&str> = scene.viewpoints.iter().map(|v| v.name.as_str()).collect();
-    let mut unknown = |name: &String, workspace: Option<&str>| {
-        if known.contains(&name.as_str()) {
-            return;
-        }
-        let problem = Problem::UnknownViewpoint {
-            path: path.clone(),
-            name: name.clone(),
-            workspace: workspace.map(str::to_owned),
-            known: known.iter().map(|name| name.to_string()).collect(),
-        };
-        // The list may hold a name several times.
-        if !problems.contains(&problem) {
-            problems.push(problem);
-        }
-    };
-    for name in &config.scene.viewpoints {
-        unknown(name, None);
-    }
-    for workspace in &config.workspaces {
-        if let Some(name) = &workspace.viewpoint {
-            unknown(name, Some(&workspace.name.0));
-        }
-    }
+    let names = ViewpointNames::from_config(config);
+    let mut problems = unknown_viewpoints(path, &scene.viewpoints, &names);
 
     let memory = memory::estimate(&scene);
     if memory.total() > config.scene.memory_limit_bytes() {
@@ -88,11 +70,52 @@ pub fn check(config: &Config) -> Vec<Problem> {
     problems
 }
 
+/// Returns a [`Problem::UnknownViewpoint`] for each of `names` that is not the name of one of
+/// `viewpoints`, the Viewpoints of the Scene file at `path`: the names of the list first, then
+/// the own names of the named workspaces. A name that the list holds several times is returned
+/// once.
+///
+/// An own name counts also while no workspace has the name of its workspace.
+pub fn unknown_viewpoints(
+    path: &Path,
+    viewpoints: &[Viewpoint],
+    names: &ViewpointNames,
+) -> Vec<Problem> {
+    let mut problems = Vec::new();
+
+    let known: Vec<&str> = viewpoints.iter().map(|v| v.name.as_str()).collect();
+    let mut unknown = |name: &String, workspace: Option<&String>| {
+        if known.contains(&name.as_str()) {
+            return;
+        }
+        let problem = Problem::UnknownViewpoint {
+            path: path.to_owned(),
+            name: name.clone(),
+            workspace: workspace.cloned(),
+            known: known.iter().map(|name| name.to_string()).collect(),
+        };
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
+    };
+    for name in &names.list {
+        unknown(name, None);
+    }
+    for (workspace, name) in &names.own {
+        unknown(name, Some(workspace));
+    }
+
+    problems
+}
+
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CannotBeLoaded { path, error } => {
                 write!(f, "Scene {path:?} cannot be loaded: {error}")
+            }
+            Self::CannotBeDrawn { path } => {
+                write!(f, "Scene {path:?} cannot be uploaded to the GPU")
             }
             Self::UnknownViewpoint {
                 path,

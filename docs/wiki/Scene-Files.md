@@ -271,11 +271,12 @@ niri reads the file when it loads the config, in the background.
 niri reads a changed file at the next load of the config: after you export the file again, run `niri msg action load-config-file`.
 
 If the Scene does not appear, niri shows a notice at the top of the screen that names the file or the Viewpoint, and its log has the reason.
-The log has the `cannot be loaded` lines of the table in the same words, and for a Viewpoint name the line `the Scene is not shown: the Scene has no Viewpoint named "…"`.
+The log has the line of the table in the same words.
 When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
 
 A file that loads can still fail on the GPU, which `niri validate` does not use.
-niri then shows the notice `Failed to draw the Scene "…"`, keeps the workspace backgrounds, and logs the line `error uploading the Scene: …` with the reason, for example a GPU with only OpenGL ES 2 that has no 32-bit indices.
+niri then shows the notice `Failed to draw the Scene "…"` and keeps the workspace backgrounds.
+Its log has the line `Scene "…" cannot be uploaded to the GPU`, and before it the line `error uploading the Scene: …` with the reason, for example a GPU with only OpenGL ES 2 that has no 32-bit indices.
 
 When a Scene loads and looks wrong, check these causes first:
 

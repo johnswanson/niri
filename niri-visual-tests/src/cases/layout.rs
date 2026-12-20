@@ -452,7 +452,7 @@ impl TestCase for Layout {
 
         // The Scene is behind everything, fixed to the screen.
         if let Some((scene, target)) = &self.scene {
-            if let Ok(camera) = monitor.scene_camera(scene.viewpoints()) {
+            if let Some(camera) = monitor.scene_camera(scene.viewpoints()) {
                 let scale = self.output.current_scale().fractional_scale();
 
                 // In the overview each workspace is a tinted pane over the Scene.

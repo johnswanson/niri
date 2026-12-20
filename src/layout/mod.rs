@@ -73,7 +73,6 @@ use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{BakedBuffer, RenderCtx};
 use crate::rubber_band::RubberBand;
 use crate::scene::path::ViewpointNames;
-use crate::scene::reader::Viewpoint;
 use crate::utils::transaction::{Transaction, TransactionBlocker};
 use crate::utils::{
     ensure_min_max_size_maybe_zero, output_matches_name, output_size,
@@ -3929,6 +3928,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Sets the Viewpoint names of the Scene on screen, or `None` when no Scene is on screen.
+    ///
+    /// Every name must be the name of a Viewpoint of that Scene.
     pub fn set_scene_viewpoints(&mut self, names: Option<ViewpointNames>) {
         if self.options.scene_viewpoints == names {
             return;
@@ -3940,12 +3941,6 @@ impl<W: LayoutElement> Layout<W> {
         });
     }
 
-    /// Returns the first Viewpoint name in effect that is not the name of one of `viewpoints`,
-    /// which keeps a Scene with these Viewpoints off every output.
-    pub fn unknown_scene_viewpoint(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
-        let names = self.options.scene_viewpoints.as_ref()?;
-        names.first_unknown(viewpoints)
-    }
 
     pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
         &self.options.background_images

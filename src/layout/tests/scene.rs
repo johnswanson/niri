@@ -3,7 +3,7 @@ use glam::Vec3;
 use niri_config::animations::{Curve, EasingParams, Kind, SpringParams};
 
 use super::*;
-use crate::scene::path::{Camera, CameraError};
+use crate::scene::path::Camera;
 use crate::scene::reader::Viewpoint;
 
 const LINEAR: Kind = Kind::Easing(EasingParams {
@@ -480,22 +480,6 @@ fn the_camera_path_past_the_last_named_workspace_runs_on_through_the_list() {
 
     assert_eq!(camera_x(&mut layout, &scene, 3.), 30.);
     assert_eq!(camera_x(&mut layout, &scene, 4.), 10.);
-}
-
-#[test]
-fn own_viewpoint_name_that_the_scene_does_not_contain_gives_no_camera() {
-    // The workspace `ws5` does not exist, and still its own name counts.
-    let layout = set_up_five_positions(options_with_own_viewpoints(3, &[5]));
-    let mon = layout.active_monitor_ref().unwrap();
-
-    let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2"]);
-    assert_eq!(
-        mon.scene_camera(&scene),
-        Err(CameraError::UnknownViewpoint("own5".to_owned())),
-    );
-
-    let scene = viewpoints_in_a_row(&["viewpoint0", "viewpoint1", "viewpoint2", "own5"]);
-    assert!(mon.scene_camera(&scene).is_ok());
 }
 
 /// One output with a window on each of its first two workspaces, the second one active, and the
