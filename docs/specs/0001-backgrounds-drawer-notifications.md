@@ -45,7 +45,7 @@ Three features in a personal fork of niri, each in its own module and behind con
 18. As a niri user, I want opening the Drawer to narrow the workspace's visible strip without resizing any window, so that my windows keep their sizes.
 19. As a niri user, I want the view to scroll when the Drawer opens only as far as needed to keep the focused workspace column visible, and not at all when that column is already clear of the Drawer, so that the Drawer never hides what I am working in and the focused window does not move without need.
 20. As a niri user, I want the Drawer to slide in and out, so that I can see where it comes from.
-21. As a niri user, I want the Drawer to stay inside the working area, so that it never covers my bar.
+21. As a niri user, I want the Drawer's windows to stay inside the working area, and its panel to run behind my bar over the full height of the output, so that the Drawer's windows never cover my bar and the panel leaves no gap above or below itself.
 22. As a niri user, I want the Drawer to stay open or closed when I switch workspaces, so that Slack stays beside whatever I go to.
 23. As a niri user with two outputs, I want the open Drawer to move to the output that has focus, so that it follows me.
 24. As a niri user, I want the Drawer to have its own background color, opacity, and background effect, so that I can make it a blurred glass panel.

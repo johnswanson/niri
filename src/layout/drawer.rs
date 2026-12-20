@@ -244,6 +244,27 @@ impl<W: LayoutElement> Drawer<W> {
         Rectangle::new(Point::new(x, top), Size::new(width, height))
     }
 
+    /// Returns the area that the open Drawer's panel covers, in output coordinates.
+    ///
+    /// The panel has the width of `area()` and the full height of the output, so it runs behind
+    /// bars at the top and bottom edges. The Drawer's windows stay inside `area()`.
+    pub fn panel_area(&self) -> Rectangle<f64, Logical> {
+        let scale = self.scale.fractional_scale();
+        let area = self.area();
+        let height = f64::max(
+            1. / scale,
+            round_logical_in_physical(scale, self.output_size.h),
+        );
+        Rectangle::new(Point::new(area.loc.x, 0.), Size::new(area.size.w, height))
+    }
+
+    /// Returns `panel_area()` relative to the top-left corner of the open Drawer.
+    fn panel_area_in_space(&self) -> Rectangle<f64, Logical> {
+        let mut panel_area = self.panel_area();
+        panel_area.loc -= self.area().loc;
+        panel_area
+    }
+
     /// Returns how far the Drawer has slid in: 0 when closed, 1 when open.
     fn open_progress(&self) -> f64 {
         match &self.open_anim {
@@ -479,7 +500,7 @@ impl<W: LayoutElement> Drawer<W> {
     /// Gives the Drawer's spaces the size of the Drawer's area.
     fn update_space_geometry(&mut self) {
         let size = self.area().size;
-        self.panel_buffer.resize(size);
+        self.panel_buffer.resize(self.panel_area().size);
         self.space
             .set_view_size(self.scale, self.transform, size, Rectangle::from_size(size));
         self.space
@@ -928,9 +949,10 @@ impl<W: LayoutElement> Drawer<W> {
                 .render_scrolling(ctx.r(), xray_pos, focus_ring, layer, push!());
         }
 
+        let panel_area = self.panel_area_in_space();
         let elem = SolidColorRenderElement::from_buffer(
             &self.panel_buffer,
-            Point::new(0., 0.),
+            panel_area.loc,
             1.,
             Kind::Unspecified,
         );
@@ -943,7 +965,7 @@ impl<W: LayoutElement> Drawer<W> {
                 &mut self.background_effect.borrow_mut(),
                 ctx.as_gles(),
                 None,
-                Rectangle::from_size(area.size),
+                panel_area,
                 scale,
                 self.options.blur,
                 CornerRadius::default(),
@@ -956,7 +978,7 @@ impl<W: LayoutElement> Drawer<W> {
         // The shadow lies beside the panel, outside the Drawer's area, so it gets the wider crop
         // of the dialogs.
         self.shadow
-            .render(ctx.renderer, Point::new(0., 0.), push!(dialog_crop_bounds));
+            .render(ctx.renderer, panel_area.loc, push!(dialog_crop_bounds));
     }
 
     /// Returns what the Drawer has under the point, given in output coordinates.
@@ -1160,8 +1182,8 @@ impl<W: LayoutElement> Drawer<W> {
 
         assert_eq!(
             self.panel_buffer.size(),
-            area.size,
-            "the Drawer's panel must have the size of the Drawer's area"
+            self.panel_area().size,
+            "the Drawer's panel must have the width of the Drawer's area and the height of the output"
         );
         assert_eq!(
             self.panel_buffer.color(),

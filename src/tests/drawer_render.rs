@@ -1,5 +1,7 @@
-use client::ClientId;
+use client::{ClientId, LayerConfigureProps};
 use niri_config::{Action, Config};
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::screen::{render_output, Screen};
@@ -295,4 +297,44 @@ fn closed_drawer_draws_no_shadow() {
             "pixel at {point:?}"
         );
     }
+}
+
+// Adds a yellow bar of 32 px along the top edge of the output, with an exclusive zone. It is on
+// the bottom layer, which is drawn below the Drawer, so that the test sees what the Drawer
+// draws in the bar's strip.
+fn add_top_bar(f: &mut Fixture, id: ClientId) {
+    let layer = f.client(id).create_layer(None, Layer::Bottom, "bar");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::Left | Anchor::Right | Anchor::Top),
+        size: Some((0, 32)),
+        exclusive_zone: Some(32),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer_of_color(rgb(YELLOW));
+    layer.set_size(1280, 32);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+}
+
+#[test]
+fn drawer_panel_runs_behind_a_bar_and_drawer_windows_stay_below_it() {
+    let (mut f, id, _windows) = set_up();
+    add_top_bar(&mut f, id);
+    assert_eq!(f.niri().layout.drawer().area().loc.y, 32.);
+
+    let screen = render(&mut f);
+    // The bar's strip: the bar beside the Drawer, and the panel over the bar.
+    assert_pixel(&screen, (500, 10), YELLOW);
+    assert_pixel(&screen, (860, 10), MAGENTA);
+    assert_pixel(&screen, (1270, 0), MAGENTA);
+    // The Drawer's window is 16 px below the bar, with the panel in the gap.
+    assert_pixel(&screen, (900, 40), MAGENTA);
+    assert_pixel(&screen, (900, 60), BLUE);
+    assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
 }

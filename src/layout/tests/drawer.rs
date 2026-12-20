@@ -2339,6 +2339,25 @@ fn drawer_is_inside_the_working_area() {
 }
 
 #[test]
+fn drawer_panel_has_the_height_of_the_output() {
+    let mut layout = Layout::<TestWindow>::default();
+    // The same bars as in `drawer_is_inside_the_working_area()`, on the 1280 × 720 output.
+    layout.drawer.set_output_working_area(Rectangle::new(
+        Point::from((0., 32.)),
+        Size::from((1200., 688.)),
+    ));
+    layout.toggle_drawer();
+
+    // As wide as the Drawer's area and at the same x, from the top edge of the output to its
+    // bottom edge.
+    assert_eq!(
+        layout.drawer().panel_area(),
+        Rectangle::new(Point::from((773., 0.)), Size::from((427., 720.)))
+    );
+    layout.verify_invariants();
+}
+
+#[test]
 fn move_to_new_workspace_from_the_drawer_adds_the_workspace_that_takes_the_window() {
     for column_form in [false, true] {
         let mut layout = check_ops([

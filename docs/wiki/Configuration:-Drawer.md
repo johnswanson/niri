@@ -76,8 +76,12 @@ drawer {
 }
 ```
 
-The Drawer stays inside the area that bars and other layer-shell surfaces with an exclusive zone leave free.
+The Drawer's windows stay inside the area that bars and other layer-shell surfaces with an exclusive zone leave free.
 If that area is narrower than the configured width, the Drawer is as wide as the area.
+
+The Drawer's panel has the full height of the output, so it runs behind a bar at the top or bottom edge.
+A bar on the top or overlay layer is drawn above the panel, and a translucent bar shows the panel behind it.
+A bar on the bottom or background layer is drawn below the panel, so an opaque panel hides the part of the bar at the Drawer's edge.
 
 ### `background-color`
 
@@ -163,7 +167,8 @@ The block takes the same properties as the [`shadow`](./Configuration:-Layout.md
 - `inactive-color`: the color while the workspace has focus. By default, this is `color` at three quarters of its opacity.
 - `draw-behind-window`: set to `true` to draw the shadow behind the panel too, where it shows through a translucent panel.
 
-The shadow stays inside the same area as the Drawer: the area that bars and other layer-shell surfaces with an exclusive zone leave free.
+The shadow has the height of the panel.
+It does not reach over a bar that has an exclusive zone at the left or right edge of the output.
 
 ### `default-column-width`
 
@@ -252,7 +257,6 @@ This holds however the focused output changes:
 If the Drawer had focus, it keeps focus on the new output.
 The exception is a click on a workspace window, or `focus-follows-mouse` onto one: this focuses the workspace, as it does on a single output.
 
-<<<<<<< HEAD
 ### Stacking
 
 In the normal view the order, from bottom to top, is: the tiled windows of the workspace, the Drawer with its columns, the floating windows of the workspace.
@@ -271,7 +275,7 @@ In the [overview](./Overview.md), the Drawer is not zoomed out.
 It is drawn at full size on its edge, above the workspaces and their floating windows, also when the focused workspace window is fullscreen.
 A click on a Drawer window goes to that window and focuses the Drawer, and the overview stays open.
 While the Drawer has focus in the overview, its focused window gets the keys you type.
-=======
+
 ### Dialogs
 
 A window whose parent is a Drawer window, such as a dialog, opens in the Drawer, with or without the [`open-in-drawer`](./Configuration:-Window-Rules.md#open-in-drawer) rule.
@@ -285,7 +289,6 @@ A floating dialog is shown and hidden with the Drawer.
 `focus-floating`, `focus-tiling` and `switch-focus-between-floating-and-tiling` move focus between the dialogs and the columns of the Drawer while the Drawer has focus.
 
 Dialogs are the only floating windows of the Drawer: `toggle-window-floating` does nothing there.
->>>>>>> backgrounds-drawer-notifications
 
 ### Actions
 
