@@ -99,6 +99,16 @@ impl<T: Texture> TextureBuffer<T> {
         self
     }
 
+    /// Returns this buffer with the commit counter replaced by `commit`.
+    ///
+    /// A new buffer starts at the same commit as every other new buffer. An owner that draws
+    /// into the texture again, and makes a buffer with the same id for each frame, must give a
+    /// different commit after each draw, or damage tracking sees no change.
+    pub fn with_commit(mut self, commit: CommitCounter) -> Self {
+        self.commit_counter = commit;
+        self
+    }
+
     pub fn texture_scale(&self) -> Scale<f64> {
         self.scale
     }
