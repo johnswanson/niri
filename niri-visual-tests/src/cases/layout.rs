@@ -9,10 +9,9 @@ use niri::layout::{
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
-use niri::scene::path::ViewpointNames;
-use niri::scene::render::{LoadedScene, SceneTarget};
-use niri::scene::{example, reader};
-use niri_config::{Color, OutputName, PresetSize};
+use niri::scene::render::SceneTarget;
+use niri::scene::{self, example, reader};
+use niri_config::{Color, Config, OutputName, PresetSize};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::utils::{
     Relocate, RelocateRenderElement, RescaleRenderElement,
@@ -37,7 +36,7 @@ pub struct Layout {
     steps: HashMap<Duration, DynStepFn>,
     draw_backgrounds: bool,
     /// The Scene that is drawn behind the workspaces, and what the output last drew of it.
-    scene: Option<(LoadedScene, SceneTarget)>,
+    scene: Option<(scene::State, SceneTarget)>,
 }
 
 /// Makes an opaque image with stripes of two colors, `period` pixels apart.
@@ -151,16 +150,23 @@ impl Layout {
         rv
     }
 
+    /// Shows the example hall as niri shows a Scene.
+    fn show_hall(&mut self) {
+        let hall = reader::read(&example::hall()).unwrap();
+        // No file is loaded, so the results of the loads are not needed.
+        let (mut scene, _loads) = scene::State::new();
+        // No list: the positions take the hall's Viewpoints in the order of the file.
+        let names = scene.show(hall, &Config::default());
+        self.layout.set_scene_viewpoints(names);
+        self.scene = Some((scene, SceneTarget::new()));
+    }
+
     /// The example hall behind six workspaces with one window each. The view travels between the
     /// hall's Viewpoints as the workspaces switch.
     pub fn scene(args: Args) -> Self {
         let mut rv = Self::new(args);
 
-        let hall = reader::read(&example::hall()).unwrap();
-        rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
-        // No list: the positions take the hall's Viewpoints in the order of the file.
-        let names = ViewpointNames::default();
-        rv.layout.set_scene_viewpoints(Some(names));
+        rv.show_hall();
 
         // One window on each of the first six workspaces, so that none of them is removed.
         for id in 0..6 {
@@ -189,11 +195,7 @@ impl Layout {
     pub fn scene_overview(args: Args) -> Self {
         let mut rv = Self::new(args);
 
-        let hall = reader::read(&example::hall()).unwrap();
-        rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
-        // No list: the positions take the hall's Viewpoints in the order of the file.
-        let names = ViewpointNames::default();
-        rv.layout.set_scene_viewpoints(Some(names));
+        rv.show_hall();
 
         // One window on each of the first six workspaces, so that none of them is removed.
         for id in 0..6 {
@@ -459,29 +461,33 @@ impl TestCase for Layout {
 
         // The Scene is behind everything, fixed to the screen.
         if let Some((scene, target)) = &self.scene {
-            if let Some(camera) = monitor.scene_camera(scene.viewpoints()) {
-                let scale = self.output.current_scale().fractional_scale();
+            let scale = self.output.current_scale().fractional_scale();
+            let frame = scene.frame(
+                renderer,
+                target,
+                |viewpoints| monitor.scene_camera(viewpoints),
+                monitor.workspace_tint_opacity(),
+                size,
+                scale.into(),
+                0.,
+            );
 
-                // In the overview each workspace is a tinted pane over the Scene.
-                let tint = monitor.workspace_tint_opacity();
-                if tint > 0. {
-                    let zoom = monitor.overview_zoom();
-                    for (ws, geo) in monitor.workspaces_with_render_geo() {
-                        let elem = ws.render_tint(tint);
-                        let elem = RescaleRenderElement::from_element(elem, Point::new(0, 0), zoom);
-                        let loc = geo.loc.to_physical_precise_round(scale);
-                        let elem =
-                            RelocateRenderElement::from_element(elem, loc, Relocate::Relative);
-                        rv.push(Box::new(elem) as _);
-                    }
-                    monitor.render_workspace_shadows(renderer, &mut |elem| {
-                        rv.push(Box::new(elem) as _)
-                    });
-                }
-
-                if let Some(elem) = target.render(renderer, scene, camera, size, scale.into()) {
+            // In the overview each workspace is a tinted pane over the Scene.
+            if frame.tint > 0. {
+                let zoom = monitor.overview_zoom();
+                for (ws, geo) in monitor.workspaces_with_render_geo() {
+                    let elem = ws.render_tint(frame.tint);
+                    let elem = RescaleRenderElement::from_element(elem, Point::new(0, 0), zoom);
+                    let loc = geo.loc.to_physical_precise_round(scale);
+                    let elem = RelocateRenderElement::from_element(elem, loc, Relocate::Relative);
                     rv.push(Box::new(elem) as _);
                 }
+                monitor
+                    .render_workspace_shadows(renderer, &mut |elem| rv.push(Box::new(elem) as _));
+            }
+
+            if let Some(elem) = frame.scene {
+                rv.push(Box::new(elem) as _);
             }
         }
 

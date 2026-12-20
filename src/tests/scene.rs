@@ -501,7 +501,7 @@ fn config_reload_that_changes_only_the_dimming_redraws_without_reading_the_file(
     let dir = TempDir::new("scene-reload-dimming");
     let hall = write_hall(&dir);
     let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
-    let loaded = f.niri().scene.clone().unwrap();
+    let loaded = f.niri().scene.scene().unwrap();
     let authored = samples(&render(&mut f));
     assert_eq!(draw_count(&mut f), 1);
     // The hall is bright enough for the dimming to show.
@@ -516,7 +516,7 @@ fn config_reload_that_changes_only_the_dimming_redraws_without_reading_the_file(
     };
     reload_without_waiting(&mut f, dimmed_config());
     assert!(!f.niri().is_scene_loading());
-    assert!(Rc::ptr_eq(&loaded, &f.niri().scene.clone().unwrap()));
+    assert!(Rc::ptr_eq(&loaded, &f.niri().scene.scene().unwrap()));
 
     let dimmed = samples(&render(&mut f));
     assert_eq!(draw_count(&mut f), 2);
@@ -753,9 +753,9 @@ fn the_view_travels_and_asks_for_frames_after_a_workspace_moved() {
     assert!(f.niri().is_scene_view_travelling(&output));
 
     // Without a Scene the travel shows nothing, and needs no frame.
-    let scene = f.niri().scene.take();
+    let scene = f.niri().scene.swap_scene(None);
     assert!(!f.niri().is_scene_view_travelling(&output));
-    f.niri().scene = scene;
+    f.niri().scene.swap_scene(scene);
 
     f.niri_complete_animations();
     assert_color(middle(&mut f, 1), BLUE);
@@ -921,12 +921,12 @@ fn config_reload_applies_a_changed_list_without_reading_the_file_again() {
     };
     let mut f = set_up(config_with_viewpoint("entrance"), (640, 360));
     let before = samples(&render(&mut f));
-    let scene = f.niri().scene.clone().unwrap();
+    let scene = f.niri().scene.scene().unwrap();
 
     reload_without_waiting(&mut f, config_with_viewpoint("apse"));
 
     assert!(!f.niri().is_scene_loading());
-    assert!(Rc::ptr_eq(&scene, f.niri().scene.as_ref().unwrap()));
+    assert!(Rc::ptr_eq(&scene, &f.niri().scene.scene().unwrap()));
     assert!(
         samples(&render(&mut f)) != before,
         "the view did not change"
@@ -1078,7 +1078,7 @@ fn notice_for_a_bad_scene_file_returns_at_each_reload_until_the_file_loads() {
     drop(file);
     reload(&mut f, config(&dir, Some(&path)));
     assert_eq!(notice(&mut f), None);
-    assert!(f.niri().scene.is_some());
+    assert!(f.niri().scene.has_scene());
 }
 
 #[test]
@@ -1228,7 +1228,7 @@ fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
     let dir = TempDir::new("scene-reload-same");
     let hall = write_hall(&dir);
     let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
-    let first = f.niri().scene.clone().unwrap();
+    let first = f.niri().scene.scene().unwrap();
 
     // A reload that changes other settings and not the file starts no load.
     let mut other = config(&dir, Some(&hall));
@@ -1236,7 +1236,7 @@ fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
     other.layout.gaps = 32.;
     reload_without_waiting(&mut f, other);
     assert!(!f.niri().is_scene_loading());
-    let second = f.niri().scene.clone().unwrap();
+    let second = f.niri().scene.scene().unwrap();
     assert!(Rc::ptr_eq(&first, &second));
 
     // Another file is read.
@@ -1245,7 +1245,7 @@ fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
     reload_without_waiting(&mut f, config(&dir, Some(&copy)));
     assert!(f.niri().is_scene_loading());
     finish_loading(&mut f);
-    let third = f.niri().scene.clone().unwrap();
+    let third = f.niri().scene.scene().unwrap();
     assert!(!Rc::ptr_eq(&first, &third));
 
     // The same file with new contents is read.
@@ -1257,7 +1257,7 @@ fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
     reload_without_waiting(&mut f, config(&dir, Some(&copy)));
     assert!(f.niri().is_scene_loading());
     finish_loading(&mut f);
-    let fourth = f.niri().scene.clone().unwrap();
+    let fourth = f.niri().scene.scene().unwrap();
     assert!(!Rc::ptr_eq(&third, &fourth));
 }
 
@@ -1284,7 +1284,7 @@ fn old_scene_stays_until_the_new_file_has_loaded() {
     let dir = TempDir::new("scene-replace");
     let hall = write_hall(&dir);
     let mut f = set_up(config_with_linear_fade(&dir, Some(&hall)), (640, 360));
-    let old = f.niri().scene.clone().unwrap();
+    let old = f.niri().scene.scene().unwrap();
 
     let pipe = Pipe::new(&dir, "new.glb");
     reload_without_waiting(&mut f, config_with_linear_fade(&dir, Some(&pipe.path)));
@@ -1294,14 +1294,14 @@ fn old_scene_stays_until_the_new_file_has_loaded() {
         f.dispatch();
     }
     assert!(f.niri().is_scene_loading());
-    assert!(Rc::ptr_eq(&old, f.niri().scene.as_ref().unwrap()));
+    assert!(Rc::ptr_eq(&old, &f.niri().scene.scene().unwrap()));
     assert!(!samples(&render(&mut f)).contains(&RED));
 
     pipe.write(&example::hall());
     dispatch_until(&mut f, "the new Scene has loaded", |f| {
         !f.niri().is_scene_loading()
     });
-    assert!(!Rc::ptr_eq(&old, f.niri().scene.as_ref().unwrap()));
+    assert!(!Rc::ptr_eq(&old, &f.niri().scene.scene().unwrap()));
     // The new Scene takes the place of the old one without a fade.
     assert!(!samples(&render(&mut f)).contains(&RED));
 }
@@ -1348,14 +1348,14 @@ fn result_of_an_older_load_does_not_replace_a_newer_scene() {
     reload_without_waiting(&mut f, config(&dir, Some(&slow.path)));
     reload_without_waiting(&mut f, config(&dir, Some(&hall)));
     dispatch_until(&mut f, "the second file has loaded", |f| {
-        f.niri().scene.is_some()
+        f.niri().scene.has_scene()
     });
-    let newer = f.niri().scene.clone().unwrap();
+    let newer = f.niri().scene.scene().unwrap();
     assert!(f.niri().is_scene_loading());
 
     slow.write(&example::hall());
     finish_loading(&mut f);
-    assert!(Rc::ptr_eq(&newer, f.niri().scene.as_ref().unwrap()));
+    assert!(Rc::ptr_eq(&newer, &f.niri().scene.scene().unwrap()));
 }
 
 #[test]
@@ -1367,7 +1367,7 @@ fn removing_the_scene_block_during_a_load_leaves_the_positional_backgrounds() {
     reload_without_waiting(&mut f, config(&dir, None));
     pipe.write(&example::hall());
     finish_loading(&mut f);
-    assert!(f.niri().scene.is_none());
+    assert!(!f.niri().scene.has_scene());
     assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
 }
 

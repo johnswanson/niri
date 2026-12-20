@@ -183,10 +183,8 @@ use crate::render_helpers::{
     background_image, encompassing_geo, render_to_encompassing_texture, render_to_shm,
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
-use crate::scene::check::{self, Problem};
-use crate::scene::loader::{Loaded, Loader, Request};
-use crate::scene::path::ViewpointNames;
-use crate::scene::render::{LoadedScene, SceneTarget};
+use crate::scene::loader::Loaded;
+use crate::scene::render::SceneTarget;
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
@@ -465,22 +463,8 @@ pub struct Niri {
 
     pub screenshot_ui: ScreenshotUi,
     pub config_error_notification: ConfigErrorNotification,
-    /// The Scene that every output shows behind its workspaces, if the config names one and it
-    /// could be loaded.
-    pub scene: Option<Rc<LoadedScene>>,
-    /// Loads the Scene file that the config names.
-    scene_loader: Loader,
-    /// The fade-in of `scene` over the Positional backgrounds, from 0 to 1.
-    scene_fade: Option<Animation>,
-    /// Whether niri has had a Scene since it started. Until then no frame does anything for the
-    /// Scene.
-    scene_was_shown: bool,
-    /// The file that `scene` was read from. Empty for a Scene that was not read from a file.
-    scene_path: PathBuf,
-    /// What keeps the Scene that the config names off the screen, if anything does: its file
-    /// failed to load, it cannot be uploaded to the GPU, or the config names a Viewpoint that it
-    /// does not contain.
-    scene_problem: Option<Problem>,
+    /// The Scene that every output shows behind its workspaces, and the load of its file.
+    pub scene: scene::State,
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
     #[cfg(feature = "dbus")]
@@ -1816,10 +1800,10 @@ impl State {
                 .config_error_notification
                 .show_background_image_error(&path);
         }
-        let scene_changed = self.niri.request_scene(&config);
+        let scene_changed = self.niri.scene.request(&config);
         // While the Scene of the new config loads, the old Scene stays on screen, and with it
         // the Viewpoint names of the old config, which may not be in the new file.
-        if !self.niri.scene_loader.awaits_result() {
+        if !self.niri.scene.awaits_file() {
             self.niri.apply_scene_viewpoints(&config);
         }
         // After the notice of a background image, so that the Scene has the notice when both
@@ -2765,15 +2749,14 @@ impl Niri {
         let mut layout = Layout::new(animation_clock.clone(), &config_);
         let failed_background_image = load_background_images(&mut layout, &config_);
 
-        let (mut scene_loader, loaded_scenes) = Loader::new();
+        let (mut scene, loaded_scenes) = scene::State::new();
         event_loop
             .insert_source(loaded_scenes, |event, _, state| match event {
                 calloop::channel::Event::Msg(loaded) => state.niri.scene_loaded(loaded),
                 calloop::channel::Event::Closed => (),
             })
             .unwrap();
-        let scene_path = config_.scene.file.as_ref().map(|path| path.0.as_path());
-        scene_loader.request(scene_path);
+        scene.request(&config_);
 
         let (blocker_cleared_tx, blocker_cleared_rx) = mpsc::channel();
 
@@ -3210,12 +3193,7 @@ impl Niri {
 
             screenshot_ui,
             config_error_notification,
-            scene: None,
-            scene_loader,
-            scene_fade: None,
-            scene_was_shown: false,
-            scene_path: PathBuf::new(),
-            scene_problem: None,
+            scene,
             hotkey_overlay,
             exit_confirm_dialog,
             #[cfg(feature = "dbus")]
@@ -4892,123 +4870,48 @@ impl Niri {
         }
     }
 
-    /// Asks for the Scene that `config` names. Returns whether the Scene on screen changed.
-    ///
-    /// A Scene file that was not loaded yet loads in the background, and the Scene on screen
-    /// stays until [`Niri::scene_loaded`] replaces it. Only the path of the file and the time of
-    /// its last modification decide whether it is loaded: no other setting of the `scene` block
-    /// makes niri read the file again.
-    fn request_scene(&mut self, config: &Config) -> bool {
-        let path = config.scene.file.as_ref().map(|path| path.0.as_path());
-        match self.scene_loader.request(path) {
-            Request::Unchanged => false,
-            Request::Started => {
-                // The problem of a Scene on screen stays with it until the new file is ready.
-                if self.scene.is_none() {
-                    self.scene_problem = None;
-                }
-                false
-            }
-            Request::NoFile => {
-                self.scene_problem = None;
-                self.scene_fade = None;
-                self.scene.take().is_some()
-            }
-        }
-    }
-
     /// Shows a Scene that the loader has read, or returns to the Positional backgrounds when the
     /// file could not be read.
     fn scene_loaded(&mut self, loaded: Loaded) {
-        let Some((path, result)) = self.scene_loader.finish(loaded) else {
-            return;
-        };
-        self.scene_problem = None;
-
-        match result {
-            Ok(scene) => {
-                // A Scene that replaces another one appears at once. A fade-in that is running
-                // goes on with the new Scene.
-                if self.scene.is_none() {
-                    let config = self.config.borrow();
-                    let config = config.animations.workspace_background_crossfade.0;
-                    let anim = Animation::new(self.clock.clone(), 0., 1., 0., config);
-                    self.scene_fade = (!anim.is_done()).then_some(anim);
-                }
-                self.scene = Some(Rc::new(LoadedScene::new(scene)));
-                self.scene_was_shown = true;
-                self.scene_path = path;
-            }
-            Err(err) => {
-                self.scene_fade = None;
-                self.scene = None;
-                self.set_scene_problem(Problem::CannotBeLoaded {
-                    path,
-                    error: format!("{err:#}"),
-                });
-            }
-        }
         let config = self.config.clone();
-        self.apply_scene_viewpoints(&config.borrow());
+        let config = config.borrow();
+        let fade = config.animations.workspace_background_crossfade.0;
+        let clock = self.clock.clone();
+        let fade_in = || Animation::new(clock, 0., 1., 0., fade);
+        if !self.scene.loaded(loaded, fade_in) {
+            return;
+        }
+
+        self.apply_scene_viewpoints(&config);
         self.show_scene_problem();
         self.queue_redraw_all();
     }
 
-    /// Gives the layout the Viewpoint names of `config` for the Scene on screen, and decides
-    /// whether one of them, which the Scene does not contain, keeps the Scene off the screen.
+    /// Gives the layout the Viewpoint names of `config` for the Scene on screen, or none when no
+    /// Scene is drawn: the monitors then keep no cameras.
     fn apply_scene_viewpoints(&mut self, config: &Config) {
-        let Some(scene) = &self.scene else {
-            self.layout.set_scene_viewpoints(None);
-            return;
-        };
-        if matches!(self.scene_problem, Some(Problem::CannotBeDrawn { .. })) {
-            return;
-        }
-
-        let names = ViewpointNames::from_config(config);
-        let unknown = check::unknown_viewpoints(&self.scene_path, scene.viewpoints(), &names);
-        match unknown.into_iter().next() {
-            Some(problem) => self.set_scene_problem(problem),
-            None => {
-                self.scene_problem = None;
-                self.layout.set_scene_viewpoints(Some(names));
-            }
-        }
-    }
-
-    /// Records what keeps the Scene off the screen, and logs it once.
-    fn set_scene_problem(&mut self, problem: Problem) {
-        if self.scene_problem.as_ref() != Some(&problem) {
-            warn!("{problem}");
-        }
-        self.scene_problem = Some(problem);
-        // The monitors need no camera for a Scene that is not shown.
-        self.layout.set_scene_viewpoints(None);
+        let names = self.scene.viewpoint_names(config);
+        self.layout.set_scene_viewpoints(names);
     }
 
     /// Shows a Scene that was not read from a file. It counts as read from the file of the Scene
     /// whose place it takes.
     #[cfg(test)]
     pub fn show_scene(&mut self, scene: scene::reader::Scene) {
-        self.scene = Some(Rc::new(LoadedScene::new(scene)));
-        self.scene_was_shown = true;
-        self.scene_problem = None;
         let config = self.config.clone();
-        self.apply_scene_viewpoints(&config.borrow());
+        let names = self.scene.show(scene, &config.borrow());
+        self.layout.set_scene_viewpoints(names);
     }
 
     /// Raises the notice of a Scene that could not be uploaded to the GPU when a frame tried to
     /// draw it. Call this after every frame.
     pub fn show_scene_draw_problem(&mut self) {
-        if self.scene_problem.is_some() {
-            return;
-        }
-        if !self.scene.as_ref().is_some_and(|s| s.failed_to_upload()) {
+        if !self.scene.find_draw_problem() {
             return;
         }
 
-        let path = self.scene_path.clone();
-        self.set_scene_problem(Problem::CannotBeDrawn { path });
+        // The monitors need no camera for a Scene that is not shown.
+        self.layout.set_scene_viewpoints(None);
         self.show_scene_problem();
         self.queue_redraw_all();
     }
@@ -5018,10 +4921,7 @@ impl Niri {
     ///
     /// Raises nothing while the file is being read: [`Niri::scene_loaded`] calls this again.
     fn show_scene_problem(&mut self) {
-        if self.scene_loader.awaits_result() {
-            return;
-        }
-        if let Some(problem) = &self.scene_problem {
+        if let Some(problem) = self.scene.problem_to_show() {
             self.config_error_notification.show_scene_problem(problem);
         }
     }
@@ -5029,13 +4929,13 @@ impl Niri {
     /// Whether a Scene file is being read in the background.
     #[cfg(test)]
     pub fn is_scene_loading(&self) -> bool {
-        self.scene_loader.is_loading()
+        self.scene.is_loading()
     }
 
     /// Whether the view of the Scene on the output is travelling after a workspace changed its
     /// position without a switch, so that the output needs a frame.
     pub fn is_scene_view_travelling(&self, output: &Output) -> bool {
-        self.scene.is_some()
+        self.scene.has_scene()
             && self
                 .layout
                 .monitor_for_output(output)
@@ -5045,9 +4945,7 @@ impl Niri {
     pub fn advance_animations(&mut self) {
         let _span = tracy_client::span!("Niri::advance_animations");
 
-        if self.scene_fade.as_ref().is_some_and(|fade| fade.is_done()) {
-            self.scene_fade = None;
-        }
+        self.scene.advance_animations();
 
         self.layout.advance_animations();
         self.config_error_notification.advance_animations();
@@ -5329,30 +5227,10 @@ impl Niri {
         }
 
         // Draw the Scene now, to know whether it takes the place of the workspace backgrounds.
-        let scene = self.render_scene(ctx.renderer.as_gles_renderer(), output);
-        // A Scene that fades in is translucent, so the workspace backgrounds are drawn too. The
-        // Scene is below them, where they would hide it, so each workspace also gets the part of
-        // the Scene that is behind it, drawn above its background.
-        let scene_above_backgrounds = scene.as_ref().filter(|_| self.scene_fade.is_some());
-        let draw_backgrounds = scene.is_none() || scene_above_backgrounds.is_some();
-        // In the overview the Scene shows through each workspace, and a tint in the workspace
-        // background color marks the workspace's bounds. The tint fades in with the Scene.
-        let scene_alpha = self.scene_alpha();
-        let full_tint = self
-            .layout
-            .monitor_for_output(output)
-            .filter(|_| scene.is_some())
-            .map_or(0., |mon| mon.workspace_tint_opacity());
-        let tint = full_tint * scene_alpha;
-        // The Scene below the tint and above the background, at the opacity that makes the three
-        // together a mix of the background and the tinted Scene in the proportion of the fade.
-        let scene_cut_alpha = (1. - full_tint) * scene_alpha / (1. - tint);
-        let scene_cut_to = |geo: Rectangle<f64, Logical>| {
-            let geo = geo.to_physical_precise_round(output_scale);
-            let mut scene = scene_above_backgrounds?.clone();
-            scene.0 = scene.0.with_alpha(scene_cut_alpha);
-            CropRenderElement::from_element(scene, output_scale, geo)
-        };
+        let scene_frame = self.scene_frame(ctx.renderer.as_gles_renderer(), output);
+        let draw_backgrounds = scene_frame.draw_backgrounds;
+        let tint = scene_frame.tint;
+        let scene_cut_to = |geo| scene_frame.scene_cut_to(geo, output_scale);
 
         // Draw the hotkey overlay on top.
         if let Some(element) = self.hotkey_overlay.render(ctx.renderer, output) {
@@ -5566,7 +5444,7 @@ impl Niri {
 
         // The Scene is fixed to the screen, behind all workspaces. It stands in the place of the
         // backdrop, and hides the backdrop and the layer surfaces within it.
-        if let Some(scene) = scene {
+        if let Some(scene) = scene_frame.scene {
             push(scene.into());
         }
 
@@ -5577,45 +5455,27 @@ impl Niri {
         push(backdrop);
     }
 
-    /// Returns the Scene as the output sees it, if there is a Scene and it can be drawn.
-    ///
-    /// The Scene is translucent while it fades in.
-    fn render_scene(
-        &self,
-        renderer: &mut GlesRenderer,
-        output: &Output,
-    ) -> Option<PrimaryGpuTextureRenderElement> {
-        let Some(scene) = &self.scene else {
-            // The GL objects of a Scene that the config no longer names.
-            if self.scene_was_shown {
-                scene::render::free_dropped(renderer);
-            }
-            return None;
+    /// Returns what the output draws for the Scene in this frame.
+    fn scene_frame(&self, renderer: &mut GlesRenderer, output: &Output) -> scene::Frame {
+        let state = self.output_state.get(output);
+        let mon = self.layout.monitor_for_output(output);
+        let size = output.current_mode().map(|mode| mode.size);
+        let (Some(state), Some(mon), Some(size)) = (state, mon, size) else {
+            return scene::Frame::without_scene();
         };
-        let state = self.output_state.get(output)?;
 
-        if self.scene_problem.is_some() {
-            return None;
-        }
-
-        let mon = self.layout.monitor_for_output(output)?;
-        let camera = mon.scene_camera(scene.viewpoints())?;
-
-        let size = output.current_mode()?.size;
         let size = output.current_transform().transform_size(size);
         let scale = Scale::from(output.current_scale().fractional_scale());
         let dimming = self.config.borrow().scene.dimming.0 as f32;
-        let alpha = self.scene_alpha();
-        state
-            .scene_target
-            .render_with_alpha(renderer, scene, camera, size, scale, dimming, alpha)
-    }
-
-    /// Returns the opacity of the Scene, which is below 1 while the Scene fades in.
-    fn scene_alpha(&self) -> f32 {
-        self.scene_fade
-            .as_ref()
-            .map_or(1., |fade| fade.clamped_value().clamp(0., 1.) as f32)
+        self.scene.frame(
+            renderer,
+            &state.scene_target,
+            |viewpoints| mon.scene_camera(viewpoints),
+            mon.workspace_tint_opacity(),
+            size,
+            scale,
+            dimming,
+        )
     }
 
     pub fn fill_xray_elements(&self, mut ctx: RenderCtx<GlesRenderer>, output: &Output) {
@@ -5806,7 +5666,7 @@ impl Niri {
             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= state.screen_transition.is_some();
-            state.unfinished_animations_remain |= self.scene_fade.is_some();
+            state.unfinished_animations_remain |= self.scene.is_fading_in();
             state.unfinished_animations_remain |= scene_view_travelling;
 
             // Also keep redrawing if the current cursor is animated.

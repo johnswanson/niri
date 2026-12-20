@@ -19,7 +19,10 @@ pub mod memory;
 pub mod path;
 pub mod reader;
 pub mod render;
+pub mod state;
 pub mod travel;
+
+pub use state::{Frame, State};
 
 /// Reads the Scene file at `path`. Uses no GL, so it can run on any thread.
 pub fn read_file(path: &Path) -> anyhow::Result<reader::Scene> {
