@@ -1041,3 +1041,34 @@ fn fine_texture_seen_small_is_its_mean_color() {
     }
     assert_color(screen.at(170, 100), BLACK);
 }
+
+#[test]
+fn tiles_show_texture_times_vertex_color_texture_alone_and_vertex_color_alone() {
+    let dir = TempDir::new("scene-tiles");
+    let path = dir.path("tiles.glb");
+    fs::write(&path, example::tiles()).unwrap();
+    let mut config = base_config();
+    config.scene.file = Some(ScenePath(path));
+    let mut f = set_up(config, (400, 200));
+    let screen = render(&mut f);
+
+    // The Viewpoint is at (0, 1.5, 4) and looks along -Z with a vertical field of view of 90°,
+    // so a point at the distance d in front of it, x to the right and y above it, is at
+    // (200 + 100 x / d, 100 - 100 y / d) on the screen.
+
+    // The floor at (0.5, 0, 0.5), the middle of a light tile: 200 in sRGB, which is linear
+    // 0.578, times the vertex color there, 0.742, is linear 0.429, which is 175 in sRGB.
+    assert_color(screen.at(214, 143), [175, 175, 175, 255]);
+
+    // The wall at (-3, 3, -10) and at (3, 3, -10): the two halves of the painting. JPEG does
+    // not keep colors exactly.
+    let close =
+        |actual: [u8; 4], expected: [u8; 3]| zip(actual, expected).all(|(a, e)| a.abs_diff(e) <= 6);
+    let left = screen.at(179, 89);
+    let right = screen.at(221, 89);
+    assert!(close(left, [230, 120, 30]), "{left:?}");
+    assert!(close(right, [30, 140, 160]), "{right:?}");
+
+    // The front of the block at (3.5, 1, -2): linear (0.6, 0.1, 0.1).
+    assert_color(screen.at(258, 108), [203, 89, 89, 255]);
+}

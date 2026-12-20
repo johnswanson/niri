@@ -1,10 +1,12 @@
-//! The example Scene: a hall of columns and colored windows, with six Viewpoints.
+//! The example Scene: a hall of columns and colored windows, with six Viewpoints. Also the
+//! tiles, a small textured Scene that the tests draw.
 //!
-//! The file is generated and not stored, so that the repo holds no binary and the example can
+//! The files are generated and not stored, so that the repo holds no binary and the examples can
 //! change with the renderer.
 
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::io::Cursor;
 use std::iter::zip;
 
 use glam::{Mat3, Quat, Vec3};
@@ -13,8 +15,11 @@ use gltf::json::accessor::{ComponentType, GenericComponentType, Type};
 use gltf::json::buffer::{Stride, Target};
 use gltf::json::mesh::Semantic;
 use gltf::json::scene::UnitQuaternion;
+use gltf::json::texture::{MagFilter, MinFilter, WrappingMode};
 use gltf::json::validation::Checked::Valid;
 use gltf::json::{self, Index};
+use image::codecs::jpeg::JpegEncoder;
+use image::{ImageFormat, Rgb, RgbImage};
 
 /// The names of the hall's Viewpoints, in the order of the loop that they form: down the nave,
 /// around the apse, and back along the aisles.
@@ -199,6 +204,105 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+/// A view of `len` bytes of the binary buffer of a file, from `offset` on.
+fn view(
+    offset: usize,
+    len: usize,
+    stride: Option<Stride>,
+    target: Option<Target>,
+) -> json::buffer::View {
+    json::buffer::View {
+        buffer: Index::new(0),
+        byte_length: len.into(),
+        byte_offset: Some(offset.into()),
+        byte_stride: stride,
+        name: None,
+        target: target.map(Valid),
+        extensions: None,
+        extras: Default::default(),
+    }
+}
+
+/// An accessor of `count` items of the given type, from `offset` on in a buffer view.
+fn accessor(
+    view: u32,
+    offset: usize,
+    count: usize,
+    component: ComponentType,
+    type_: Type,
+) -> json::Accessor {
+    json::Accessor {
+        buffer_view: Some(Index::new(view)),
+        byte_offset: Some(offset.into()),
+        count: count.into(),
+        component_type: Valid(GenericComponentType(component)),
+        extensions: None,
+        extras: Default::default(),
+        type_: Valid(type_),
+        min: None,
+        max: None,
+        name: None,
+        normalized: false,
+        sparse: None,
+    }
+}
+
+/// A node with a perspective camera at `position` that looks at `target`, both named `name`.
+///
+/// `index` is the index that the camera will have in the file.
+fn camera_node(
+    index: usize,
+    name: &str,
+    position: [f32; 3],
+    target: [f32; 3],
+    fov_y: f32,
+) -> (json::Node, json::Camera) {
+    // A glTF camera looks along its own -Z axis, with its +Y axis up.
+    let back = (Vec3::from(position) - Vec3::from(target)).normalize();
+    let right = Vec3::Y.cross(back).normalize();
+    let up = back.cross(right);
+    let rotation = Quat::from_mat3(&Mat3::from_cols(right, up, back));
+
+    let node = json::Node {
+        camera: Some(Index::new(index as u32)),
+        name: Some(name.to_owned()),
+        translation: Some(position),
+        rotation: Some(UnitQuaternion(rotation.to_array())),
+        ..Default::default()
+    };
+    let camera = json::Camera {
+        name: Some(name.to_owned()),
+        orthographic: None,
+        perspective: Some(json::camera::Perspective {
+            aspect_ratio: None,
+            yfov: fov_y,
+            zfar: Some(Z_FAR),
+            znear: Z_NEAR,
+            extensions: None,
+            extras: Default::default(),
+        }),
+        type_: Valid(json::camera::Type::Perspective),
+        extensions: None,
+        extras: Default::default(),
+    };
+    (node, camera)
+}
+
+/// Packs a glTF document and its binary buffer into the bytes of a binary glTF file.
+fn pack(root: &json::Root, bin: Vec<u8>) -> Vec<u8> {
+    let glb = Glb {
+        header: Header {
+            magic: *b"glTF",
+            version: 2,
+            // The length is computed when the file is written.
+            length: 0,
+        },
+        json: json::serialize::to_vec(root).unwrap().into(),
+        bin: Some(bin.into()),
+    };
+    glb.to_vec().unwrap()
+}
+
 /// Writes the hall as a binary glTF file: one mesh of unlit, vertex-colored triangles, and a node
 /// with a perspective camera for each Viewpoint.
 fn to_glb(hall: &Boxes) -> Vec<u8> {
@@ -217,31 +321,6 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
     }
     let indices_len = bin.len() - vertices_len;
     bin.resize(bin.len().next_multiple_of(4), 0);
-
-    let view = |offset: usize, len: usize, stride, target| json::buffer::View {
-        buffer: Index::new(0),
-        byte_length: len.into(),
-        byte_offset: Some(offset.into()),
-        byte_stride: stride,
-        name: None,
-        target: Some(Valid(target)),
-        extensions: None,
-        extras: Default::default(),
-    };
-    let accessor = |view, offset: usize, count: usize, component, type_| json::Accessor {
-        buffer_view: Some(Index::new(view)),
-        byte_offset: Some(offset.into()),
-        count: count.into(),
-        component_type: Valid(GenericComponentType(component)),
-        extensions: None,
-        extras: Default::default(),
-        type_: Valid(type_),
-        min: None,
-        max: None,
-        name: None,
-        normalized: false,
-        sparse: None,
-    };
 
     let vertex_count = hall.positions.len();
     let min = hall.positions.iter().copied().reduce(Vec3::min).unwrap();
@@ -290,34 +369,9 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
     }];
     let mut cameras = Vec::new();
     for (name, (position, target)) in zip(HALL_VIEWPOINTS, VIEWPOINTS) {
-        // A glTF camera looks along its own -Z axis, with its +Y axis up.
-        let back = (Vec3::from(position) - Vec3::from(target)).normalize();
-        let right = Vec3::Y.cross(back).normalize();
-        let up = back.cross(right);
-        let rotation = Quat::from_mat3(&Mat3::from_cols(right, up, back));
-
-        nodes.push(json::Node {
-            camera: Some(Index::new(cameras.len() as u32)),
-            name: Some(name.to_owned()),
-            translation: Some(position),
-            rotation: Some(UnitQuaternion(rotation.to_array())),
-            ..Default::default()
-        });
-        cameras.push(json::Camera {
-            name: Some(name.to_owned()),
-            orthographic: None,
-            perspective: Some(json::camera::Perspective {
-                aspect_ratio: None,
-                yfov: FOV_Y,
-                zfar: Some(Z_FAR),
-                znear: Z_NEAR,
-                extensions: None,
-                extras: Default::default(),
-            }),
-            type_: Valid(json::camera::Type::Perspective),
-            extensions: None,
-            extras: Default::default(),
-        });
+        let (node, camera) = camera_node(cameras.len(), name, position, target, FOV_Y);
+        nodes.push(node);
+        cameras.push(camera);
     }
 
     let root = json::Root {
@@ -334,9 +388,14 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
                 0,
                 vertices_len,
                 Some(Stride(VERTEX_SIZE)),
-                Target::ArrayBuffer,
+                Some(Target::ArrayBuffer),
             ),
-            view(vertices_len, indices_len, None, Target::ElementArrayBuffer),
+            view(
+                vertices_len,
+                indices_len,
+                None,
+                Some(Target::ElementArrayBuffer),
+            ),
         ],
         cameras,
         extensions_used: vec!["KHR_materials_unlit".to_owned()],
@@ -353,17 +412,267 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
         ..Default::default()
     };
 
-    let glb = Glb {
-        header: Header {
-            magic: *b"glTF",
-            version: 2,
-            // The length is computed when the file is written.
-            length: 0,
-        },
-        json: json::serialize::to_vec(&root).unwrap().into(),
-        bin: Some(bin.into()),
+    pack(&root, bin)
+}
+
+/// The name of the one Viewpoint of the tiles.
+pub const TILES_VIEWPOINTS: [&str; 1] = ["room"];
+
+/// Generates the tiles, the textured test model, as the bytes of a binary glTF file.
+///
+/// It is a room with one mesh of each kind that a Scene can hold. The floor has a PNG texture
+/// of tiles that repeats, and vertex colors that darken it toward the wall. The wall has a JPEG
+/// texture that is stretched over it once, and white vertex colors. A block has vertex colors
+/// and no texture.
+///
+/// The Viewpoint stands at (0, 1.5, 4) and looks along -Z with a vertical field of view of 90°.
+pub fn tiles() -> Vec<u8> {
+    // Two by two tiles of 16 pixels, light at the top left.
+    let tiles = RgbImage::from_fn(32, 32, |x, y| {
+        let light = (x / 16 + y / 16) % 2 == 0;
+        Rgb([if light { 200 } else { 90 }; 3])
+    });
+    let mut png = Cursor::new(Vec::new());
+    tiles.write_to(&mut png, ImageFormat::Png).unwrap();
+
+    // Orange on the left and teal on the right.
+    let painting = RgbImage::from_fn(32, 16, |x, _| {
+        Rgb(if x < 16 {
+            [230, 120, 30]
+        } else {
+            [30, 140, 160]
+        })
+    });
+    let mut jpeg = Vec::new();
+    painting
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 95))
+        .unwrap();
+
+    let floor = Part {
+        positions: [[-6., 0., 6.], [6., 0., 6.], [6., 0., -10.], [-6., 0., -10.]]
+            .map(Vec3::from)
+            .to_vec(),
+        colors: [1., 1., 0.25, 0.25].map(Vec3::splat).to_vec(),
+        // A tile is one unit of the floor wide, and the picture holds two tiles each way.
+        tex_coords: vec![[-3., 3.], [3., 3.], [3., -5.], [-3., -5.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        material: 0,
     };
-    glb.to_vec().unwrap()
+    let wall = Part {
+        positions: [
+            [-6., 0., -10.],
+            [6., 0., -10.],
+            [6., 6., -10.],
+            [-6., 6., -10.],
+        ]
+        .map(Vec3::from)
+        .to_vec(),
+        colors: vec![Vec3::ONE; 4],
+        tex_coords: vec![[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        material: 1,
+    };
+    let mut block = Boxes::default();
+    block.add([3.5, 1., -2.5], [1., 2., 1.], |_, _| {
+        Vec3::new(0.6, 0.1, 0.1)
+    });
+    let block = Part {
+        positions: block.positions,
+        colors: block.colors,
+        tex_coords: Vec::new(),
+        indices: block.indices,
+        material: 2,
+    };
+
+    // The binary buffer: the attributes and the indices of each part, each in a view of its
+    // own, and then the two pictures.
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut primitives = Vec::new();
+    for part in [floor, wall, block] {
+        let mut attributes = BTreeMap::new();
+        let mut add = |semantic, floats: Vec<f32>, type_, bounds: Option<[Vec3; 2]>| {
+            let start = bin.len();
+            bin.extend(floats.iter().flat_map(|float| float.to_le_bytes()));
+            let count = part.positions.len();
+            let mut accessor = accessor(views.len() as u32, 0, count, ComponentType::F32, type_);
+            if let Some([min, max]) = bounds {
+                accessor.min = Some(json::Value::from(min.to_array().to_vec()));
+                accessor.max = Some(json::Value::from(max.to_array().to_vec()));
+            }
+            attributes.insert(Valid(semantic), Index::new(accessors.len() as u32));
+            views.push(view(
+                start,
+                bin.len() - start,
+                None,
+                Some(Target::ArrayBuffer),
+            ));
+            accessors.push(accessor);
+        };
+
+        let flat = |vectors: &[Vec3]| vectors.iter().flat_map(|v| v.to_array()).collect();
+        let min = part.positions.iter().copied().reduce(Vec3::min).unwrap();
+        let max = part.positions.iter().copied().reduce(Vec3::max).unwrap();
+        add(
+            Semantic::Positions,
+            flat(&part.positions),
+            Type::Vec3,
+            Some([min, max]),
+        );
+        add(Semantic::Colors(0), flat(&part.colors), Type::Vec3, None);
+        if !part.tex_coords.is_empty() {
+            add(
+                Semantic::TexCoords(0),
+                part.tex_coords.iter().flatten().copied().collect(),
+                Type::Vec2,
+                None,
+            );
+        }
+
+        let start = bin.len();
+        bin.extend(part.indices.iter().flat_map(|index| index.to_le_bytes()));
+        let index_accessor = accessor(
+            views.len() as u32,
+            0,
+            part.indices.len(),
+            ComponentType::U16,
+            Type::Scalar,
+        );
+        views.push(view(
+            start,
+            bin.len() - start,
+            None,
+            Some(Target::ElementArrayBuffer),
+        ));
+        bin.resize(bin.len().next_multiple_of(4), 0);
+
+        primitives.push(json::mesh::Primitive {
+            attributes,
+            extensions: None,
+            extras: Default::default(),
+            indices: Some(Index::new(accessors.len() as u32)),
+            material: Some(Index::new(part.material)),
+            mode: Valid(json::mesh::Mode::Triangles),
+            targets: None,
+        });
+        accessors.push(index_accessor);
+    }
+
+    let mut images = Vec::new();
+    for (name, mime_type, bytes) in [
+        ("tiles", "image/png", png.into_inner()),
+        ("painting", "image/jpeg", jpeg),
+    ] {
+        images.push(json::Image {
+            buffer_view: Some(Index::new(views.len() as u32)),
+            mime_type: Some(json::image::MimeType(mime_type.to_owned())),
+            name: Some(name.to_owned()),
+            uri: None,
+            extensions: None,
+            extras: Default::default(),
+        });
+        views.push(view(bin.len(), bytes.len(), None, None));
+        bin.extend(bytes);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+    }
+
+    let sampler = |wrap| json::texture::Sampler {
+        mag_filter: Some(Valid(MagFilter::Linear)),
+        min_filter: Some(Valid(MinFilter::LinearMipmapLinear)),
+        wrap_s: Valid(wrap),
+        wrap_t: Valid(wrap),
+        ..Default::default()
+    };
+    let texture = |index| json::Texture {
+        name: None,
+        sampler: Some(Index::new(index)),
+        source: Index::new(index),
+        extensions: None,
+        extras: Default::default(),
+    };
+    // The lighting is baked, so a viewer must not light the room again.
+    let material = |name: &str, texture: Option<u32>| json::Material {
+        name: Some(name.to_owned()),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_texture: texture.map(|index| json::texture::Info {
+                index: Index::new(index),
+                tex_coord: 0,
+                extensions: None,
+                extras: Default::default(),
+            }),
+            ..Default::default()
+        },
+        extensions: Some(json::extensions::material::Material {
+            unlit: Some(json::extensions::material::Unlit {}),
+        }),
+        ..Default::default()
+    };
+
+    let [name] = TILES_VIEWPOINTS;
+    let (camera_node, camera) = camera_node(0, name, [0., 1.5, 4.], [0., 1.5, -10.], FRAC_PI_2);
+
+    let root = json::Root {
+        accessors,
+        buffers: vec![json::Buffer {
+            byte_length: bin.len().into(),
+            name: None,
+            uri: None,
+            extensions: None,
+            extras: Default::default(),
+        }],
+        buffer_views: views,
+        cameras: vec![camera],
+        extensions_used: vec!["KHR_materials_unlit".to_owned()],
+        images,
+        materials: vec![
+            material("floor", Some(0)),
+            material("wall", Some(1)),
+            material("block", None),
+        ],
+        meshes: vec![json::Mesh {
+            extensions: None,
+            extras: Default::default(),
+            name: Some("room".to_owned()),
+            primitives,
+            weights: None,
+        }],
+        samplers: vec![
+            sampler(WrappingMode::Repeat),
+            sampler(WrappingMode::ClampToEdge),
+        ],
+        scene: Some(Index::new(0)),
+        scenes: vec![json::Scene {
+            extensions: None,
+            extras: Default::default(),
+            name: Some("tiles".to_owned()),
+            nodes: vec![Index::new(0), Index::new(1)],
+        }],
+        nodes: vec![
+            json::Node {
+                mesh: Some(Index::new(0)),
+                name: Some("room".to_owned()),
+                ..Default::default()
+            },
+            camera_node,
+        ],
+        textures: vec![texture(0), texture(1)],
+        ..Default::default()
+    };
+
+    pack(&root, bin)
+}
+
+/// A part of the tiles: indexed triangles of one material.
+struct Part {
+    positions: Vec<Vec3>,
+    /// Linear colors, one per position.
+    colors: Vec<Vec3>,
+    /// One per position, or none for a part without a texture.
+    tex_coords: Vec<[f32; 2]>,
+    indices: Vec<u16>,
+    /// The index of the material in the file.
+    material: u32,
 }
 
 #[cfg(test)]
@@ -371,7 +680,7 @@ mod tests {
     use glam::{Vec3, Vec4};
 
     use super::*;
-    use crate::scene::reader::{self, Mesh, Scene};
+    use crate::scene::reader::{self, Mesh, Scene, TextureData, Wrap};
 
     fn read_hall() -> Scene {
         reader::read(&hall()).unwrap()
@@ -469,5 +778,44 @@ mod tests {
         let window = color_at(&scene, Vec3::new(2.5, 15.5, 23.5), 2);
         let expected = Vec4::new(1., 1., 0.00046, 1.);
         assert!(window.abs_diff_eq(expected, 1e-4), "{window}");
+    }
+
+    #[test]
+    fn the_tiles_have_a_png_and_a_jpeg_texture_and_a_mesh_of_each_kind() {
+        let bytes = tiles();
+        let scene = reader::read(&bytes).unwrap();
+
+        let names: Vec<_> = scene.viewpoints.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, TILES_VIEWPOINTS);
+
+        // The pictures are in the file in their two formats.
+        let contains = |magic: &[u8]| bytes.windows(magic.len()).any(|window| window == magic);
+        assert!(contains(b"\x89PNG\r\n\x1a\n"));
+        assert!(contains(b"\xff\xd8\xff"));
+
+        // The floor: its tiles repeat, and its vertex colors darken them toward the wall.
+        let [floor, wall, block] = &scene.meshes[..] else {
+            panic!("expected three meshes, got {}", scene.meshes.len());
+        };
+        let tiles = &scene.textures[floor.texture.unwrap()];
+        assert_eq!((tiles.width, tiles.height), (32, 32));
+        assert_eq!(tiles.wrap, [Wrap::Repeat; 2]);
+        let TextureData::Rgba8(pixels) = &tiles.data;
+        assert_eq!(pixels[..4], [200, 200, 200, 255]);
+        assert_eq!(pixels[16 * 4..][..4], [90, 90, 90, 255]);
+        let colors =
+            |mesh: &Mesh| -> Vec<f32> { mesh.vertices.iter().map(|v| v.color[0]).collect() };
+        assert!(colors(floor).contains(&1.) && colors(floor).contains(&0.25));
+
+        // The wall: a painting that does not repeat, with nothing baked into the vertices.
+        let painting = &scene.textures[wall.texture.unwrap()];
+        assert_ne!(wall.texture, floor.texture);
+        assert_eq!((painting.width, painting.height), (32, 16));
+        assert_eq!(painting.wrap, [Wrap::ClampToEdge; 2]);
+        assert!(colors(wall).iter().all(|c| *c == 1.));
+
+        // The block has vertex colors and no texture.
+        assert_eq!(block.texture, None);
+        assert!(colors(block).iter().all(|c| *c == 0.6));
     }
 }
