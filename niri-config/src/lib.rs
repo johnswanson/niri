@@ -1360,11 +1360,17 @@ mod tests {
         assert_debug_snapshot!(do_parse("").scene, @"
         Scene {
             file: None,
+            dimming: FloatOrInt(
+                0.0,
+            ),
         }
         ");
         assert_debug_snapshot!(do_parse("scene {}").scene, @"
         Scene {
             file: None,
+            dimming: FloatOrInt(
+                0.0,
+            ),
         }
         ");
 
@@ -1382,6 +1388,9 @@ mod tests {
                     "/scenes/hall.glb",
                 ),
             ),
+            dimming: FloatOrInt(
+                0.0,
+            ),
         }
         "#);
 
@@ -1395,6 +1404,50 @@ mod tests {
         assert_eq!(
             parsed.scene.file,
             Some(ScenePath(PathBuf::from("/etc/niri/scenes/hall.glb"))),
+        );
+    }
+
+    #[test]
+    fn parse_scene_dimming() {
+        // Without the key the Scene is not dimmed.
+        assert_eq!(do_parse(r#"scene { file "/a.glb"; }"#).scene.dimming.0, 0.);
+
+        let parsed = do_parse(r#"scene { file "/a.glb"; dimming 0.25; }"#);
+        assert_debug_snapshot!(parsed.scene, @r#"
+        Scene {
+            file: Some(
+                ScenePath(
+                    "/a.glb",
+                ),
+            ),
+            dimming: FloatOrInt(
+                0.25,
+            ),
+        }
+        "#);
+
+        // Both ends of the range are allowed, as integers too.
+        assert_eq!(do_parse("scene { dimming 0; }").scene.dimming.0, 0.);
+        assert_eq!(do_parse("scene { dimming 1; }").scene.dimming.0, 1.);
+        assert_eq!(do_parse("scene { dimming 1.0; }").scene.dimming.0, 1.);
+    }
+
+    #[test]
+    fn parse_scene_dimming_errors() {
+        let out_of_range = "value must be between 0 and 1";
+        assert_parse_error("scene { dimming 1.01; }", out_of_range);
+        assert_parse_error("scene { dimming -0.01; }", out_of_range);
+        assert_parse_error("scene { dimming 2; }", out_of_range);
+        assert_parse_error("scene { dimming -1; }", out_of_range);
+        assert_parse_error(
+            "scene { dimming; }",
+            "additional argument `dimming` is required",
+        );
+        assert_parse_error(r#"scene { dimming "0.5"; }"#, "only numbers are recognized");
+        assert_parse_error("scene { dimming 0.2 0.3; }", "unexpected argument");
+        assert_parse_error(
+            "scene { dimming 0.2; dimming 0.3; }",
+            "duplicate node `dimming`",
         );
     }
 
@@ -2421,6 +2474,9 @@ mod tests {
                     ScenePath(
                         "scenes/hall.glb",
                     ),
+                ),
+                dimming: FloatOrInt(
+                    0.0,
                 ),
             },
             clipboard: Clipboard {

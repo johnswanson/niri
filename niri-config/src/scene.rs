@@ -3,15 +3,19 @@ use std::path::PathBuf;
 use knuffel::errors::DecodeError;
 
 use crate::utils::expand_home_path;
+use crate::FloatOrInt;
 
 /// The Scene: a 3D world that every output shows behind its workspaces in place of the workspace
 /// background images.
 ///
 /// Without a file the feature is off.
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq, Eq)]
+#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
 pub struct Scene {
     #[knuffel(child, unwrap(argument))]
     pub file: Option<ScenePath>,
+    /// How far the Scene is darkened: 0 leaves its colors as authored, and 1 makes it black.
+    #[knuffel(child, unwrap(argument), default)]
+    pub dimming: FloatOrInt<0, 1>,
 }
 
 /// Path to a Scene file, with `~` expanded and a relative path resolved against the directory of
