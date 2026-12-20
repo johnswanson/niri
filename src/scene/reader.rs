@@ -1,19 +1,24 @@
-//! The Scene reader: the bytes of a binary glTF file in, meshes and Viewpoints out.
+//! The Scene reader: the bytes of a binary glTF file in, meshes, textures, and Viewpoints out.
 
+use std::io::Cursor;
 use std::iter::zip;
 use std::{fmt, mem};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use gltf::accessor::{DataType, Dimensions};
 use gltf::buffer::Source;
 use gltf::camera::Projection;
 use gltf::mesh::Mode;
+use gltf::texture::WrappingMode;
 use gltf::{Accessor, Gltf, Node, Primitive, Semantic};
+use image::{ImageFormat, ImageReader};
 
 /// A Scene as its file gives it, ready to upload.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Scene {
     pub meshes: Vec<Mesh>,
+    /// The base color textures that the meshes use, each one once.
+    pub textures: Vec<Texture>,
     /// The Viewpoints, in the order in which the file's nodes hold them.
     pub viewpoints: Vec<Viewpoint>,
 }
@@ -24,6 +29,9 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     /// Three indices into `vertices` per triangle.
     pub indices: Vec<u32>,
+    /// The base color texture, as an index into [`Scene::textures`]. The color of a point of the
+    /// mesh is the texture's color there times the vertex color.
+    pub texture: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -32,6 +40,44 @@ pub struct Vertex {
     pub position: [f32; 3],
     /// Linear RGBA, as glTF stores vertex colors. White when the file gives the mesh no colors.
     pub color: [f32; 4],
+    /// Where the vertex lies in the texture of its mesh: (0, 0) is the top left corner of the
+    /// picture and (1, 1) the bottom right one. Zero when the mesh has no texture.
+    pub tex_coord: [f32; 2],
+}
+
+/// A picture that meshes are painted with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    /// What the texture shows outside the coordinates from 0 to 1, across and down.
+    pub wrap: [Wrap; 2],
+    pub data: TextureData,
+}
+
+/// The pixels of a texture, in the form in which they are uploaded.
+#[derive(Clone, PartialEq)]
+pub enum TextureData {
+    /// Four bytes per pixel in sRGB, as PNG and JPEG store colors: red, green, blue, and alpha.
+    /// The rows go from the top of the picture down, with no padding.
+    Rgba8(Vec<u8>),
+}
+
+impl fmt::Debug for TextureData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rgba8(pixels) => write!(f, "Rgba8({} bytes)", pixels.len()),
+        }
+    }
+}
+
+/// How a texture continues past its edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wrap {
+    #[default]
+    Repeat,
+    MirroredRepeat,
+    ClampToEdge,
 }
 
 /// A named perspective camera of the Scene file.
@@ -78,129 +124,241 @@ impl std::error::Error for ReadError {}
 pub fn read(bytes: &[u8]) -> Result<Scene, ReadError> {
     check_header(bytes)?;
     let gltf = Gltf::from_slice(bytes).map_err(|err| invalid(err.to_string()))?;
-    let blob = gltf.blob.as_deref().unwrap_or_default();
 
     let root = gltf
         .default_scene()
         .or_else(|| gltf.scenes().next())
         .ok_or_else(|| invalid("it has no scene".to_owned()))?;
 
-    let mut scene = Scene::default();
-    let mut seen = vec![false; gltf.nodes().len()];
+    let mut reading = Reading {
+        blob: gltf.blob.as_deref().unwrap_or_default(),
+        seen: vec![false; gltf.nodes().len()],
+        textures: vec![None; gltf.textures().len()],
+        scene: Scene::default(),
+    };
     for node in root.nodes() {
-        read_node(&node, Mat4::IDENTITY, blob, &mut seen, &mut scene)?;
+        reading.read_node(&node, Mat4::IDENTITY)?;
     }
 
+    let scene = reading.scene;
     if scene.viewpoints.is_empty() {
         return Err(ReadError::NoViewpoints);
     }
     Ok(scene)
 }
 
-/// Adds the mesh and the Viewpoint of a node and of its descendants to the Scene.
-///
-/// `seen` has an entry per node of the file. A file whose nodes do not form a tree would
-/// otherwise be walked without end.
-fn read_node(
-    node: &Node,
-    parent_transform: Mat4,
-    blob: &[u8],
-    seen: &mut [bool],
-    scene: &mut Scene,
-) -> Result<(), ReadError> {
-    if mem::replace(&mut seen[node.index()], true) {
-        return Err(invalid(format!(
-            "node {} has more than one parent, or is its own descendant",
-            node.index()
-        )));
-    }
-
-    let transform = parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
-
-    if let Some(viewpoint) = viewpoint(node, transform) {
-        scene.viewpoints.push(viewpoint);
-    }
-
-    for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
-        if let Some(mesh) = read_primitive(&primitive, transform, blob)? {
-            scene.meshes.push(mesh);
-        }
-    }
-
-    for child in node.children() {
-        read_node(&child, transform, blob, seen, scene)?;
-    }
-    Ok(())
+/// The state of reading one file.
+struct Reading<'a> {
+    /// The binary buffer of the file.
+    blob: &'a [u8],
+    /// Whether each node of the file was visited. A file whose nodes do not form a tree would
+    /// otherwise be walked without end.
+    seen: Vec<bool>,
+    /// For each texture of the file that was read, its index in the Scene.
+    textures: Vec<Option<usize>>,
+    scene: Scene,
 }
 
-/// Reads one primitive of a glTF mesh, with its positions moved by `transform`.
-///
-/// Returns `None` for a primitive that is not a list of triangles with positions, since there is
-/// nothing in it to draw.
-fn read_primitive(
-    primitive: &Primitive,
-    transform: Mat4,
-    blob: &[u8],
-) -> Result<Option<Mesh>, ReadError> {
-    use DataType::{F32, U16, U32, U8};
-    use Dimensions::{Scalar, Vec3 as V3, Vec4 as V4};
-
-    if primitive.mode() != Mode::Triangles {
-        return Ok(None);
-    }
-    let Some(positions) = primitive.get(&Semantic::Positions) else {
-        return Ok(None);
-    };
-    check_accessor(&positions, blob, &[(F32, V3)])?;
-    if let Some(colors) = primitive.get(&Semantic::Colors(0)) {
-        let types = [
-            (U8, V3),
-            (U16, V3),
-            (F32, V3),
-            (U8, V4),
-            (U16, V4),
-            (F32, V4),
-        ];
-        check_accessor(&colors, blob, &types)?;
-    }
-    if let Some(indices) = primitive.indices() {
-        check_accessor(
-            &indices,
-            blob,
-            &[(U8, Scalar), (U16, Scalar), (U32, Scalar)],
-        )?;
-    }
-
-    // The checks above are what makes these reads sure to find their data.
-    let reader = primitive.reader(|_| Some(blob));
-    let Some(positions) = reader.read_positions() else {
-        return Ok(None);
-    };
-    let mut vertices: Vec<_> = positions
-        .map(|position| Vertex {
-            position: transform.transform_point3(position.into()).into(),
-            color: [1.; 4],
-        })
-        .collect();
-
-    if let Some(colors) = reader.read_colors(0) {
-        for (vertex, color) in zip(&mut vertices, colors.into_rgba_f32()) {
-            vertex.color = color;
+impl Reading<'_> {
+    /// Adds the meshes and the Viewpoint of a node and of its descendants to the Scene.
+    fn read_node(&mut self, node: &Node, parent_transform: Mat4) -> Result<(), ReadError> {
+        if mem::replace(&mut self.seen[node.index()], true) {
+            return Err(invalid(format!(
+                "node {} has more than one parent, or is its own descendant",
+                node.index()
+            )));
         }
+
+        let transform = parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
+
+        if let Some(viewpoint) = viewpoint(node, transform) {
+            self.scene.viewpoints.push(viewpoint);
+        }
+
+        for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
+            if let Some(mesh) = self.read_primitive(&primitive, transform)? {
+                self.scene.meshes.push(mesh);
+            }
+        }
+
+        for child in node.children() {
+            self.read_node(&child, transform)?;
+        }
+        Ok(())
     }
 
-    let indices: Vec<u32> = match reader.read_indices() {
-        Some(indices) => indices.into_u32().collect(),
-        None => (0..vertices.len() as u32).collect(),
+    /// Reads one primitive of a glTF mesh, with its positions moved by `transform`.
+    ///
+    /// Returns `None` for a primitive that is not a list of triangles with positions, since
+    /// there is nothing in it to draw.
+    ///
+    /// Of the material, only the base color is read: its texture, and its factor, which is
+    /// multiplied into the vertex colors.
+    fn read_primitive(
+        &mut self,
+        primitive: &Primitive,
+        transform: Mat4,
+    ) -> Result<Option<Mesh>, ReadError> {
+        use DataType::{F32, U16, U32, U8};
+        use Dimensions::{Scalar, Vec2 as V2, Vec3 as V3, Vec4 as V4};
+
+        let blob = self.blob;
+
+        if primitive.mode() != Mode::Triangles {
+            return Ok(None);
+        }
+        let Some(positions) = primitive.get(&Semantic::Positions) else {
+            return Ok(None);
+        };
+        check_accessor(&positions, blob, &[(F32, V3)])?;
+        if let Some(colors) = primitive.get(&Semantic::Colors(0)) {
+            let types = [
+                (U8, V3),
+                (U16, V3),
+                (F32, V3),
+                (U8, V4),
+                (U16, V4),
+                (F32, V4),
+            ];
+            check_accessor(&colors, blob, &types)?;
+        }
+        if let Some(indices) = primitive.indices() {
+            check_accessor(
+                &indices,
+                blob,
+                &[(U8, Scalar), (U16, Scalar), (U32, Scalar)],
+            )?;
+        }
+
+        let base_color = primitive.material().pbr_metallic_roughness();
+        // A texture without the coordinates that place it on the mesh cannot be drawn.
+        let textured = base_color.base_color_texture().and_then(|info| {
+            let tex_coords = primitive.get(&Semantic::TexCoords(info.tex_coord()))?;
+            Some((info, tex_coords))
+        });
+        if let Some((_, tex_coords)) = &textured {
+            check_accessor(tex_coords, blob, &[(U8, V2), (U16, V2), (F32, V2)])?;
+        }
+
+        // The checks above are what makes these reads sure to find their data.
+        let reader = primitive.reader(|_| Some(blob));
+        let Some(positions) = reader.read_positions() else {
+            return Ok(None);
+        };
+        let factor = base_color.base_color_factor();
+        let mut vertices: Vec<_> = positions
+            .map(|position| Vertex {
+                position: transform.transform_point3(position.into()).into(),
+                color: factor,
+                tex_coord: [0.; 2],
+            })
+            .collect();
+
+        if let Some(colors) = reader.read_colors(0) {
+            for (vertex, color) in zip(&mut vertices, colors.into_rgba_f32()) {
+                vertex.color = (Vec4::from(color) * Vec4::from(factor)).into();
+            }
+        }
+
+        let mut texture = None;
+        if let Some((info, _)) = textured {
+            if let Some(tex_coords) = reader.read_tex_coords(info.tex_coord()) {
+                for (vertex, tex_coord) in zip(&mut vertices, tex_coords.into_f32()) {
+                    vertex.tex_coord = tex_coord;
+                }
+                texture = Some(self.texture(&info.texture())?);
+            }
+        }
+
+        let indices: Vec<u32> = match reader.read_indices() {
+            Some(indices) => indices.into_u32().collect(),
+            None => (0..vertices.len() as u32).collect(),
+        };
+        if let Some(index) = indices.iter().find(|i| **i as usize >= vertices.len()) {
+            return Err(invalid(format!(
+                "an index of a mesh is {index}, and the mesh has {} vertices",
+                vertices.len()
+            )));
+        }
+
+        Ok(Some(Mesh {
+            vertices,
+            indices,
+            texture,
+        }))
+    }
+
+    /// Returns the index in the Scene of a texture of the file, which is read on its first use.
+    fn texture(&mut self, texture: &gltf::Texture) -> Result<usize, ReadError> {
+        if let Some(index) = self.textures[texture.index()] {
+            return Ok(index);
+        }
+
+        let read = read_texture(texture, self.blob)?;
+        let index = self.scene.textures.len();
+        self.scene.textures.push(read);
+        self.textures[texture.index()] = Some(index);
+        Ok(index)
+    }
+}
+
+/// Decodes the picture of a texture of the file, and reads how the texture wraps.
+///
+/// The filters that the file asks for are not read: every texture is drawn with mipmaps.
+fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadError> {
+    let image = texture.source();
+    let fail = |reason: &str| {
+        let name = match image.name() {
+            Some(name) => format!("image {} ({name:?})", image.index()),
+            None => format!("image {}", image.index()),
+        };
+        Err(invalid(format!("{name} {reason}")))
     };
-    if let Some(index) = indices.iter().find(|i| **i as usize >= vertices.len()) {
-        return Err(invalid(format!(
-            "an index of a mesh is {index}, and the mesh has {} vertices",
-            vertices.len()
-        )));
+
+    let gltf::image::Source::View { view, .. } = image.source() else {
+        return fail("has its data outside the file");
+    };
+    if !matches!(view.buffer().source(), Source::Bin) {
+        return fail("has its data outside the file");
+    }
+    let bytes = view
+        .offset()
+        .checked_add(view.length())
+        .and_then(|end| blob.get(view.offset()..end));
+    let Some(bytes) = bytes else {
+        return fail("reaches past the end of its data");
+    };
+
+    // The format is told from the data, and not from the type that the file states.
+    let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
+        return fail("cannot be read");
+    };
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png) | Some(ImageFormat::Jpeg)
+    ) {
+        return fail("is not a PNG or JPEG image");
+    }
+    let pixels = match reader.decode() {
+        Ok(decoded) => decoded.into_rgba8(),
+        Err(err) => return fail(&format!("cannot be decoded: {err}")),
+    };
+    if pixels.width() == 0 || pixels.height() == 0 {
+        return fail("is empty");
     }
 
-    Ok(Some(Mesh { vertices, indices }))
+    let wrap = |mode| match mode {
+        WrappingMode::Repeat => Wrap::Repeat,
+        WrappingMode::MirroredRepeat => Wrap::MirroredRepeat,
+        WrappingMode::ClampToEdge => Wrap::ClampToEdge,
+    };
+    let sampler = texture.sampler();
+    Ok(Texture {
+        width: pixels.width(),
+        height: pixels.height(),
+        wrap: [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())],
+        data: TextureData::Rgba8(pixels.into_raw()),
+    })
 }
 
 /// Checks that an accessor has one of the given types and that its data lies inside the binary
@@ -395,27 +553,24 @@ mod tests {
         let (json, bin) = triangle_and_camera();
         let scene = read(&glb(&json, &bin)).unwrap();
 
-        let white = [1., 1., 1., 1.];
+        let vertex = |position| Vertex {
+            position,
+            color: [1., 1., 1., 1.],
+            tex_coord: [0., 0.],
+        };
         assert_eq!(
             scene.meshes,
             [Mesh {
                 vertices: vec![
-                    Vertex {
-                        position: [0., 0., 0.],
-                        color: white
-                    },
-                    Vertex {
-                        position: [1., 0., 0.],
-                        color: white
-                    },
-                    Vertex {
-                        position: [0., 1., 0.],
-                        color: white
-                    },
+                    vertex([0., 0., 0.]),
+                    vertex([1., 0., 0.]),
+                    vertex([0., 1., 0.]),
                 ],
                 indices: vec![0, 1, 2],
+                texture: None,
             }]
         );
+        assert_eq!(scene.textures, []);
 
         let [viewpoint] = &scene.viewpoints[..] else {
             panic!("expected one Viewpoint, got {:?}", scene.viewpoints);
@@ -506,6 +661,211 @@ mod tests {
             assert!(color.abs_diff_eq(expected.into(), 1e-6), "{color}");
         }
         assert_eq!(mesh.indices, [0, 2, 1]);
+    }
+
+    /// Encodes a picture of the given size whose pixel at (x, y) is `pixel(x, y)`.
+    fn encode(
+        format: image::ImageFormat,
+        (width, height): (u32, u32),
+        pixel: impl Fn(u32, u32) -> [u8; 3],
+    ) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| image::Rgb(pixel(x, y)));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    /// The triangle of [`triangle_and_camera`] with a material whose base color texture is the
+    /// picture that `image` holds, and with the texture coordinates (0, 0), (1, 0), and (0, 1).
+    fn textured_triangle(image: &[u8]) -> (serde_json::Value, Vec<u8>) {
+        let (mut json, mut bin) = triangle_and_camera();
+        bin.extend(f32_bytes(&[0., 0., 1., 0., 0., 1.]));
+        bin.extend(image);
+        json["buffers"][0]["byteLength"] = json!(bin.len());
+        json["bufferViews"].as_array_mut().unwrap().extend([
+            json!({ "buffer": 0, "byteOffset": 36, "byteLength": 24 }),
+            json!({ "buffer": 0, "byteOffset": 60, "byteLength": image.len() }),
+        ]);
+        json["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC2",
+        }));
+        json["meshes"][0]["primitives"][0] = json!({
+            "attributes": { "POSITION": 0, "TEXCOORD_0": 1 },
+            "material": 0,
+        });
+        json["materials"] = json!([{
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } },
+        }]);
+        json["textures"] = json!([{ "source": 0 }]);
+        json["images"] = json!([{ "name": "bricks", "bufferView": 2, "mimeType": "image/png" }]);
+        (json, bin)
+    }
+
+    #[test]
+    fn a_png_texture_is_decoded_and_its_mesh_refers_to_it() {
+        // Red on the left, blue on the right, and darker in the lower row.
+        let pixel = |x, y| match (x, y) {
+            (0, 0) => [255, 0, 0],
+            (1, 0) => [0, 0, 255],
+            (0, _) => [100, 0, 0],
+            _ => [0, 0, 100],
+        };
+        let (json, bin) = textured_triangle(&encode(image::ImageFormat::Png, (2, 2), pixel));
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(
+            scene.textures,
+            [Texture {
+                width: 2,
+                height: 2,
+                wrap: [Wrap::Repeat, Wrap::Repeat],
+                data: TextureData::Rgba8(vec![
+                    255, 0, 0, 255, 0, 0, 255, 255, 100, 0, 0, 255, 0, 0, 100, 255,
+                ]),
+            }]
+        );
+        let mesh = &scene.meshes[0];
+        assert_eq!(mesh.texture, Some(0));
+        let tex_coords: Vec<_> = mesh.vertices.iter().map(|v| v.tex_coord).collect();
+        assert_eq!(tex_coords, [[0., 0.], [1., 0.], [0., 1.]]);
+    }
+
+    #[test]
+    fn a_scene_can_be_sent_to_another_thread() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Scene>();
+    }
+
+    #[test]
+    fn a_jpeg_texture_is_decoded() {
+        let jpeg = encode(image::ImageFormat::Jpeg, (16, 8), |_, _| [200, 40, 40]);
+        let (mut json, bin) = textured_triangle(&jpeg);
+        json["images"][0]["mimeType"] = json!("image/jpeg");
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        let texture = &scene.textures[0];
+        assert_eq!((texture.width, texture.height), (16, 8));
+        let TextureData::Rgba8(pixels) = &texture.data;
+        assert_eq!(pixels.len(), 16 * 8 * 4);
+        // JPEG does not keep colors exactly.
+        for pixel in pixels.as_chunks::<4>().0 {
+            let close = zip(pixel, [200, 40, 40, 255]).all(|(a, e): (&u8, u8)| a.abs_diff(e) <= 4);
+            assert!(close, "{pixel:?}");
+        }
+    }
+
+    #[test]
+    fn a_texture_that_cannot_be_decoded_is_refused_by_name() {
+        // A PNG that is cut short.
+        let png = encode(image::ImageFormat::Png, (8, 8), |x, y| [x as u8, y as u8, 0]);
+        let (json, bin) = textured_triangle(&png[..png.len() / 2]);
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected an error");
+        };
+        assert!(reason.contains(r#"image 0 ("bricks")"#), "{reason}");
+
+        // Bytes that are no picture, in an image without a name.
+        let (mut json, bin) = textured_triangle(b"neither a PNG nor a JPEG picture");
+        json["images"][0].as_object_mut().unwrap().remove("name");
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected an error");
+        };
+        assert!(reason.contains("image 0 is not a PNG or JPEG"), "{reason}");
+
+        // The same file reads when no mesh uses the texture.
+        json["meshes"][0]["primitives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("material");
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.textures, []);
+        assert_eq!(scene.meshes[0].texture, None);
+    }
+
+    #[test]
+    fn a_texture_wraps_as_its_sampler_says() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        // 33648 is mirrored repeat, and 33071 is clamp to edge.
+        json["samplers"] = json!([{ "wrapS": 33648, "wrapT": 33071 }]);
+        json["textures"][0]["sampler"] = json!(0);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(
+            scene.textures[0].wrap,
+            [Wrap::MirroredRepeat, Wrap::ClampToEdge]
+        );
+    }
+
+    #[test]
+    fn a_texture_that_two_meshes_use_is_read_once() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        let primitive = json["meshes"][0]["primitives"][0].clone();
+        json["meshes"][0]["primitives"]
+            .as_array_mut()
+            .unwrap()
+            .push(primitive);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.textures.len(), 1);
+        let textures: Vec<_> = scene.meshes.iter().map(|mesh| mesh.texture).collect();
+        assert_eq!(textures, [Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn a_mesh_without_texture_coordinates_has_no_texture() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        json["meshes"][0]["primitives"][0]["attributes"] = json!({ "POSITION": 0 });
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.meshes[0].texture, None);
+        assert_eq!(scene.textures, []);
+    }
+
+    #[test]
+    fn the_base_color_factor_is_multiplied_into_the_vertex_colors() {
+        // No vertex colors: the factor alone.
+        let (mut json, bin) = triangle_and_camera();
+        json["meshes"][0]["primitives"][0]["material"] = json!(0);
+        json["materials"] = json!([{
+            "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.25, 1.0, 1.0] },
+        }]);
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.meshes[0].vertices[0].color, [0.5, 0.25, 1., 1.]);
+
+        // Vertex colors of 1, 1, and 0.5 in the first vertex.
+        let (mut json, mut bin) = triangle_and_camera();
+        bin.extend(f32_bytes(&[1., 1., 0.5, 0., 0., 0., 0., 0., 0.]));
+        json["buffers"][0]["byteLength"] = json!(72);
+        json["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "buffer": 0, "byteOffset": 36, "byteLength": 36 }));
+        json["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+        }));
+        json["meshes"][0]["primitives"][0] = json!({
+            "attributes": { "POSITION": 0, "COLOR_0": 1 },
+            "material": 0,
+        });
+        json["materials"] = json!([{
+            "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.25, 1.0, 1.0] },
+        }]);
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.meshes[0].vertices[0].color, [0.5, 0.25, 0.5, 1.]);
     }
 
     #[test]

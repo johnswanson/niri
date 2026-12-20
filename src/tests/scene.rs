@@ -171,6 +171,7 @@ fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
     let vertex = |x, y| Vertex {
         position: [x, y, z],
         color: [r, g, b, 1.],
+        tex_coord: [0.; 2],
     };
     Mesh {
         vertices: vec![
@@ -180,12 +181,14 @@ fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
             vertex(x[0], y[1]),
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
+        texture: None,
     }
 }
 
 fn scene(meshes: Vec<Mesh>) -> Scene {
     Scene {
         meshes,
+        textures: Vec::new(),
         viewpoints: vec![viewpoint()],
     }
 }
@@ -294,9 +297,11 @@ fn edges_are_antialiased_where_the_context_can() {
             .map(|[x, y]| Vertex {
                 position: [x, y, -1.],
                 color: [1.; 4],
+                tex_coord: [0.; 2],
             })
             .to_vec(),
         indices: vec![0, 1, 2],
+        texture: None,
     };
     let mut f = set_up_with_scene(scene(vec![triangle]));
     let screen = render(&mut f);
