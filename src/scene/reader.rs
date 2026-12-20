@@ -14,6 +14,8 @@ use gltf::texture::WrappingMode;
 use gltf::{Accessor, Gltf, Node, Primitive, Semantic};
 use image::{ImageFormat, ImageReader};
 
+use super::ktx2::{self, BlockFormat};
+
 /// A Scene as its file gives it, ready to upload.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Scene {
@@ -62,12 +64,40 @@ pub enum TextureData {
     /// Four bytes per pixel in sRGB, as PNG and JPEG store colors: red, green, blue, and alpha.
     /// The rows go from the top of the picture down, with no padding.
     Rgba8(Vec<u8>),
+    /// Blocks that the GPU samples without unpacking them, as a KTX2 file stores them. The
+    /// colors are sRGB.
+    Compressed {
+        format: BlockFormat,
+        /// The mip levels, the largest first: the first has the size of the texture, and each
+        /// halves the width and the height of the one before it, rounded down, and is never
+        /// less than one pixel wide or high. There is at least one, and each has the length
+        /// that [`BlockFormat::len`] gives for its size. The GPU cannot make a level that the
+        /// file lacks.
+        levels: Vec<Vec<u8>>,
+    },
+}
+
+impl TextureData {
+    /// Whether the texture has every mip level down to the one of one pixel, once it is on the
+    /// GPU. The GPU makes the levels of uncompressed pixels.
+    pub fn has_all_mip_levels(&self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Rgba8(_) => true,
+            Self::Compressed { levels, .. } => {
+                levels.len() as u32 >= ktx2::full_level_count(width, height)
+            }
+        }
+    }
 }
 
 impl fmt::Debug for TextureData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rgba8(pixels) => write!(f, "Rgba8({} bytes)", pixels.len()),
+            Self::Compressed { format, levels } => {
+                let lens: Vec<usize> = levels.iter().map(Vec::len).collect();
+                write!(f, "Compressed({format}, levels of {lens:?} bytes)")
+            }
         }
     }
 }
@@ -161,6 +191,7 @@ fn read_within(bytes: &[u8], limits: Limits) -> Result<Scene, ReadError> {
 
     let mut reading = Reading {
         blob: gltf.blob.as_deref().unwrap_or_default(),
+        images: gltf.images().collect(),
         seen: vec![false; gltf.nodes().len()],
         textures: vec![None; gltf.textures().len()],
         pictures: vec![Vec::new(); gltf.images().len()],
@@ -181,6 +212,8 @@ fn read_within(bytes: &[u8], limits: Limits) -> Result<Scene, ReadError> {
 struct Reading<'a> {
     /// The binary buffer of the file.
     blob: &'a [u8],
+    /// The images of the file.
+    images: Vec<gltf::Image<'a>>,
     /// Whether each node of the file was visited. A file whose nodes do not form a tree would
     /// otherwise be walked without end.
     seen: Vec<bool>,
@@ -356,40 +389,87 @@ impl Reading<'_> {
     ///
     /// Textures of the file that have the same picture and wrap in the same way are one texture
     /// of the Scene. A picture is decoded once, also when its textures wrap in different ways.
+    ///
+    /// A texture can name two pictures: a KTX2 file through `KHR_texture_basisu`, and a picture
+    /// for the readers that lack the extension. The first is taken if niri can use it, and the
+    /// second otherwise.
     fn texture(&mut self, texture: &gltf::Texture) -> Result<usize, ReadError> {
         if let Some(index) = self.textures[texture.index()] {
             return Ok(index);
         }
 
-        let wrap = wrap(texture);
-        let with_picture = &self.pictures[texture.source().index()];
-        let textures = &self.scene.textures;
-        let same = with_picture.iter().find(|i| textures[**i].wrap == wrap);
-        let index = match (same, with_picture.first()) {
-            (Some(index), _) => *index,
-            (None, other) => {
-                let read = match other {
-                    Some(other) => Texture {
-                        wrap,
-                        ..textures[*other].clone()
-                    },
-                    None => read_texture(texture, self.blob)?,
-                };
-                self.scene.textures.push(read);
-                self.pictures[texture.source().index()].push(self.scene.textures.len() - 1);
-                self.scene.textures.len() - 1
+        let in_extension = match texture.extension_value(KTX2_EXTENSION) {
+            Some(extension) => {
+                let image = extension.get("source").and_then(|source| source.as_u64());
+                let image = image.filter(|image| *image < self.images.len() as u64);
+                Some(image.ok_or_else(|| {
+                    invalid(format!(
+                        "texture {} names no image of the file in {KTX2_EXTENSION}",
+                        texture.index()
+                    ))
+                })? as usize)
             }
+            None => None,
         };
+        let plain = texture.source().map(|image| image.index());
+        if in_extension.is_none() && plain.is_none() {
+            return Err(invalid(format!(
+                "texture {} has no picture that niri reads: its picture comes from an \
+                 extension other than {KTX2_EXTENSION}",
+                texture.index()
+            )));
+        }
+
+        let wrap = wrap(texture);
+        let mut first_error = None;
+        let mut found = None;
+        for (image, must_be_ktx2) in zip(in_extension, [true]).chain(zip(plain, [false])) {
+            let with_picture = &self.pictures[image];
+            let textures = &self.scene.textures;
+            let same = with_picture.iter().find(|i| textures[**i].wrap == wrap);
+            let read = match (same, with_picture.first()) {
+                (Some(index), _) => {
+                    found = Some(*index);
+                    break;
+                }
+                (None, Some(other)) => Ok(Texture {
+                    wrap,
+                    ..textures[*other].clone()
+                }),
+                (None, None) => read_texture(&self.images[image], must_be_ktx2, wrap, self.blob),
+            };
+            match read {
+                Ok(read) => {
+                    self.scene.textures.push(read);
+                    self.pictures[image].push(self.scene.textures.len() - 1);
+                    found = Some(self.scene.textures.len() - 1);
+                    break;
+                }
+                Err(err) => first_error = first_error.or(Some(err)),
+            }
+        }
+
+        // One of the two pictures exists, so the loop found a texture or an error.
+        let index = found.ok_or_else(|| first_error.unwrap())?;
         self.textures[texture.index()] = Some(index);
         Ok(index)
     }
 }
 
-/// Decodes the picture of a texture of the file, and reads how the texture wraps.
+/// The glTF extension through which a texture names a KTX2 file as its picture.
+const KTX2_EXTENSION: &str = "KHR_texture_basisu";
+
+/// Reads the picture of an image of the file into a texture that wraps as given: a PNG or a
+/// JPEG picture is decoded, and a KTX2 file is taken as it is. With `must_be_ktx2`, any other
+/// picture is refused.
 ///
 /// The filters that the file asks for are not read: every texture is drawn with mipmaps.
-fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadError> {
-    let image = texture.source();
+fn read_texture(
+    image: &gltf::Image,
+    must_be_ktx2: bool,
+    wrap: [Wrap; 2],
+    blob: &[u8],
+) -> Result<Texture, ReadError> {
     let fail = |reason: &str| {
         let name = match image.name() {
             Some(name) => format!("image {} ({name:?})", image.index()),
@@ -413,6 +493,22 @@ fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadErr
     };
 
     // The format is told from the data, and not from the type that the file states.
+    if ktx2::is_ktx2(bytes) || must_be_ktx2 {
+        let picture = match ktx2::read(bytes) {
+            Ok(picture) => picture,
+            Err(reason) => return fail(&reason),
+        };
+        return Ok(Texture {
+            width: picture.width,
+            height: picture.height,
+            wrap,
+            data: TextureData::Compressed {
+                format: picture.format,
+                levels: picture.levels.iter().map(|level| level.to_vec()).collect(),
+            },
+        });
+    }
+
     let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
         return fail("cannot be read");
     };
@@ -420,7 +516,7 @@ fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadErr
         reader.format(),
         Some(ImageFormat::Png) | Some(ImageFormat::Jpeg)
     ) {
-        return fail("is not a PNG or JPEG image");
+        return fail("is not a PNG or JPEG image, nor a KTX2 file");
     }
     let pixels = match reader.decode() {
         Ok(decoded) => decoded.into_rgba8(),
@@ -433,7 +529,7 @@ fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadErr
     Ok(Texture {
         width: pixels.width(),
         height: pixels.height(),
-        wrap: wrap(texture),
+        wrap,
         data: TextureData::Rgba8(pixels.into_raw()),
     })
 }
@@ -870,7 +966,9 @@ mod tests {
 
         let texture = &scene.textures[0];
         assert_eq!((texture.width, texture.height), (16, 8));
-        let TextureData::Rgba8(pixels) = &texture.data;
+        let TextureData::Rgba8(pixels) = &texture.data else {
+            panic!("expected uncompressed pixels, got {:?}", texture.data);
+        };
         assert_eq!(pixels.len(), 16 * 8 * 4);
         // JPEG does not keep colors exactly.
         for pixel in pixels.as_chunks::<4>().0 {
@@ -1377,5 +1475,146 @@ mod tests {
             read(&glb(&json, &bin)),
             Err(ReadError::Invalid(_))
         ));
+    }
+
+    /// A KTX2 file of BC7 blocks: 8 × 8 pixels, with the mip levels of 4 × 4 and of 2 × 2
+    /// pixels, and without the last one. The blocks of a level are filled with its number.
+    fn ktx2_picture() -> Vec<u8> {
+        let levels = [vec![0; 64], vec![1; 16], vec![2; 16]];
+        ktx2::write(BlockFormat::Bc7, 8, 8, &levels)
+    }
+
+    /// The triangle whose texture names `image` through `KHR_texture_basisu` and names no other
+    /// picture, as a file does that requires the extension.
+    fn triangle_with_a_picture_in_the_extension(image: &[u8]) -> (serde_json::Value, Vec<u8>) {
+        let (mut json, bin) = textured_triangle(image);
+        json["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+        json["extensionsRequired"] = json!(["KHR_texture_basisu"]);
+        json["textures"] = json!([{ "extensions": { "KHR_texture_basisu": { "source": 0 } } }]);
+        json["images"][0]["mimeType"] = json!("image/ktx2");
+        (json, bin)
+    }
+
+    #[test]
+    fn a_ktx2_texture_of_bc7_blocks_is_taken_as_it_is_with_its_mip_levels() {
+        let (json, bin) = triangle_with_a_picture_in_the_extension(&ktx2_picture());
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(
+            scene.textures,
+            [Texture {
+                width: 8,
+                height: 8,
+                wrap: [Wrap::Repeat; 2],
+                data: TextureData::Compressed {
+                    format: BlockFormat::Bc7,
+                    levels: vec![vec![0; 64], vec![1; 16], vec![2; 16]],
+                },
+            }]
+        );
+        assert_eq!(scene.meshes[0].texture, Some(0));
+        assert!(!scene.textures[0].data.has_all_mip_levels(8, 8));
+    }
+
+    #[test]
+    fn a_ktx2_file_is_also_read_where_a_png_would_be() {
+        let (json, bin) = textured_triangle(&ktx2_picture());
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert!(matches!(
+            scene.textures[0].data,
+            TextureData::Compressed { .. }
+        ));
+    }
+
+    /// The triangle whose texture names two pictures: `in_extension` through
+    /// `KHR_texture_basisu`, and a red PNG of one pixel for readers that lack the extension.
+    fn triangle_with_two_pictures(in_extension: &[u8]) -> (serde_json::Value, Vec<u8>) {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [255, 0, 0]);
+        let (mut json, mut bin) = textured_triangle(&png);
+        let offset = bin.len();
+        bin.extend(in_extension);
+        json["buffers"][0]["byteLength"] = json!(bin.len());
+        json["bufferViews"].as_array_mut().unwrap().push(json!({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": in_extension.len(),
+        }));
+        json["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "name": "blocks", "bufferView": 3, "mimeType": "image/ktx2" }));
+        json["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+        json["textures"] = json!([{
+            "source": 0,
+            "extensions": { "KHR_texture_basisu": { "source": 1 } },
+        }]);
+        (json, bin)
+    }
+
+    #[test]
+    fn of_two_pictures_of_a_texture_the_ktx2_file_is_taken_if_niri_can_use_it() {
+        let (json, bin) = triangle_with_two_pictures(&ktx2_picture());
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.textures.len(), 1);
+        assert!(matches!(
+            scene.textures[0].data,
+            TextureData::Compressed { .. }
+        ));
+
+        // A file of Basis Universal data, which is what the extension is for: it has no Vulkan
+        // format.
+        let mut basis = ktx2_picture();
+        basis[12..16].copy_from_slice(&[0; 4]);
+        let (json, bin) = triangle_with_two_pictures(&basis);
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.textures.len(), 1);
+        assert_eq!(
+            scene.textures[0].data,
+            TextureData::Rgba8(vec![255, 0, 0, 255])
+        );
+    }
+
+    #[test]
+    fn a_ktx2_file_that_niri_cannot_use_and_that_is_the_only_picture_is_refused_by_name() {
+        let mut basis = ktx2_picture();
+        basis[12..16].copy_from_slice(&[0; 4]);
+        let (json, bin) = triangle_with_a_picture_in_the_extension(&basis);
+
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected the file to be refused");
+        };
+        assert!(
+            reason.starts_with("image 0 (\"bricks\") holds Basis Universal data (UASTC)"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_texture_whose_only_picture_is_in_another_extension_is_refused_by_number() {
+        let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
+        let (mut json, bin) = textured_triangle(&png);
+        json["extensionsUsed"] = json!(["EXT_texture_webp"]);
+        json["extensionsRequired"] = json!(["EXT_texture_webp"]);
+        json["textures"] = json!([{ "extensions": { "EXT_texture_webp": { "source": 0 } } }]);
+
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected the file to be refused");
+        };
+        assert!(
+            reason.starts_with("texture 0 has no picture that niri reads"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_texture_that_names_a_missing_image_in_the_extension_is_refused() {
+        let (mut json, bin) = triangle_with_a_picture_in_the_extension(&ktx2_picture());
+        json["textures"] = json!([{ "extensions": { "KHR_texture_basisu": { "source": 7 } } }]);
+
+        let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+            panic!("expected the file to be refused");
+        };
+        assert!(reason.contains("texture 0 names no image"), "{reason}");
     }
 }

@@ -19,13 +19,14 @@ use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Rgba, RgbaImage};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::{Id, Kind};
-use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
+use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLuint};
 use smithay::backend::renderer::gles::{ffi, link_program, Capability, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{ContextId, Offscreen as _, Renderer as _};
 use smithay::gpu_span_location;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, Size, Transform};
 
+use super::ktx2::{self, BlockFormat};
 pub use super::path::Camera;
 use super::reader::{self, Vertex, Viewpoint};
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -451,9 +452,9 @@ impl Geometry {
 
                 let limits = TextureLimits::of(gl, gles3, extension);
                 let mut upload = |texture: &reader::Texture| {
-                    let name = upload_texture(gl, texture, limits, gles3);
+                    let name = upload_texture(gl, texture, limits, gles3)?;
                     objects.add(Object::Texture(name));
-                    name
+                    anyhow::Ok(name)
                 };
                 let white = reader::Texture {
                     width: 1,
@@ -461,8 +462,9 @@ impl Geometry {
                     wrap: [reader::Wrap::Repeat; 2],
                     data: reader::TextureData::Rgba8(vec![255; 4]),
                 };
-                let white = upload(&white);
-                let textures: Vec<GLuint> = scene.textures.iter().map(&mut upload).collect();
+                let white = upload(&white)?;
+                let textures = scene.textures.iter().map(&mut upload);
+                let textures: Vec<GLuint> = textures.collect::<Result<_, _>>()?;
                 gl.BindTexture(ffi::TEXTURE_2D, 0);
 
                 let ends = runs.iter().skip(1).map(|(_, first)| *first);
@@ -510,6 +512,9 @@ struct TextureLimits {
     /// Whether a texture whose width or height is not a power of two can have mipmaps and can
     /// repeat. GLES 2 needs an extension for that.
     any_size_is_complete: bool,
+    /// Whether the context samples BC7 blocks, which no version of GLES does without an
+    /// extension.
+    bc7: bool,
 }
 
 impl TextureLimits {
@@ -520,36 +525,112 @@ impl TextureLimits {
             // Every GLES context can hold a texture of 64 pixels.
             max_size: max_size.max(64) as u32,
             any_size_is_complete: gles3 || extension("GL_OES_texture_npot"),
+            // The extension is written for GLES 3.
+            bc7: gles3 && extension(BPTC_EXTENSION) && !testing::pretends_to_lack_bc7(),
         }
+    }
+
+    /// Returns the GL format in which the context holds blocks of `format` with sRGB colors, or
+    /// an error that says why it cannot hold them.
+    fn block_format(&self, format: BlockFormat) -> anyhow::Result<GLenum> {
+        match format {
+            BlockFormat::Bc7 => {
+                ensure!(
+                    self.bc7,
+                    "a texture of the Scene is compressed as BC7, which this GPU cannot draw: \
+                     its GL context lacks {BPTC_EXTENSION}"
+                );
+                Ok(COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT)
+            }
+        }
+    }
+}
+
+/// The GL extension for BC7 textures, and the sRGB format of it. The GL bindings do not have
+/// the formats of extensions.
+const BPTC_EXTENSION: &str = "GL_EXT_texture_compression_bptc";
+const COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: GLenum = 0x8E8D;
+
+/// What lets a test see, on a GPU that draws BC7, what niri does on one that does not.
+pub mod testing {
+    #[cfg(test)]
+    use std::cell::Cell;
+    #[cfg(test)]
+    use std::ffi::CStr;
+
+    #[cfg(test)]
+    use smithay::backend::renderer::gles::{ffi, GlesRenderer};
+
+    #[cfg(test)]
+    thread_local! {
+        static LACKS_BC7: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes every Scene that this thread uploads from now on find a GL context without BC7,
+    /// or ends that.
+    #[cfg(test)]
+    pub fn pretend_to_lack_bc7(lacks: bool) {
+        LACKS_BC7.set(lacks);
+    }
+
+    pub(super) fn pretends_to_lack_bc7() -> bool {
+        #[cfg(test)]
+        return LACKS_BC7.get();
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Whether the GL context of `renderer` draws BC7 textures.
+    #[cfg(test)]
+    pub fn draws_bc7(renderer: &mut GlesRenderer) -> bool {
+        let gles3 = super::is_gles3(renderer);
+        renderer
+            .with_context(|gl| unsafe {
+                let extensions = CStr::from_ptr(gl.GetString(ffi::EXTENSIONS).cast());
+                let extensions = extensions.to_string_lossy();
+                let extension = |name: &str| extensions.split(' ').any(|ext| ext == name);
+                super::TextureLimits::of(gl, gles3, extension).bc7
+            })
+            .unwrap()
     }
 }
 
 /// Makes a GL texture with mipmaps from a texture of a Scene, and leaves it bound.
 ///
-/// A texture that is larger than the GL context allows is made smaller first.
+/// A texture that is larger than the GL context allows is made smaller first. A compressed
+/// texture that the context cannot hold is an error, and so is one that is too large at every
+/// mip level that it has.
 unsafe fn upload_texture(
     gl: &ffi::Gles2,
     texture: &reader::Texture,
     limits: TextureLimits,
     gles3: bool,
-) -> GLuint {
-    let reader::TextureData::Rgba8(pixels) = &texture.data;
-    let (mut width, mut height) = (texture.width, texture.height);
-
-    let shrunk = shrink_to_fit(texture, limits.max_size);
-    let pixels = match &shrunk {
-        Some(shrunk) => {
-            warn!(
-                "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
-                 it is drawn at {} × {}",
-                limits.max_size,
-                shrunk.width(),
-                shrunk.height(),
-            );
-            (width, height) = shrunk.dimensions();
-            shrunk.as_raw()
+) -> anyhow::Result<GLuint> {
+    // Before a GL object is made, so that a refusal leaves none behind.
+    let blocks = match &texture.data {
+        reader::TextureData::Rgba8(_) => None,
+        reader::TextureData::Compressed { format, levels } => {
+            let format = limits.block_format(*format)?;
+            let (width, height) = (texture.width, texture.height);
+            let fitting = levels_that_fit(width, height, levels, limits.max_size);
+            let (first, levels) = fitting.with_context(|| {
+                format!(
+                    "a compressed texture of the Scene is {width} × {height} at its smallest \
+                     mip level but {}, and the GPU allows {}",
+                    levels.len() - 1,
+                    limits.max_size,
+                )
+            })?;
+            if first > 0 {
+                let (fitting_width, fitting_height) = ktx2::level_size(width, height, first);
+                warn!(
+                    "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
+                     it is drawn from its mip level of {fitting_width} × {fitting_height}",
+                    limits.max_size,
+                );
+            }
+            Some((format, first, levels))
         }
-        None => pixels,
     };
 
     let mut name = 0;
@@ -557,26 +638,40 @@ unsafe fn upload_texture(
     gl.ActiveTexture(ffi::TEXTURE0);
     gl.BindTexture(ffi::TEXTURE_2D, name);
 
-    // With an sRGB format the GL converts to linear before it filters and before it makes the
-    // mipmaps, which is where the averaging belongs. GLES 2 has no such format.
-    let internal_format = if gles3 { ffi::SRGB8_ALPHA8 } else { ffi::RGBA };
-    gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
-    gl.TexImage2D(
-        ffi::TEXTURE_2D,
-        0,
-        internal_format as GLint,
-        width as i32,
-        height as i32,
-        0,
-        ffi::RGBA,
-        ffi::UNSIGNED_BYTE,
-        pixels.as_ptr().cast(),
-    );
+    // Whether the texture can repeat, and whether it has mipmaps.
+    let (complete, mipmaps) = match (&texture.data, blocks) {
+        (reader::TextureData::Rgba8(pixels), _) => {
+            let complete = upload_pixels(gl, texture, pixels, limits, gles3);
+            (complete, complete)
+        }
+        (_, Some((format, first, levels))) => {
+            for (level, data) in zip(0.., levels) {
+                let (width, height) =
+                    ktx2::level_size(texture.width, texture.height, first + level);
+                gl.CompressedTexImage2D(
+                    ffi::TEXTURE_2D,
+                    level as GLint,
+                    format,
+                    width as i32,
+                    height as i32,
+                    0,
+                    data.len() as i32,
+                    data.as_ptr().cast(),
+                );
+            }
+            // The GL cannot make the levels that the file lacks, and without this the texture
+            // would be incomplete, and so black, for the lack of them.
+            gl.TexParameteri(
+                ffi::TEXTURE_2D,
+                ffi::TEXTURE_MAX_LEVEL,
+                levels.len() as GLint - 1,
+            );
+            (true, levels.len() > 1)
+        }
+        (reader::TextureData::Compressed { .. }, None) => unreachable!(),
+    };
 
-    let complete =
-        limits.any_size_is_complete || (width.is_power_of_two() && height.is_power_of_two());
-    let min_filter = if complete {
-        gl.GenerateMipmap(ffi::TEXTURE_2D);
+    let min_filter = if mipmaps {
         ffi::LINEAR_MIPMAP_LINEAR
     } else {
         ffi::LINEAR
@@ -602,7 +697,79 @@ unsafe fn upload_texture(
         gl.TexParameteri(ffi::TEXTURE_2D, axis, wrap as GLint);
     }
 
-    name
+    Ok(name)
+}
+
+/// Fills the bound GL texture with the uncompressed pixels of `texture`, made smaller first if
+/// they are more than the GL context allows, and makes its mipmaps if the context can.
+///
+/// Returns whether it made them, which is also whether the texture can repeat.
+unsafe fn upload_pixels(
+    gl: &ffi::Gles2,
+    texture: &reader::Texture,
+    pixels: &[u8],
+    limits: TextureLimits,
+    gles3: bool,
+) -> bool {
+    let (mut width, mut height) = (texture.width, texture.height);
+
+    let shrunk = shrink_to_fit(texture, limits.max_size);
+    let pixels = match &shrunk {
+        Some(shrunk) => {
+            warn!(
+                "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
+                 it is drawn at {} × {}",
+                limits.max_size,
+                shrunk.width(),
+                shrunk.height(),
+            );
+            (width, height) = shrunk.dimensions();
+            shrunk.as_raw()
+        }
+        None => pixels,
+    };
+
+    // With an sRGB format the GL converts to linear before it filters and before it makes the
+    // mipmaps, which is where the averaging belongs. GLES 2 has no such format.
+    let internal_format = if gles3 { ffi::SRGB8_ALPHA8 } else { ffi::RGBA };
+    gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
+    gl.TexImage2D(
+        ffi::TEXTURE_2D,
+        0,
+        internal_format as GLint,
+        width as i32,
+        height as i32,
+        0,
+        ffi::RGBA,
+        ffi::UNSIGNED_BYTE,
+        pixels.as_ptr().cast(),
+    );
+
+    let complete =
+        limits.any_size_is_complete || (width.is_power_of_two() && height.is_power_of_two());
+    if complete {
+        gl.GenerateMipmap(ffi::TEXTURE_2D);
+    }
+    complete
+}
+
+/// Returns the mip levels of a compressed texture that fit in `max_size` in both directions,
+/// with the number of the first of them, or `None` if no level fits.
+///
+/// Blocks cannot be made smaller as pixels can, so a texture that is too large is drawn from the
+/// largest of its levels that is not.
+fn levels_that_fit(
+    width: u32,
+    height: u32,
+    levels: &[Vec<u8>],
+    max_size: u32,
+) -> Option<(u32, &[Vec<u8>])> {
+    let fits = |level: &u32| {
+        let (width, height) = ktx2::level_size(width, height, *level);
+        width.max(height) <= max_size
+    };
+    let first = (0..levels.len() as u32).find(fits)?;
+    Some((first, &levels[first as usize..]))
 }
 
 /// Returns the texture at a size that fits in `max_size` in both directions and keeps its
@@ -613,7 +780,9 @@ fn shrink_to_fit(texture: &reader::Texture, max_size: u32) -> Option<RgbaImage> 
         return None;
     }
 
-    let reader::TextureData::Rgba8(pixels) = &texture.data;
+    let reader::TextureData::Rgba8(pixels) = &texture.data else {
+        return None;
+    };
     let image = ImageBuffer::<Rgba<u8>, _>::from_raw(texture.width, texture.height, &pixels[..])?;
     let fit = |length: u32| ((u64::from(length) * u64::from(max_size)) / u64::from(longer)) as u32;
     Some(imageops::resize(
@@ -1198,5 +1367,42 @@ mod tests {
         // The shorter side does not vanish.
         let shrunk = shrink_to_fit(&texture, 1).unwrap();
         assert_eq!(shrunk.dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn a_compressed_texture_larger_than_the_gpu_allows_loses_its_largest_levels() {
+        // 16 × 8 pixels with every level: 8 × 4, 4 × 2, 2 × 1, and 1 × 1.
+        let levels = [8, 2, 1, 1, 1].map(|blocks| vec![0; blocks * 16]);
+
+        let (first, fitting) = levels_that_fit(16, 8, &levels, 16).unwrap();
+        assert_eq!((first, fitting.len()), (0, 5));
+
+        let (first, fitting) = levels_that_fit(16, 8, &levels, 4).unwrap();
+        assert_eq!((first, fitting.len()), (2, 3));
+        assert_eq!(ktx2::level_size(16, 8, first), (4, 2));
+
+        // A file without the smaller levels has nothing that fits.
+        assert_eq!(levels_that_fit(16, 8, &levels[..2], 4), None);
+    }
+
+    #[test]
+    fn a_context_without_the_bc7_extension_refuses_bc7_by_name() {
+        let limits = TextureLimits {
+            max_size: 4096,
+            any_size_is_complete: true,
+            bc7: true,
+        };
+        assert_eq!(limits.block_format(BlockFormat::Bc7).unwrap(), 0x8E8D);
+
+        let limits = TextureLimits {
+            bc7: false,
+            ..limits
+        };
+        let reason = limits.block_format(BlockFormat::Bc7).unwrap_err();
+        assert_eq!(
+            reason.to_string(),
+            "a texture of the Scene is compressed as BC7, which this GPU cannot draw: its GL \
+             context lacks GL_EXT_texture_compression_bptc"
+        );
     }
 }

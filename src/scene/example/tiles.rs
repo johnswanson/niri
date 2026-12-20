@@ -14,6 +14,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ImageFormat, Rgb, RgbImage};
 
 use super::*;
+use crate::scene::ktx2::{self, BlockFormat};
 
 /// The name of the one Viewpoint of the tiles.
 pub const TILES_VIEWPOINTS: [&str; 1] = ["room"];
@@ -47,6 +48,126 @@ pub fn tiles() -> Vec<u8> {
     painting
         .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 95))
         .unwrap();
+
+    room([
+        Picture {
+            name: "tiles",
+            mime_type: "image/png",
+            bytes: png.into_inner(),
+            is_ktx2: false,
+        },
+        Picture {
+            name: "painting",
+            mime_type: "image/jpeg",
+            bytes: jpeg,
+            is_ktx2: false,
+        },
+    ])
+}
+
+/// Generates the tiles with their two textures compressed: the room of [`tiles`], whose
+/// pictures are KTX2 files of BC7 blocks that the textures name through `KHR_texture_basisu`,
+/// with no other picture.
+///
+/// The floor has every mip level, and the tiles are (201, 201, 201) and (90, 90, 90) in sRGB.
+/// The painting has its first level alone, and is (231, 120, 30) on the left and (30, 141, 161)
+/// on the right.
+pub fn compressed_tiles() -> Vec<u8> {
+    // Two by two tiles, light at the top left, as long as a level has a block for each tile,
+    // and then their mean in linear light.
+    let floor: Vec<Vec<u8>> = (0..6)
+        .map(|level| {
+            let size = 32 >> level;
+            bc7_level(size, size, |x, y| {
+                let tile = size / 8;
+                match (x / tile.max(1) + y / tile.max(1)) % 2 {
+                    _ if tile == 0 => [79; 3],
+                    0 => [100; 3],
+                    _ => [45; 3],
+                }
+            })
+        })
+        .collect();
+
+    // Orange on the left and teal on the right.
+    let painting = bc7_level(
+        32,
+        16,
+        |x, _| {
+            if x < 4 {
+                [115, 60, 15]
+            } else {
+                [15, 70, 80]
+            }
+        },
+    );
+
+    room([
+        Picture {
+            name: "tiles",
+            mime_type: "image/ktx2",
+            bytes: ktx2::write(BlockFormat::Bc7, 32, 32, &floor),
+            is_ktx2: true,
+        },
+        Picture {
+            name: "painting",
+            mime_type: "image/ktx2",
+            bytes: ktx2::write(BlockFormat::Bc7, 32, 16, &[painting]),
+            is_ktx2: true,
+        },
+    ])
+}
+
+/// Returns a BC7 block of one opaque color. The color has seven bits for each of red, green,
+/// and blue, and a value `v` of them is `v << 1 | v >> 6` of 255 in sRGB.
+pub fn bc7_block(color: [u8; 3]) -> [u8; 16] {
+    let [red, green, blue] = color.map(|value| {
+        assert!(value < 128);
+        u128::from(value)
+    });
+    // Mode 5, from the lowest bit: the mode in six bits, of which the last is set; a rotation
+    // of two bits; the two ends of a line of colors, in seven bits each for red, then for
+    // green, then for blue, and in eight bits each for alpha; and for each pixel where on the
+    // line it lies. All zero puts every pixel at the first end.
+    let block = 1 << 5
+        | red << 8
+        | red << 15
+        | green << 22
+        | green << 29
+        | blue << 36
+        | blue << 43
+        | 255 << 50
+        | 255 << 58;
+    block.to_le_bytes()
+}
+
+/// Returns the BC7 blocks of a mip level of the given size in pixels, in rows from the top. The
+/// block that is `x` from the left and `y` from the top has the color `color(x, y)`, which is
+/// as [`bc7_block`] takes it.
+pub fn bc7_level(width: u32, height: u32, color: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    let mut level = Vec::new();
+    for y in 0..height.div_ceil(4) {
+        for x in 0..width.div_ceil(4) {
+            level.extend(bc7_block(color(x, y)));
+        }
+    }
+    level
+}
+
+/// A picture of the room, as an image of the file.
+struct Picture {
+    name: &'static str,
+    mime_type: &'static str,
+    bytes: Vec<u8>,
+    /// Whether the texture of the picture names it through `KHR_texture_basisu`, as its only
+    /// picture.
+    is_ktx2: bool,
+}
+
+/// Builds the room of the tiles with the given pictures on its floor and on its wall.
+fn room(pictures: [Picture; 2]) -> Vec<u8> {
+    let any_ktx2 = pictures.iter().any(|picture| picture.is_ktx2);
+    let is_ktx2 = [pictures[0].is_ktx2, pictures[1].is_ktx2];
 
     let floor = Part {
         positions: [[-6., 0., 6.], [6., 0., 6.], [6., 0., -10.], [-6., 0., -10.]]
@@ -160,10 +281,13 @@ pub fn tiles() -> Vec<u8> {
     }
 
     let mut images = Vec::new();
-    for (name, mime_type, bytes) in [
-        ("tiles", "image/png", png.into_inner()),
-        ("painting", "image/jpeg", jpeg),
-    ] {
+    for Picture {
+        name,
+        mime_type,
+        bytes,
+        ..
+    } in pictures
+    {
         images.push(json::Image {
             buffer_view: Some(Index::new(views.len() as u32)),
             mime_type: Some(json::image::MimeType(mime_type.to_owned())),
@@ -184,12 +308,26 @@ pub fn tiles() -> Vec<u8> {
         wrap_t: Valid(wrap),
         ..Default::default()
     };
-    let texture = |index| json::Texture {
-        name: None,
-        sampler: Some(Index::new(index)),
-        source: Index::new(index),
-        extensions: None,
-        extras: Default::default(),
+    let texture = |index: u32| {
+        // No image, which the file states by leaving the source out.
+        let (source, extensions) = if is_ktx2[index as usize] {
+            let mut others = serde_json::Map::new();
+            others.insert(
+                "KHR_texture_basisu".to_owned(),
+                serde_json::json!({ "source": index }),
+            );
+            let extensions = json::extensions::texture::Texture { others };
+            (Index::new(u32::MAX), Some(extensions))
+        } else {
+            (Index::new(index), None)
+        };
+        json::Texture {
+            name: None,
+            sampler: Some(Index::new(index)),
+            source,
+            extensions,
+            extras: Default::default(),
+        }
     };
     // The lighting is baked, so a viewer must not light the room again.
     let material = |name: &str, texture: Option<u32>| json::Material {
@@ -205,12 +343,21 @@ pub fn tiles() -> Vec<u8> {
         },
         extensions: Some(json::extensions::material::Material {
             unlit: Some(json::extensions::material::Unlit {}),
+            ..Default::default()
         }),
         ..Default::default()
     };
 
     let [name] = TILES_VIEWPOINTS;
     let (camera_node, camera) = camera_node(0, name, [0., 1.5, 4.], [0., 1.5, -10.], FRAC_PI_2);
+
+    let mut extensions_used = vec!["KHR_materials_unlit".to_owned()];
+    let mut extensions_required = Vec::new();
+    if any_ktx2 {
+        extensions_used.push("KHR_texture_basisu".to_owned());
+        // A reader that lacks the extension finds no picture in the textures.
+        extensions_required.push("KHR_texture_basisu".to_owned());
+    }
 
     let root = json::Root {
         accessors,
@@ -223,7 +370,8 @@ pub fn tiles() -> Vec<u8> {
         }],
         buffer_views: views,
         cameras: vec![camera],
-        extensions_used: vec!["KHR_materials_unlit".to_owned()],
+        extensions_used,
+        extensions_required,
         images,
         materials: vec![
             material("floor", Some(0)),

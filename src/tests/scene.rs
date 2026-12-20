@@ -22,8 +22,9 @@ use super::*;
 use crate::niri::Niri;
 use crate::render_helpers::background_image::testing::TempDir;
 use crate::scene::example;
+use crate::scene::ktx2::BlockFormat;
 use crate::scene::reader::{Mesh, Scene, Texture, TextureData, Vertex, Viewpoint, Wrap};
-use crate::scene::render::{Camera, LoadedScene, SceneTarget};
+use crate::scene::render::{testing, Camera, LoadedScene, SceneTarget};
 use crate::tests::client::LayerConfigureProps;
 
 pub(super) const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -1843,4 +1844,141 @@ fn tiles_show_texture_times_vertex_color_texture_alone_and_vertex_color_alone() 
 
     // The front of the block at (3.5, 1, -2): linear (0.6, 0.1, 0.1).
     assert_color(screen.at(258, 108), [203, 89, 89, 255]);
+}
+
+/// Returns whether the GL context of the tests draws BC7 textures, and says on the standard
+/// error that the test `name` is skipped if it does not.
+fn draws_bc7(f: &mut Fixture, name: &str) -> bool {
+    let draws = f
+        .niri_state()
+        .backend
+        .with_primary_renderer(testing::draws_bc7)
+        .unwrap();
+    if !draws {
+        eprintln!(
+            "SKIPPED {name}: the GL context of this machine lacks \
+             GL_EXT_texture_compression_bptc, so it cannot draw a BC7 texture"
+        );
+    }
+    draws
+}
+
+/// A texture of 16 × 16 pixels in BC7 blocks that repeats. Each of its mip levels has one
+/// color, which is as `example::bc7_block` takes it: the first level has the first color.
+fn compressed_texture(colors: &[[u8; 3]]) -> Texture {
+    let levels = zip(0.., colors)
+        .map(|(level, color)| {
+            let size = (16 >> level).max(1);
+            example::bc7_level(size, size, |_, _| *color)
+        })
+        .collect();
+    Texture {
+        width: 16,
+        height: 16,
+        wrap: [Wrap::Repeat; 2],
+        data: TextureData::Compressed {
+            format: BlockFormat::Bc7,
+            levels,
+        },
+    }
+}
+
+/// A rectangle that fills the 400 × 200 output and shows texture 0 so many times that 16 of
+/// its pixels take 4 pixels of the screen.
+fn far_view_of_texture() -> Mesh {
+    textured_rectangle([-2., 2.], [-1., 1.], [1.; 3], 0, [100., 50.])
+}
+
+#[test]
+fn compressed_tiles_show_the_colors_of_their_blocks() {
+    let dir = TempDir::new("scene-compressed-tiles");
+    let path = dir.path("tiles.glb");
+    fs::write(&path, example::compressed_tiles()).unwrap();
+    let mut config = base_config();
+    config.scene.file = Some(ScenePath(path));
+    let mut f = set_up(config, (400, 200));
+    if !draws_bc7(&mut f, "compressed_tiles_show_the_colors_of_their_blocks") {
+        return;
+    }
+    let screen = render(&mut f);
+
+    // The places are those of the test of the tiles that are not compressed.
+
+    // The floor in the middle of a light tile: 201 in sRGB, which is linear 0.584, times the
+    // vertex color there, 0.742, is linear 0.433, which is 176 in sRGB.
+    assert_color(screen.at(214, 143), [176, 176, 176, 255]);
+
+    // The two halves of the painting. Blocks of one color keep it exactly.
+    assert_color(screen.at(179, 89), [231, 120, 30, 255]);
+    assert_color(screen.at(221, 89), [30, 141, 161, 255]);
+
+    // The front of the block, which has no texture.
+    assert_color(screen.at(258, 108), [203, 89, 89, 255]);
+}
+
+#[test]
+fn compressed_texture_is_drawn_from_the_mip_levels_of_its_file() {
+    let mut f = set_up(base_config(), (400, 200));
+    if !draws_bc7(
+        &mut f,
+        "compressed_texture_is_drawn_from_the_mip_levels_of_its_file",
+    ) {
+        return;
+    }
+
+    // Red at its full size, and blue at every smaller level: levels that the GPU made from the
+    // first would be red.
+    let mut colors = vec![[0, 0, 127]; 5];
+    colors[0] = [127, 0, 0];
+    let texture = compressed_texture(&colors);
+
+    let near = textured_scene(vec![full_view_of_texture()], vec![texture.clone()]);
+    f.niri().show_scene(near);
+    assert_color(render(&mut f).at(200, 100), RED);
+
+    let far = textured_scene(vec![far_view_of_texture()], vec![texture]);
+    f.niri().show_scene(far);
+    assert_color(render(&mut f).at(200, 100), BLUE);
+}
+
+#[test]
+fn compressed_texture_without_smaller_mip_levels_is_drawn_from_the_levels_that_it_has() {
+    let mut f = set_up(base_config(), (400, 200));
+    if !draws_bc7(
+        &mut f,
+        "compressed_texture_without_smaller_mip_levels_is_drawn_from_the_levels_that_it_has",
+    ) {
+        return;
+    }
+
+    // One level alone, where a texture that waits for more levels would be black.
+    let texture = compressed_texture(&[[127, 0, 0]]);
+    let far = textured_scene(vec![far_view_of_texture()], vec![texture]);
+    f.niri().show_scene(far);
+    assert_color(render(&mut f).at(200, 100), RED);
+
+    // Two levels of five: the last that the file has serves for the ones that it lacks.
+    let texture = compressed_texture(&[[127, 0, 0], [0, 0, 127]]);
+    let far = textured_scene(vec![far_view_of_texture()], vec![texture]);
+    f.niri().show_scene(far);
+    assert_color(render(&mut f).at(200, 100), BLUE);
+}
+
+#[test]
+fn scene_with_a_compressed_texture_is_refused_with_a_notice_where_the_gpu_lacks_the_format() {
+    let dir = TempDir::new("scene-compressed-refused");
+    let path = dir.path("tiles.glb");
+    fs::write(&path, example::compressed_tiles()).unwrap();
+
+    testing::pretend_to_lack_bc7(true);
+    let mut f = set_up(config(&dir, Some(&path)), (640, 360));
+    let screen = render(&mut f);
+    testing::pretend_to_lack_bc7(false);
+
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to draw the Scene"), "{text}");
+    assert!(text.contains(path.to_str().unwrap()), "{text}");
+    // No part of the Scene is drawn: the Positional background is on screen everywhere below
+    // the notice.
+    assert!(samples(&screen).iter().all(|pixel| *pixel == RED));
 }

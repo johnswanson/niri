@@ -364,6 +364,7 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
         name: Some("baked".to_owned()),
         extensions: Some(json::extensions::material::Material {
             unlit: Some(json::extensions::material::Unlit {}),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -424,7 +425,7 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
 #[cfg(test)]
 mod tiles;
 #[cfg(test)]
-pub use tiles::{tiles, TILES_VIEWPOINTS};
+pub use tiles::{bc7_block, bc7_level, compressed_tiles, tiles, TILES_VIEWPOINTS};
 
 #[cfg(test)]
 mod tests {
@@ -562,7 +563,9 @@ mod tests {
         let tiles = &scene.textures[floor.texture.unwrap()];
         assert_eq!((tiles.width, tiles.height), (32, 32));
         assert_eq!(tiles.wrap, [Wrap::Repeat; 2]);
-        let TextureData::Rgba8(pixels) = &tiles.data;
+        let TextureData::Rgba8(pixels) = &tiles.data else {
+            panic!("expected uncompressed pixels, got {:?}", tiles.data);
+        };
         assert_eq!(pixels[..4], [200, 200, 200, 255]);
         assert_eq!(pixels[16 * 4..][..4], [90, 90, 90, 255]);
         let colors =
