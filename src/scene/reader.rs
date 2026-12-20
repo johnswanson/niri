@@ -136,9 +136,7 @@ pub fn read(bytes: &[u8]) -> Result<Scene, ReadError> {
         textures: vec![None; gltf.textures().len()],
         scene: Scene::default(),
     };
-    for node in root.nodes() {
-        reading.read_node(&node, Mat4::IDENTITY)?;
-    }
+    reading.read_nodes(root.nodes())?;
 
     let scene = reading.scene;
     if scene.viewpoints.is_empty() {
@@ -160,29 +158,39 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    /// Adds the meshes and the Viewpoint of a node and of its descendants to the Scene.
-    fn read_node(&mut self, node: &Node, parent_transform: Mat4) -> Result<(), ReadError> {
-        if mem::replace(&mut self.seen[node.index()], true) {
-            return Err(invalid(format!(
-                "node {} has more than one parent, or is its own descendant",
-                node.index()
-            )));
-        }
+    /// Adds the meshes and the Viewpoints of the given nodes and of their descendants to the
+    /// Scene: each node, then its children in their order, before the node that follows it.
+    fn read_nodes<'n>(&mut self, roots: impl Iterator<Item = Node<'n>>) -> Result<(), ReadError> {
+        // The nodes that are still to be read, the next one last, each with the transform of its
+        // parent. A list and not a function that calls itself, so that a deep chain of nodes
+        // cannot overflow the stack.
+        let mut pending: Vec<(Node, Mat4)> = roots.map(|node| (node, Mat4::IDENTITY)).collect();
+        pending.reverse();
 
-        let transform = parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
-
-        if let Some(viewpoint) = viewpoint(node, transform) {
-            self.scene.viewpoints.push(viewpoint);
-        }
-
-        for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
-            if let Some(mesh) = self.read_primitive(&primitive, transform)? {
-                self.scene.meshes.push(mesh);
+        while let Some((node, parent_transform)) = pending.pop() {
+            if mem::replace(&mut self.seen[node.index()], true) {
+                return Err(invalid(format!(
+                    "node {} has more than one parent, or is its own descendant",
+                    node.index()
+                )));
             }
-        }
 
-        for child in node.children() {
-            self.read_node(&child, transform)?;
+            let transform =
+                parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
+
+            if let Some(viewpoint) = viewpoint(&node, transform) {
+                self.scene.viewpoints.push(viewpoint);
+            }
+
+            for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
+                if let Some(mesh) = self.read_primitive(&primitive, transform)? {
+                    self.scene.meshes.push(mesh);
+                }
+            }
+
+            let first_child = pending.len();
+            pending.extend(node.children().map(|child| (child, transform)));
+            pending[first_child..].reverse();
         }
         Ok(())
     }
@@ -987,6 +995,28 @@ mod tests {
             read(&glb(&json, &bin)),
             Err(ReadError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_chain_of_nodes_of_any_depth_is_read() {
+        let (mut json, bin) = triangle_and_camera();
+        // Under the camera hangs a chain of nodes, each the only child of the one before it,
+        // with the triangle at its end, 5 units along the +X of the last node.
+        let depth = 200_000;
+        let nodes = json["nodes"].as_array_mut().unwrap();
+        nodes[1]["children"] = json!([2]);
+        for index in 2..depth {
+            nodes.push(json!({ "children": [index + 1] }));
+        }
+        nodes.push(json!({ "mesh": 0, "translation": [5.0, 0.0, 0.0] }));
+        json["scenes"][0]["nodes"] = json!([1]);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.meshes.len(), 1);
+        // The camera's quarter turn makes the triangle's +X the Scene's -Z.
+        let corner = Vec3::from(positions(&scene.meshes[0])[0]);
+        assert!(corner.abs_diff_eq(Vec3::new(1., 2., -2.), 1e-5), "{corner}");
     }
 
     #[test]
