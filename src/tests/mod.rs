@@ -23,6 +23,7 @@ mod notifications;
 mod pointer_warping;
 mod remove_output;
 mod scene;
+mod scene_effects;
 mod transactions;
 mod urgent;
 mod virtual_pointer;

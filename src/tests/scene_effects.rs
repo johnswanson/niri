@@ -1,0 +1,205 @@
+//! Window background effects over the Scene.
+
+use std::rc::Rc;
+
+use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
+
+use super::client::ClientId;
+use super::scene::{
+    assert_color, base_config, rectangle, reload_without_waiting, scene, set_up, BLACK, GRAY,
+};
+use super::screen::{render_output, Screen, TrackedOutput};
+use super::*;
+use crate::scene::reader::{Mesh, Scene};
+use crate::scene::render::LoadedScene;
+
+// The wall colors below, as they appear on screen. Linear 0.5 is 188 in sRGB.
+const PURPLE: [u8; 4] = [188, 0, 255, 255];
+const GREEN: [u8; 4] = [0, 188, 0, 255];
+
+/// A point within the window that [`open_window`] opens, far from its edges.
+const INSIDE: (usize, usize) = (116, 100);
+/// A point beside that window.
+const BESIDE: (usize, usize) = (320, 100);
+
+/// The background effect of a rule that blurs what is behind the window, and changes it in no
+/// other way.
+fn blur_without_xray() -> BackgroundEffectRule {
+    BackgroundEffectRule {
+        xray: Some(false),
+        blur: Some(true),
+        noise: Some(FloatOrInt(0.)),
+        saturation: Some(FloatOrInt(1.)),
+    }
+}
+
+fn xray() -> BackgroundEffectRule {
+    BackgroundEffectRule {
+        xray: Some(true),
+        ..Default::default()
+    }
+}
+
+/// Gives every window the background effect, and turns off what else niri draws behind a window.
+fn with_effect(mut config: Config, effect: Option<BackgroundEffectRule>) -> Config {
+    config.layout.focus_ring.off = true;
+    config.layout.border.off = true;
+    if let Some(background_effect) = effect {
+        config.window_rules.push(WindowRule {
+            background_effect,
+            ..Default::default()
+        });
+    }
+    config
+}
+
+/// Opens a window whose buffer is fully transparent, so that the screen shows its background
+/// effect alone. On a 400 × 200 output the window is 200 × 168 from (16, 16).
+fn open_window(f: &mut Fixture) -> ClientId {
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(200, 168);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    id
+}
+
+fn show(f: &mut Fixture, scene: Scene) {
+    f.niri().scene = Some(Rc::new(LoadedScene::new(scene)));
+}
+
+/// A wall of one linear color that fills the view.
+fn wall(color: [f32; 3]) -> Mesh {
+    rectangle([-4., 4.], [-2., 2.], -1., color)
+}
+
+/// A Scene that is red on the left and blue on the right. On a 400 × 200 output the two meet at
+/// x = 116, which is the middle of the window.
+fn red_and_blue() -> Scene {
+    scene(vec![
+        rectangle([-4., -0.84], [-2., 2.], -1., [1., 0., 0.]),
+        rectangle([-0.84, 4.], [-2., 2.], -1., [0., 0., 1.]),
+    ])
+}
+
+fn at(screen: &Screen, (x, y): (usize, usize)) -> [u8; 4] {
+    screen.at(x, y)
+}
+
+#[test]
+fn window_with_blur_and_no_xray_shows_the_blurred_scene() {
+    let render = |effect| {
+        let mut f = set_up(with_effect(base_config(), effect), (400, 200));
+        show(&mut f, red_and_blue());
+        open_window(&mut f);
+        render_output(&mut f, 1)
+    };
+
+    // Without an effect the transparent window shows the Scene as it is.
+    let plain = render(None);
+    assert_color(plain.at(106, 100), [255, 0, 0, 255]);
+    assert_color(plain.at(126, 100), [0, 0, 255, 255]);
+
+    // The blur mixes the red and the blue where they meet.
+    let blurred = render(Some(blur_without_xray()));
+    for x in [106, 126] {
+        let [r, g, b, a] = blurred.at(x, 100);
+        assert!(r > 40 && b > 40, "not a mix of red and blue: {r} {g} {b}");
+        assert_eq!((g, a), (0, 255));
+    }
+    // It mixes them in the window alone.
+    assert_color(at(&plain, BESIDE), [0, 0, 255, 255]);
+    assert_color(at(&blurred, BESIDE), [0, 0, 255, 255]);
+    assert_color(blurred.at(116, 190), plain.at(116, 190));
+}
+
+#[test]
+fn xray_shows_the_workspace_background_color_and_not_the_scene() {
+    let render = |effect| {
+        let mut f = set_up(with_effect(base_config(), effect), (400, 200));
+        show(&mut f, scene(vec![wall([0.5, 0., 1.])]));
+        open_window(&mut f);
+        render_output(&mut f, 1)
+    };
+
+    let plain = render(None);
+    assert_color(at(&plain, INSIDE), PURPLE);
+
+    let xray_alone = render(Some(xray()));
+    assert_color(at(&xray_alone, INSIDE), GRAY);
+    assert_color(at(&xray_alone, BESIDE), PURPLE);
+
+    // A rule that sets blur and leaves xray out gets xray.
+    let blur = BackgroundEffectRule {
+        blur: Some(true),
+        noise: Some(FloatOrInt(0.)),
+        saturation: Some(FloatOrInt(1.)),
+        ..Default::default()
+    };
+    let xray_by_default = render(Some(blur));
+    assert_color(at(&xray_by_default, INSIDE), GRAY);
+    assert_color(at(&xray_by_default, BESIDE), PURPLE);
+}
+
+/// Asserts that the frame that `tracked` draws next is the frame that a draw of the whole output
+/// gives, within the window and beside it.
+#[track_caller]
+fn assert_fresh(f: &mut Fixture, tracked: &mut TrackedOutput) -> Screen {
+    let screen = tracked.render(f);
+    let anew = render_output(f, 1);
+    for point in [INSIDE, (30, 30), (200, 170), BESIDE] {
+        assert_eq!(at(&screen, point), at(&anew, point), "at {point:?}");
+    }
+    screen
+}
+
+#[test]
+fn blur_follows_the_scene_when_the_picture_of_the_scene_changes() {
+    // Without saturation the window shows the Scene in gray, so its color tells the effect from
+    // the Scene itself.
+    let effect = BackgroundEffectRule {
+        saturation: Some(FloatOrInt(0.)),
+        ..blur_without_xray()
+    };
+    let mut f = set_up(with_effect(base_config(), Some(effect)), (400, 200));
+    show(&mut f, scene(vec![wall([0.5, 0., 1.])]));
+    open_window(&mut f);
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+
+    let is_gray = |[r, g, b, a]: [u8; 4]| r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && a == 255;
+
+    let purple = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&purple, BESIDE), PURPLE);
+    let behind_purple = at(&purple, INSIDE);
+    assert!(is_gray(behind_purple), "{behind_purple:?}");
+    assert_ne!(behind_purple, BLACK);
+
+    // A frame with no change leaves the picture.
+    let again = assert_fresh(&mut f, &mut tracked);
+    assert_eq!(at(&again, INSIDE), behind_purple);
+
+    // Another Scene takes the place of the first.
+    show(&mut f, scene(vec![wall([0., 0.5, 0.])]));
+    let green = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&green, BESIDE), GREEN);
+    let behind_green = at(&green, INSIDE);
+    assert!(is_gray(behind_green), "{behind_green:?}");
+    assert_ne!(behind_green, behind_purple);
+
+    // A reload dims the Scene to half.
+    let mut config = with_effect(base_config(), Some(effect));
+    config.scene.dimming = FloatOrInt(0.5);
+    reload_without_waiting(&mut f, config);
+    let dimmed = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&dimmed, BESIDE), [0, 94, 0, 255]);
+    let behind_dimmed = at(&dimmed, INSIDE);
+    let [r, g, b, _] = behind_green.map(|c| c / 2);
+    assert_color(behind_dimmed, [r, g, b, 255]);
+}

@@ -1,10 +1,15 @@
 //! Rendering an output of the fixture to pixels.
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::gles::GlesTexture;
+use smithay::backend::renderer::{Bind as _, Color32F, ExportMem as _};
 use smithay::utils::{Scale, Transform};
 
 use super::Fixture;
-use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
+use crate::render_helpers::{
+    copy_framebuffer, create_texture, render_to_vec, RenderCtx, RenderTarget,
+};
 
 pub struct Screen {
     pub pixels: Vec<u8>,
@@ -60,5 +65,68 @@ pub fn render_output(f: &mut Fixture, n: u8) -> Screen {
         pixels,
         width: size.w as usize,
         elements: count,
+    }
+}
+
+/// An output of the fixture that is drawn frame after frame as the backend draws it: into one
+/// buffer that keeps its contents, and only where the damage tracker reports damage.
+///
+/// [`render_output`] draws everything anew, so it cannot show content that went stale.
+pub struct TrackedOutput {
+    n: u8,
+    tracker: OutputDamageTracker,
+    texture: Option<GlesTexture>,
+}
+
+impl TrackedOutput {
+    pub fn new(f: &mut Fixture, n: u8) -> Self {
+        let output = f.niri_output(n);
+        Self {
+            n,
+            tracker: OutputDamageTracker::from_output(&output),
+            texture: None,
+        }
+    }
+
+    /// Draws the next frame, and returns the contents of the buffer after it.
+    pub fn render(&mut self, f: &mut Fixture) -> Screen {
+        let output = f.niri_output(self.n);
+        let state = f.niri_state();
+        let niri = &mut state.niri;
+        niri.update_render_elements(Some(&output));
+
+        let size = output.current_mode().unwrap().size;
+        let fourcc = Fourcc::Abgr8888;
+
+        let mut count = 0;
+        let pixels = state
+            .backend
+            .with_primary_renderer(|renderer| {
+                let ctx = RenderCtx {
+                    renderer,
+                    target: RenderTarget::Output,
+                    xray: None,
+                };
+                let elements = niri.render_to_vec(ctx, &output, false);
+                count = elements.len();
+
+                let texture = self
+                    .texture
+                    .get_or_insert_with(|| create_texture(renderer, size, fourcc).unwrap());
+                let mut target = renderer.bind(texture).unwrap();
+                self.tracker
+                    .render_output(renderer, &mut target, 1, &elements, Color32F::TRANSPARENT)
+                    .unwrap();
+
+                let mapping = copy_framebuffer(renderer, &target, fourcc).unwrap();
+                renderer.map_texture(&mapping).unwrap().to_vec()
+            })
+            .unwrap();
+
+        Screen {
+            pixels,
+            width: size.w as usize,
+            elements: count,
+        }
     }
 }

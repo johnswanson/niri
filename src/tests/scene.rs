@@ -28,14 +28,14 @@ use crate::scene::reader::{Mesh, Scene, Texture, TextureData, Vertex, Viewpoint,
 use crate::scene::render::{Camera, LoadedScene, SceneTarget};
 use crate::tests::client::LayerConfigureProps;
 
-const BLACK: [u8; 4] = [0, 0, 0, 255];
-const RED: [u8; 4] = [255, 0, 0, 255];
+pub(super) const BLACK: [u8; 4] = [0, 0, 0, 255];
+pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 // The workspace background color in these tests.
-const GRAY: [u8; 4] = [51, 51, 51, 255];
+pub(super) const GRAY: [u8; 4] = [51, 51, 51, 255];
 
 /// Makes a config with a gray workspace background color and two workspace positions.
-fn base_config() -> Config {
+pub(super) fn base_config() -> Config {
     let mut config = Config::default();
     config.hotkey_overlay.skip_at_startup = true;
     config.layout.background_color = Color::from_rgba8_unpremul(GRAY[0], GRAY[1], GRAY[2], 255);
@@ -54,7 +54,7 @@ fn base_config() -> Config {
 ///
 /// The hall has neither pure red nor this gray in it, so either color on screen is a workspace
 /// background.
-fn config(dir: &TempDir, scene: Option<&Path>) -> Config {
+pub(super) fn config(dir: &TempDir, scene: Option<&Path>) -> Config {
     let red = dir.path("red.png");
     RgbaImage::from_pixel(64, 36, Rgba(RED)).save(&red).unwrap();
 
@@ -71,7 +71,7 @@ fn write_hall(dir: &TempDir) -> PathBuf {
 }
 
 /// Sets up an output, and returns before the Scene of the config has loaded.
-fn set_up_without_waiting(config: Config, output_size: (u16, u16)) -> Fixture {
+pub(super) fn set_up_without_waiting(config: Config, output_size: (u16, u16)) -> Fixture {
     let mut f = Fixture::with_config(config);
     f.niri_state().backend.headless().add_renderer().unwrap();
     f.add_output(1, output_size);
@@ -79,7 +79,7 @@ fn set_up_without_waiting(config: Config, output_size: (u16, u16)) -> Fixture {
 }
 
 /// Sets up an output that shows the Scene of the config, if the config names one that loads.
-fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
+pub(super) fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
     let mut f = set_up_without_waiting(config, output_size);
     finish_loading(&mut f);
     f
@@ -87,7 +87,11 @@ fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
 
 /// Runs the event loop until `done` holds.
 #[track_caller]
-fn dispatch_until(f: &mut Fixture, what: &str, mut done: impl FnMut(&mut Fixture) -> bool) {
+pub(super) fn dispatch_until(
+    f: &mut Fixture,
+    what: &str,
+    mut done: impl FnMut(&mut Fixture) -> bool,
+) {
     let start = Instant::now();
     while !done(f) {
         assert!(
@@ -109,24 +113,24 @@ fn finish_loading(f: &mut Fixture) {
 }
 
 /// Reloads the config, and returns before a Scene file that it names has loaded.
-fn reload_without_waiting(f: &mut Fixture, config: Config) {
+pub(super) fn reload_without_waiting(f: &mut Fixture, config: Config) {
     f.niri_state().reload_config(Ok(config));
 }
 
 #[track_caller]
-fn reload(f: &mut Fixture, config: Config) {
+pub(super) fn reload(f: &mut Fixture, config: Config) {
     reload_without_waiting(f, config);
     finish_loading(f);
 }
 
 /// A named pipe in place of a Scene file. A load of it does not finish until the test writes to
 /// it, so the test decides when the load finishes.
-struct Pipe {
-    path: PathBuf,
+pub(super) struct Pipe {
+    pub(super) path: PathBuf,
 }
 
 impl Pipe {
-    fn new(dir: &TempDir, name: &str) -> Self {
+    pub(super) fn new(dir: &TempDir, name: &str) -> Self {
         let path = dir.path(name);
         let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
         let rv = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
@@ -137,7 +141,7 @@ impl Pipe {
     /// Lets the load that waits on this pipe read `contents`.
     ///
     /// Blocks until a load has opened the pipe.
-    fn write(&self, contents: &[u8]) {
+    pub(super) fn write(&self, contents: &[u8]) {
         fs::write(&self.path, contents).unwrap();
     }
 }
@@ -166,7 +170,7 @@ fn viewpoint() -> Viewpoint {
 }
 
 /// A rectangle that faces the origin at the given `z`, of one linear color.
-fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
+pub(super) fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
     let [r, g, b] = color;
     let vertex = |x, y| Vertex {
         position: [x, y, z],
@@ -185,7 +189,7 @@ fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
     }
 }
 
-fn scene(meshes: Vec<Mesh>) -> Scene {
+pub(super) fn scene(meshes: Vec<Mesh>) -> Scene {
     textured_scene(meshes, Vec::new())
 }
 
@@ -255,12 +259,12 @@ fn samples(screen: &Screen) -> Vec<[u8; 4]> {
 }
 
 #[track_caller]
-fn assert_color(actual: [u8; 4], expected: [u8; 4]) {
+pub(super) fn assert_color(actual: [u8; 4], expected: [u8; 4]) {
     let close = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
     assert!(close, "expected about {expected:?}, got {actual:?}");
 }
 
-fn set_time(niri: &mut Niri, time: Duration) {
+pub(super) fn set_time(niri: &mut Niri, time: Duration) {
     // See set_time() in the animations tests.
     let now = niri.clock.now();
     niri.clock.set_unadjusted(now);
@@ -839,7 +843,7 @@ fn niri_can_shut_down_during_a_load() {
 }
 
 /// Makes a config whose background crossfade takes one second at a constant speed.
-fn config_with_linear_fade(dir: &TempDir, scene: Option<&Path>) -> Config {
+pub(super) fn config_with_linear_fade(dir: &TempDir, scene: Option<&Path>) -> Config {
     let mut config = config(dir, scene);
     config.animations.workspace_background_crossfade.0.kind = Kind::Easing(EasingParams {
         duration_ms: 1000,
@@ -849,7 +853,7 @@ fn config_with_linear_fade(dir: &TempDir, scene: Option<&Path>) -> Config {
 }
 
 /// The color half-way between two colors.
-fn half_way(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+pub(super) fn half_way(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
     [0, 1, 2, 3].map(|i| ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8)
 }
 
