@@ -153,6 +153,13 @@ The config refers to a Viewpoint by this name and compares names exactly, so giv
 Of two Viewpoints with the same name, niri uses the one that comes first in the file.
 
 niri refuses a file that has no Viewpoint.
+It also refuses a file with a Viewpoint from which no picture can be drawn, and names the camera:
+
+- a Viewpoint that looks in no direction, which is the case when its node or a parent of its node has a scale of zero along the axis of the view,
+- a Viewpoint whose vertical field of view is not more than 0 and less than π radians (180°),
+- a Viewpoint whose position is not a finite number.
+
+A camera that is not a Viewpoint is not checked.
 
 niri takes three things from a Viewpoint:
 
@@ -251,7 +258,7 @@ A running niri is not needed, and nothing changes on screen.
 | `Scene "…" cannot be loaded: the file is not a binary glTF (.glb) file` | The file is something else, for example glTF in its text form. |
 | `Scene "…" cannot be loaded: the file is cut short: …` | The file ends before the length that its header states. |
 | `Scene "…" cannot be loaded: the file has no named perspective camera` | The file has no Viewpoint. |
-| `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, or the fault. |
+| `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, the camera, or the fault. |
 | `Scene "…" has no Viewpoint named "…", which the scene section lists, …` | The `scene` section of the config lists a name that the file does not contain. The rest of the line gives the names that it does contain. |
 | `Scene "…" has no Viewpoint named "…", which the workspace "…" names, …` | A named workspace of the config has an own Viewpoint that the file does not contain. |
 | `Scene "…" takes about … MiB of memory, which is more than the memory-limit-mib of …` | The Scene is over the limit of the config. niri shows it all the same. The rest of the line gives the size of each [copy](#memory). |

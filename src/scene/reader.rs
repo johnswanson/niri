@@ -1,5 +1,6 @@
 //! The Scene reader: the bytes of a binary glTF file in, meshes, textures, and Viewpoints out.
 
+use std::f32::consts::PI;
 use std::io::Cursor;
 use std::iter::zip;
 use std::{fmt, mem};
@@ -215,7 +216,7 @@ impl Reading<'_> {
             let transform =
                 parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
 
-            if let Some(viewpoint) = viewpoint(&node, transform) {
+            if let Some(viewpoint) = viewpoint(&node, transform)? {
                 self.scene.viewpoints.push(viewpoint);
             }
 
@@ -489,24 +490,56 @@ fn invalid(reason: String) -> ReadError {
     ReadError::Invalid(reason)
 }
 
-/// The Viewpoint that a node holds: a perspective camera with a name.
+/// Returns the Viewpoint that a node holds: a perspective camera with a name.
 ///
 /// The name is that of the node, which is what a 3D tool shows as the name of the camera object,
 /// or else that of the camera itself.
-fn viewpoint(node: &Node, transform: Mat4) -> Option<Viewpoint> {
-    let camera = node.camera()?;
-    let Projection::Perspective(perspective) = camera.projection() else {
-        return None;
+///
+/// Refuses a Viewpoint from which no picture can be drawn: one at no finite position, one that
+/// looks in no direction, as under a node with a scale of zero, and one whose field of view is
+/// not between nothing and half a turn.
+fn viewpoint(node: &Node, transform: Mat4) -> Result<Option<Viewpoint>, ReadError> {
+    let Some(camera) = node.camera() else {
+        return Ok(None);
     };
-    let name = node.name().or(camera.name())?;
+    let Projection::Perspective(perspective) = camera.projection() else {
+        return Ok(None);
+    };
+    let Some(name) = node.name().or(camera.name()) else {
+        return Ok(None);
+    };
+    let fail = |reason: &str| Err(invalid(format!("the camera {name:?} {reason}")));
 
-    Some(Viewpoint {
+    let position = transform.transform_point3(Vec3::ZERO);
+    if !position.is_finite() {
+        return fail("has no finite position");
+    }
+    // A glTF camera looks along its own -Z axis. A transform that flattens that axis leaves a
+    // direction of rounding errors, which is told by its length beside the lengths that the
+    // transform gives the axes.
+    let direction = transform.transform_vector3(Vec3::NEG_Z);
+    let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
+    let scale = axes.map(|axis| axis.truncate().length());
+    let scale = scale.into_iter().fold(0., f32::max);
+    let direction = direction
+        .try_normalize()
+        .filter(|unit| unit.is_finite() && direction.length() > scale * 1e-4);
+    let Some(direction) = direction else {
+        return fail("looks in no direction: is a scale of its node, or of a parent, zero?");
+    };
+    let fov_y = perspective.yfov();
+    if !(fov_y > 0. && fov_y < PI) {
+        return fail(&format!(
+            "has a vertical field of view of {fov_y} radians, which is not between 0 and π"
+        ));
+    }
+
+    Ok(Some(Viewpoint {
         name: name.to_owned(),
-        position: transform.transform_point3(Vec3::ZERO),
-        // A glTF camera looks along its own -Z axis.
-        direction: transform.transform_vector3(Vec3::NEG_Z).normalize(),
-        fov_y: perspective.yfov(),
-    })
+        position,
+        direction,
+        fov_y,
+    }))
 }
 
 /// Checks the 12-byte header of a binary glTF file: the magic, the version, and the length of
@@ -981,6 +1014,62 @@ mod tests {
 
         let names: Vec<_> = scene.viewpoints.iter().map(|v| &v.name).collect();
         assert_eq!(names, ["named-as-camera"]);
+    }
+
+    #[test]
+    fn a_viewpoint_that_no_camera_can_be_made_of_is_refused_by_name() {
+        let refusal = |json: &serde_json::Value, bin: &[u8]| {
+            let read = read(&glb(json, bin));
+            let Err(ReadError::Invalid(reason)) = read else {
+                panic!("expected an error, got {:?}", read.map(|scene| scene.viewpoints));
+            };
+            assert!(reason.contains("\"door\""), "{reason}");
+            reason
+        };
+
+        // A node with a scale of zero looks in no direction.
+        let (mut json, bin) = triangle_and_camera();
+        json["nodes"][1]["scale"] = json!([0.0, 0.0, 0.0]);
+        assert!(refusal(&json, &bin).contains("direction"));
+
+        // So does a camera under a parent that flattens the axis along which it looks, which
+        // the quarter turn of this camera makes the parent's X.
+        let (mut json, bin) = triangle_and_camera();
+        json["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "children": [1], "scale": [0.0, 1.0, 1.0] }));
+        json["scenes"][0]["nodes"] = json!([0, 2]);
+        assert!(refusal(&json, &bin).contains("direction"));
+
+        // A field of view of half a turn or more shows nothing.
+        let (mut json, bin) = triangle_and_camera();
+        json["cameras"][0]["perspective"]["yfov"] = json!(3.2);
+        assert!(refusal(&json, &bin).contains("field of view"));
+
+        // A position past what a float holds.
+        let (mut json, bin) = triangle_and_camera();
+        json["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "children": [1], "scale": [3e38, 3e38, 3e38] }));
+        json["scenes"][0]["nodes"] = json!([0, 2]);
+        assert!(refusal(&json, &bin).contains("position"));
+
+        // A camera that is not a Viewpoint is not looked at.
+        let (mut json, bin) = triangle_and_camera();
+        json["cameras"][0]["perspective"]["yfov"] = json!(3.2);
+        json["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "name": "window", "camera": 1 }));
+        json["nodes"][1].as_object_mut().unwrap().remove("name");
+        json["cameras"].as_array_mut().unwrap().push(json!({
+            "type": "perspective",
+            "perspective": { "yfov": 0.8, "znear": 0.1 },
+        }));
+        json["scenes"][0]["nodes"] = json!([0, 1, 2]);
+        assert!(read(&glb(&json, &bin)).is_ok());
     }
 
     #[test]
