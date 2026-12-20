@@ -8,7 +8,7 @@ use niri_config::Config;
 
 use super::memory::{self, Memory};
 use super::path::ViewpointNames;
-use super::reader::Viewpoint;
+use super::reader::{Texture, Viewpoint};
 
 /// Something about the Scene of a config that its user should know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,13 @@ pub enum Problem {
         workspace: Option<String>,
         /// The names of the Viewpoints that the file does contain, in its order.
         known: Vec<String>,
+    },
+    /// Compressed textures of the Scene lack some of their mip levels, which niri cannot make,
+    /// so they flicker where they are drawn small. niri shows such a Scene.
+    MissingMipLevels {
+        path: PathBuf,
+        /// How many textures lack levels.
+        textures: usize,
     },
     /// The Scene takes more memory than the limit that the config sets.
     OverMemoryLimit {
@@ -57,6 +64,18 @@ pub fn check(config: &Config) -> Vec<Problem> {
 
     let names = ViewpointNames::from_config(config);
     let mut problems = unknown_viewpoints(path, &scene.viewpoints, &names);
+
+    let has_all_levels = |texture: &&Texture| {
+        let (width, height) = (texture.width, texture.height);
+        texture.data.has_all_mip_levels(width, height)
+    };
+    let textures = scene.textures.iter().filter(|t| !has_all_levels(t)).count();
+    if textures > 0 {
+        problems.push(Problem::MissingMipLevels {
+            path: path.clone(),
+            textures,
+        });
+    }
 
     let memory = memory::estimate(&scene);
     if memory.total() > config.scene.memory_limit_bytes() {
@@ -135,6 +154,14 @@ impl fmt::Display for Problem {
                 write!(
                     f,
                     ", so niri shows no Scene; the Viewpoints of the file are: {known}"
+                )
+            }
+            Self::MissingMipLevels { path, textures } => {
+                write!(
+                    f,
+                    "Scene {path:?} has {textures} compressed texture(s) without all mip \
+                     levels, which flicker where they are drawn small: niri cannot make the \
+                     levels of a compressed texture, so write them into the file"
                 )
             }
             Self::OverMemoryLimit {
@@ -306,6 +333,45 @@ mod tests {
             "Scene \"/scenes/big.glb\" takes about 2100.5 MiB of memory, which is more than the \
              memory-limit-mib of 1024: 1200.0 MiB on the GPU with the mipmaps of its textures, \
              and 900.5 MiB in main memory",
+        );
+    }
+
+    #[test]
+    fn compressed_textures_are_reported_at_their_size_and_for_their_missing_mip_levels() {
+        let dir = TempDir::new("scene-check-compressed");
+        let tiles = dir.path("tiles.glb");
+        fs::write(&tiles, example::compressed_tiles()).unwrap();
+
+        // The painting has one mip level of six.
+        let missing = Problem::MissingMipLevels {
+            path: tiles.clone(),
+            textures: 1,
+        };
+        let mut config = config(&tiles);
+        assert_eq!(check(&config), vec![missing.clone()]);
+        assert_eq!(
+            missing.to_string(),
+            format!(
+                "Scene {tiles:?} has 1 compressed texture(s) without all mip levels, which \
+                 flicker where they are drawn small: niri cannot make the levels of a \
+                 compressed texture, so write them into the file"
+            ),
+        );
+
+        config.scene.memory_limit_mib = 0;
+        assert_eq!(
+            check(&config),
+            vec![
+                missing,
+                Problem::OverMemoryLimit {
+                    path: tiles.clone(),
+                    memory: Memory {
+                        gpu: 3248,
+                        main: 3248,
+                    },
+                    limit_mib: 0,
+                },
+            ],
         );
     }
 }
