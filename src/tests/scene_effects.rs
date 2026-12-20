@@ -331,3 +331,64 @@ fn blur_follows_the_scene_while_the_view_travels_after_a_workspace_moved() {
     assert!(is_gray(behind_blue), "{behind_blue:?}");
     assert_ne!(behind_blue, behind_green);
 }
+
+#[test]
+fn blur_follows_the_scene_and_its_window_during_a_workspace_switch() {
+    // Without saturation the window shows the Scene in gray, so its color tells the effect from
+    // the Scene itself.
+    let effect = BackgroundEffectRule {
+        saturation: Some(FloatOrInt(0.)),
+        ..blur_without_xray()
+    };
+    let config = with_effect(config_with_viewpoints(&["red", "blue"]), Some(effect));
+    let mut f = set_up(config, (400, 200));
+    show(&mut f, three_walls());
+    open_window(&mut f);
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+
+    let is_gray = |[r, g, b, a]: [u8; 4]| r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && a == 255;
+    // The frame that the tracker draws next must be the frame that a draw of the whole output
+    // gives, in every pixel: the window and the Scene behind it both move.
+    #[track_caller]
+    fn assert_all_fresh(f: &mut Fixture, tracked: &mut TrackedOutput) -> Screen {
+        let screen = tracked.render(f);
+        let anew = render_output(f, 1);
+        let stale = (0..200)
+            .flat_map(|y| (0..400).map(move |x| (x, y)))
+            .find(|&point| at(&screen, point) != at(&anew, point));
+        assert_eq!(stale, None, "the first stale pixel");
+        screen
+    }
+
+    let rest = assert_all_fresh(&mut f, &mut tracked);
+    assert_color(at(&rest, BESIDE), RED);
+    assert!(is_gray(at(&rest, INSIDE)));
+
+    // A switch to the second workspace takes the window up and off the screen, while the view
+    // travels from the red wall past the green one to the blue one.
+    set_time(f.niri(), Duration::ZERO);
+    f.niri().layout.switch_workspace(1, true);
+    let mut behind = Vec::new();
+    for millis in [0, 100, 250, 500] {
+        advance_to(&mut f, millis);
+        let screen = assert_all_fresh(&mut f, &mut tracked);
+        // The top of the window is still on screen, with the blurred Scene behind it.
+        let in_window = at(&screen, (116, 20));
+        assert!(is_gray(in_window), "at {millis} ms: {in_window:?}");
+        behind.push(in_window);
+    }
+    // The gray follows the color of the wall behind the window.
+    assert_ne!(behind[0], behind[3]);
+    let half = tracked.render(&mut f);
+    assert_color(at(&half, BESIDE), GREEN_WALL);
+
+    for millis in [750, 960] {
+        advance_to(&mut f, millis);
+        assert_all_fresh(&mut f, &mut tracked);
+    }
+
+    f.niri_complete_animations();
+    let end = assert_all_fresh(&mut f, &mut tracked);
+    assert_color(at(&end, BESIDE), BLUE);
+    assert_color(at(&end, INSIDE), BLUE);
+}
