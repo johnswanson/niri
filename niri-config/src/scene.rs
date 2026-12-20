@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use knuffel::errors::DecodeError;
 
 use crate::utils::expand_home_path;
-use crate::FloatOrInt;
+use crate::{Color, FloatOrInt};
 
 /// The Scene: a 3D world that every output shows behind its workspaces in place of the workspace
 /// background images.
@@ -16,6 +16,8 @@ pub struct Scene {
     /// How far the Scene is darkened: 0 leaves its colors as authored, and 1 makes it black.
     #[knuffel(child, unwrap(argument), default)]
     pub dimming: FloatOrInt<0, 1>,
+    #[knuffel(child, default)]
+    pub fog: Fog,
     /// The names of the Viewpoints of the workspace positions on each output, in order: the
     /// first position looks from the first one, and positions past the end of the list start
     /// again from the first.
@@ -33,6 +35,7 @@ impl Default for Scene {
         Self {
             file: None,
             dimming: FloatOrInt(0.),
+            fog: Fog::default(),
             viewpoints: Vec::new(),
             memory_limit_mib: 1024,
         }
@@ -43,6 +46,29 @@ impl Scene {
     /// The memory limit in bytes.
     pub fn memory_limit_bytes(&self) -> u64 {
         u64::from(self.memory_limit_mib) << 20
+    }
+}
+
+/// Fog in the Scene: the color of a surface goes toward the fog's color with the distance of the
+/// surface from the camera.
+#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    /// The color that far surfaces take, and that shows where the view meets no surface. Its
+    /// alpha is not used.
+    #[knuffel(child, default = Self::default().color)]
+    pub color: Color,
+    /// How fast surfaces fade, per unit of the Scene file: at a distance of `d` units a surface
+    /// keeps `exp(-density * d)` of its own color. With 0 there is no fog.
+    #[knuffel(child, unwrap(argument), default)]
+    pub density: FloatOrInt<0, 100>,
+}
+
+impl Default for Fog {
+    fn default() -> Self {
+        Self {
+            color: Color::from_rgba8_unpremul(0, 0, 0, 255),
+            density: FloatOrInt(0.),
+        }
     }
 }
 

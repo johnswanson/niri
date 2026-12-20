@@ -63,7 +63,7 @@ pub use crate::notifications::{Notifications, PopupPosition};
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
-pub use crate::scene::{Scene, ScenePath};
+pub use crate::scene::{Fog, Scene, ScenePath};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
@@ -1363,6 +1363,17 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            fog: Fog {
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                density: FloatOrInt(
+                    0.0,
+                ),
+            },
             viewpoints: [],
             memory_limit_mib: 1024,
         }
@@ -1373,6 +1384,17 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            fog: Fog {
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                density: FloatOrInt(
+                    0.0,
+                ),
+            },
             viewpoints: [],
             memory_limit_mib: 1024,
         }
@@ -1395,6 +1417,17 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            fog: Fog {
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                density: FloatOrInt(
+                    0.0,
+                ),
+            },
             viewpoints: [],
             memory_limit_mib: 1024,
         }
@@ -1429,6 +1462,17 @@ mod tests {
             dimming: FloatOrInt(
                 0.25,
             ),
+            fog: Fog {
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                density: FloatOrInt(
+                    0.0,
+                ),
+            },
             viewpoints: [],
             memory_limit_mib: 1024,
         }
@@ -1457,6 +1501,125 @@ mod tests {
             "scene { dimming 0.2; dimming 0.3; }",
             "duplicate node `dimming`",
         );
+    }
+
+    #[test]
+    fn parse_scene_fog() {
+        // Without the block, and with an empty block, there is no fog.
+        assert_debug_snapshot!(do_parse(r#"scene { file "/a.glb"; }"#).scene.fog, @"
+        Fog {
+            color: Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            density: FloatOrInt(
+                0.0,
+            ),
+        }
+        ");
+        assert_eq!(do_parse("scene { fog {}; }").scene.fog, Fog::default());
+
+        let parsed = do_parse(
+            r##"
+            scene {
+                fog {
+                    color "#0a0a12"
+                    density 0.014
+                }
+            }
+            "##,
+        );
+        assert_debug_snapshot!(parsed.scene.fog, @"
+        Fog {
+            color: Color {
+                r: 0.039215688,
+                g: 0.039215688,
+                b: 0.07058824,
+                a: 1.0,
+            },
+            density: FloatOrInt(
+                0.014,
+            ),
+        }
+        ");
+
+        // The color is written as other colors are.
+        let parsed = do_parse(r#"scene { fog { color "rgb(10 10 18)"; density 1; }; }"#);
+        assert_eq!(
+            parsed.scene.fog.color,
+            Color::from_rgba8_unpremul(10, 10, 18, 255)
+        );
+
+        // Both ends of the range are allowed, as integers too.
+        assert_eq!(
+            do_parse("scene { fog { density 0; }; }")
+                .scene
+                .fog
+                .density
+                .0,
+            0.
+        );
+        assert_eq!(
+            do_parse("scene { fog { density 100; }; }")
+                .scene
+                .fog
+                .density
+                .0,
+            100.
+        );
+        assert_eq!(
+            do_parse("scene { fog { density 100.0; }; }")
+                .scene
+                .fog
+                .density
+                .0,
+            100.
+        );
+    }
+
+    #[test]
+    fn parse_scene_fog_errors() {
+        let out_of_range = "value must be between 0 and 100";
+        assert_parse_error("scene { fog { density -0.01; }; }", out_of_range);
+        assert_parse_error("scene { fog { density 100.5; }; }", out_of_range);
+        assert_parse_error("scene { fog { density 101; }; }", out_of_range);
+        assert_parse_error(
+            "scene { fog { density; }; }",
+            "additional argument `density` is required",
+        );
+        assert_parse_error(
+            r#"scene { fog { density "0.1"; }; }"#,
+            "only numbers are recognized",
+        );
+        assert_parse_error("scene { fog { density 0.1 0.2; }; }", "unexpected argument");
+        assert_parse_error(
+            "scene { fog { density 0.1; density 0.2; }; }",
+            "duplicate node `density`",
+        );
+        assert_parse_error(
+            r#"scene { fog { color "fogg"; }; }"#,
+            "invalid unknown format",
+        );
+        assert_parse_error(
+            "scene { fog { color 1; }; }",
+            "additional argument `g` is required",
+        );
+        assert_parse_error(
+            "scene { fog { color; }; }",
+            "additional argument is required",
+        );
+        assert_parse_error(
+            r##"scene { fog { color "#000"; color "#fff"; }; }"##,
+            "duplicate node `color`",
+        );
+        assert_parse_error(
+            "scene { fog { thickness 1; }; }",
+            "unexpected node `thickness`",
+        );
+        assert_parse_error("scene { fog 0.1; }", "unexpected argument");
+        assert_parse_error("scene { fog {}; fog {}; }", "duplicate node `fog`");
     }
 
     #[test]
@@ -2603,6 +2766,17 @@ mod tests {
                 dimming: FloatOrInt(
                     0.0,
                 ),
+                fog: Fog {
+                    color: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
+                    density: FloatOrInt(
+                        0.0,
+                    ),
+                },
                 viewpoints: [
                     "entrance",
                     "nave",
