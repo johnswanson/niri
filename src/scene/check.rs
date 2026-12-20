@@ -77,11 +77,8 @@ pub fn check(config: &Config) -> Vec<Problem> {
 
     problems.extend(unused_compressed_pictures(path, &scene));
 
-    let has_all_levels = |texture: &&Texture| {
-        let (width, height) = (texture.width, texture.height);
-        texture.data.has_all_mip_levels(width, height)
-    };
-    let textures = scene.textures.iter().filter(|t| !has_all_levels(t)).count();
+    let lacks_levels = |texture: &&Texture| !texture.has_all_mip_levels();
+    let textures = scene.textures.iter().filter(lacks_levels).count();
     if textures > 0 {
         problems.push(Problem::MissingMipLevels {
             path: path.clone(),

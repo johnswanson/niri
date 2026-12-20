@@ -90,14 +90,14 @@ pub enum TextureData {
     },
 }
 
-impl TextureData {
+impl Texture {
     /// Whether the texture has every mip level down to the one of one pixel, once it is on the
     /// GPU. The GPU makes the levels of uncompressed pixels.
-    pub fn has_all_mip_levels(&self, width: u32, height: u32) -> bool {
-        match self {
-            Self::Rgba8(_) => true,
-            Self::Compressed { levels, .. } => {
-                levels.len() as u32 >= ktx2::full_level_count(width, height)
+    pub fn has_all_mip_levels(&self) -> bool {
+        match &self.data {
+            TextureData::Rgba8(_) => true,
+            TextureData::Compressed { levels, .. } => {
+                levels.len() as u32 >= ktx2::full_level_count(self.width, self.height)
             }
         }
     }
@@ -1582,7 +1582,7 @@ mod tests {
             }]
         );
         assert_eq!(scene.meshes[0].texture, Some(0));
-        assert!(!scene.textures[0].data.has_all_mip_levels(8, 8));
+        assert!(!scene.textures[0].has_all_mip_levels());
     }
 
     #[test]

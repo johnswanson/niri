@@ -37,21 +37,33 @@ pub fn estimate(scene: &Scene) -> Memory {
         main: geometry,
     };
     for texture in &scene.textures {
-        match &texture.data {
+        let texture = texture.memory();
+        memory.gpu += texture.gpu;
+        memory.main += texture.main;
+    }
+    memory
+}
+
+impl Texture {
+    /// Returns the memory that the texture takes while niri shows it, at the size that the file
+    /// gives it.
+    pub fn memory(&self) -> Memory {
+        match &self.data {
             // The GPU makes the mipmaps, and main memory holds the picture alone.
-            TextureData::Rgba8(_) => {
-                memory.gpu += pixels_with_mipmaps(texture) * 4;
-                memory.main += pixels(texture) * 4;
-            }
+            TextureData::Rgba8(_) => Memory {
+                gpu: pixels_with_mipmaps(self) * 4,
+                main: pixels(self) * 4,
+            },
             // Both copies are the blocks of the file, with the mip levels that it has.
             TextureData::Compressed { levels, .. } => {
                 let blocks: u64 = levels.iter().map(|level| level.len() as u64).sum();
-                memory.gpu += blocks;
-                memory.main += blocks;
+                Memory {
+                    gpu: blocks,
+                    main: blocks,
+                }
             }
         }
     }
-    memory
 }
 
 fn pixels(texture: &Texture) -> u64 {
