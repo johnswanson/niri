@@ -959,6 +959,200 @@ fn scene_file_that_cannot_be_loaded_leaves_the_positional_backgrounds() {
     assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
 }
 
+/// The text of the notice on screen, if there is one.
+fn notice(f: &mut Fixture) -> Option<String> {
+    f.niri().config_error_notification.shown_text()
+}
+
+/// Lets the notice on screen go away as it does after its time.
+fn let_notice_time_out(f: &mut Fixture) {
+    f.niri().config_error_notification.hide();
+    f.niri_complete_animations();
+    assert_eq!(notice(f), None);
+}
+
+#[test]
+fn scene_file_that_cannot_be_loaded_raises_a_notice_that_names_it() {
+    let dir = TempDir::new("scene-bad-file-notice");
+    let not_gltf = dir.path("not-gltf.glb");
+    fs::write(&not_gltf, "not a Scene").unwrap();
+
+    let mut f = set_up(config(&dir, Some(&not_gltf)), (640, 360));
+
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to load the Scene"), "{text}");
+    assert!(text.contains(not_gltf.to_str().unwrap()), "{text}");
+    // The Positional background is on screen. The sample is below the notice.
+    assert_eq!(render(&mut f).at(320, 300), RED);
+}
+
+#[test]
+fn scene_that_loads_raises_no_notice() {
+    let dir = TempDir::new("scene-no-notice");
+    let hall = write_hall(&dir);
+    let mut config = config(&dir, Some(&hall));
+    config.scene.viewpoints = vec!["apse".to_owned()];
+    config.workspaces[0].viewpoint = Some("choir".to_owned());
+
+    let mut f = set_up(config, (640, 360));
+
+    assert_eq!(notice(&mut f), None);
+}
+
+#[test]
+fn notice_for_a_bad_scene_file_returns_at_each_reload_until_the_file_loads() {
+    let dir = TempDir::new("scene-bad-file-reload");
+    let path = dir.path("scene.glb");
+    fs::write(&path, "not a Scene").unwrap();
+    let mut f = set_up(config(&dir, Some(&path)), (640, 360));
+    let_notice_time_out(&mut f);
+
+    // The file is as it was, so niri does not read it again, and the Scene is still missing.
+    let mut other = config(&dir, Some(&path));
+    other.layout.gaps = 32.;
+    reload(&mut f, other);
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to load the Scene"), "{text}");
+
+    // With the file repaired, the reload hides the notice and nothing raises it again.
+    fs::write(&path, example::hall()).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(modified + Duration::from_secs(10))
+        .unwrap();
+    drop(file);
+    reload(&mut f, config(&dir, Some(&path)));
+    assert_eq!(notice(&mut f), None);
+    assert!(f.niri().scene.is_some());
+}
+
+#[test]
+fn removing_a_bad_scene_file_from_the_config_ends_its_notice() {
+    let dir = TempDir::new("scene-bad-file-removed");
+    let missing = dir.path("missing.glb");
+    let mut f = set_up(config(&dir, Some(&missing)), (640, 360));
+    assert!(notice(&mut f).is_some());
+
+    reload(&mut f, config(&dir, None));
+    assert_eq!(notice(&mut f), None);
+}
+
+#[test]
+fn viewpoint_name_that_the_file_does_not_contain_raises_a_notice_that_names_it() {
+    let dir = TempDir::new("scene-unknown-viewpoint");
+    let hall = write_hall(&dir);
+    let with_crypt = || {
+        let mut config = config(&dir, Some(&hall));
+        config.scene.viewpoints = vec!["nave".to_owned(), "crypt".to_owned()];
+        config
+    };
+
+    // At startup, when the file has loaded.
+    let mut f = set_up(with_crypt(), (640, 360));
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("no Viewpoint named \"crypt\""), "{text}");
+    assert!(text.contains(hall.to_str().unwrap()), "{text}");
+    // The Scene is not shown.
+    assert_eq!(render(&mut f).at(320, 300), RED);
+
+    // A reload that leaves the name in the list raises the notice again.
+    let_notice_time_out(&mut f);
+    reload(&mut f, with_crypt());
+    assert!(notice(&mut f).unwrap().contains("\"crypt\""));
+
+    // A reload that corrects the name ends it, and the Scene is shown.
+    let mut corrected = config(&dir, Some(&hall));
+    corrected.scene.viewpoints = vec!["nave".to_owned(), "choir".to_owned()];
+    reload(&mut f, corrected);
+    assert_eq!(notice(&mut f), None);
+    assert!(render(&mut f).at(320, 300) != RED);
+
+    // A reload that brings a wrong name raises the notice without reading the file.
+    let mut wrong = config(&dir, Some(&hall));
+    wrong.scene.viewpoints = vec!["vault".to_owned()];
+    reload_without_waiting(&mut f, wrong);
+    assert!(!f.niri().is_scene_loading());
+    assert!(notice(&mut f).unwrap().contains("\"vault\""));
+}
+
+#[test]
+fn own_viewpoint_of_a_workspace_that_the_file_does_not_contain_raises_the_notice() {
+    let dir = TempDir::new("scene-unknown-own-viewpoint");
+    let hall = write_hall(&dir);
+    let mut config = config(&dir, Some(&hall));
+    config.workspaces[0].viewpoint = Some("crypt".to_owned());
+
+    let mut f = set_up(config, (640, 360));
+
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("no Viewpoint named \"crypt\""), "{text}");
+}
+
+#[test]
+fn wrong_viewpoint_name_raises_no_notice_while_the_file_it_is_for_loads() {
+    let dir = TempDir::new("scene-unknown-viewpoint-loading");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+
+    // The new config names a Viewpoint of the new file, which the old Scene lacks.
+    let pipe = Pipe::new(&dir, "tiles.glb");
+    let mut new = config(&dir, Some(&pipe.path));
+    new.scene.viewpoints = vec!["room".to_owned()];
+    reload_without_waiting(&mut f, new);
+    assert_eq!(notice(&mut f), None);
+
+    pipe.write(&example::tiles());
+    finish_loading(&mut f);
+    assert_eq!(notice(&mut f), None);
+}
+
+#[test]
+fn scene_notice_does_not_take_the_place_of_a_config_error_on_screen() {
+    let dir = TempDir::new("scene-notice-config-error");
+    let pipe = Pipe::new(&dir, "scene.glb");
+    let with_scene = || config(&dir, Some(&pipe.path));
+    let mut f = set_up_without_waiting(with_scene(), (640, 360));
+
+    // The config stops parsing while the file loads, and then the load fails.
+    f.niri_state().reload_config(Err(()));
+    pipe.write(b"not a Scene");
+    finish_loading(&mut f);
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to parse the config file"), "{text}");
+
+    // When the config parses again, the notice of the Scene comes. The write changed the time
+    // of the pipe's last modification, so niri reads it again.
+    reload_without_waiting(&mut f, with_scene());
+    pipe.write(b"not a Scene");
+    finish_loading(&mut f);
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to load the Scene"), "{text}");
+}
+
+#[test]
+fn scene_notice_takes_the_place_of_the_notice_of_a_background_image() {
+    let dir = TempDir::new("scene-notice-image");
+    let not_gltf = dir.path("not-gltf.glb");
+    fs::write(&not_gltf, "not a Scene").unwrap();
+    let with_missing_image = |scene| {
+        let mut config = config(&dir, scene);
+        config.workspace_backgrounds.images = vec![BackgroundImagePath(dir.path("missing.png"))];
+        config
+    };
+    let mut f = set_up(with_missing_image(Some(&not_gltf)), (640, 360));
+    let_notice_time_out(&mut f);
+
+    // The reload reads the image again and not the Scene file.
+    reload(&mut f, with_missing_image(Some(&not_gltf)));
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to load the Scene"), "{text}");
+
+    // With the Scene removed, the image has the notice.
+    reload(&mut f, with_missing_image(None));
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("background image"), "{text}");
+}
+
 #[test]
 fn config_reload_turns_the_scene_on_and_off() {
     let dir = TempDir::new("scene-reload");

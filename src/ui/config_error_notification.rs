@@ -43,6 +43,10 @@ enum Content {
     Created(PathBuf),
     /// The background image at this path failed to load.
     BackgroundImageError(PathBuf),
+    /// The Scene file at this path failed to load.
+    SceneError(PathBuf),
+    /// The config names a Viewpoint that the Scene file at `path` does not contain.
+    UnknownViewpoint { name: String, path: PathBuf },
 }
 
 enum State {
@@ -94,6 +98,36 @@ impl ConfigErrorNotification {
     /// Shows a notice that the background image at `path` failed to load.
     pub fn show_background_image_error(&mut self, path: &Path) {
         self.show_error(Content::BackgroundImageError(path.to_owned()));
+    }
+
+    /// Shows a notice that the Scene file at `path` failed to load.
+    ///
+    /// Does nothing while the notice of a config that failed to parse is on screen.
+    pub fn show_scene_error(&mut self, path: &Path) {
+        self.show_scene_notice(Content::SceneError(path.to_owned()));
+    }
+
+    /// Shows a notice that the config names the Viewpoint `name`, which the Scene file at `path`
+    /// does not contain.
+    ///
+    /// Does nothing while the notice of a config that failed to parse is on screen.
+    pub fn show_unknown_viewpoint(&mut self, name: &str, path: &Path) {
+        self.show_scene_notice(Content::UnknownViewpoint {
+            name: name.to_owned(),
+            path: path.to_owned(),
+        });
+    }
+
+    fn show_scene_notice(&mut self, content: Content) {
+        // A config that failed to parse is not in use, and the Scene is that of an older config,
+        // so the config error is the one to fix first.
+        let config_error_on_screen = self.content == Content::ConfigError
+            && matches!(self.state, State::Showing(_) | State::Shown(_));
+        if config_error_on_screen {
+            return;
+        }
+
+        self.show_error(content);
     }
 
     fn show_error(&mut self, content: Content) {
@@ -214,7 +248,10 @@ fn render(
     let text = content.text(true);
     let border_color = match content {
         Content::Created(_) => (0.5, 1., 0.5),
-        Content::ConfigError | Content::BackgroundImageError(_) => (1., 0.3, 0.3),
+        Content::ConfigError
+        | Content::BackgroundImageError(_)
+        | Content::SceneError(_)
+        | Content::UnknownViewpoint { .. } => (1., 0.3, 0.3),
     };
 
     let mut font = FontDescription::from_string(FONT);
@@ -280,17 +317,23 @@ impl Content {
                 format!("Created a default config file at {path}")
             }
             Content::BackgroundImageError(path) => background_image_error_text(path, markup),
+            Content::SceneError(path) => scene_error_text(path, markup),
+            Content::UnknownViewpoint { name, path } => unknown_viewpoint_text(name, path, markup),
         }
     }
 }
 
 fn format_path(path: &Path, markup: bool) -> String {
-    let path = format!("{path:?}");
+    format_quoted(format!("{path:?}"), markup)
+}
+
+/// Formats text that the user wrote and that is already in quotes.
+fn format_quoted(quoted: String, markup: bool) -> String {
     if markup {
-        let path = glib::markup_escape_text(&path);
-        format!("<span face='monospace' bgcolor='#000000'>{path}</span>")
+        let quoted = glib::markup_escape_text(&quoted);
+        format!("<span face='monospace' bgcolor='#000000'>{quoted}</span>")
     } else {
-        path
+        quoted
     }
 }
 
@@ -307,6 +350,24 @@ pub fn background_image_error_text(path: &Path, markup: bool) -> String {
     let path = format_path(path, markup);
     let command = format_command(markup);
     format!("Failed to load the background image {path}. Please run {command} to see the error.")
+}
+
+/// The text of the notice for a Scene file that failed to load.
+pub fn scene_error_text(path: &Path, markup: bool) -> String {
+    let path = format_path(path, markup);
+    let command = format_command(markup);
+    format!("Failed to load the Scene {path}. Please run {command} to see the error.")
+}
+
+/// The text of the notice for a Viewpoint name that the Scene file at `path` does not contain.
+pub fn unknown_viewpoint_text(name: &str, path: &Path, markup: bool) -> String {
+    let name = format_quoted(format!("{name:?}"), markup);
+    let path = format_path(path, markup);
+    let command = format_command(markup);
+    format!(
+        "The Scene {path} has no Viewpoint named {name}, so it is not shown. \
+         Please run {command} to see the names."
+    )
 }
 
 pub fn error_text(markup: bool) -> String {
@@ -335,5 +396,36 @@ mod tests {
             markup.contains("&quot;/home/me/pictures/a&amp;b.png&quot;"),
             "{markup}"
         );
+    }
+
+    #[test]
+    fn scene_error_names_the_file() {
+        let path = Path::new("/home/me/scenes/a&b.glb");
+
+        assert_eq!(
+            scene_error_text(path, false),
+            "Failed to load the Scene \"/home/me/scenes/a&b.glb\". \
+             Please run niri validate to see the error.",
+        );
+
+        let markup = scene_error_text(path, true);
+        assert!(
+            markup.contains("&quot;/home/me/scenes/a&amp;b.glb&quot;"),
+            "{markup}"
+        );
+    }
+
+    #[test]
+    fn unknown_viewpoint_names_the_viewpoint_and_the_file() {
+        let path = Path::new("/home/me/scenes/hall.glb");
+
+        assert_eq!(
+            unknown_viewpoint_text("<crypt>", path, false),
+            "The Scene \"/home/me/scenes/hall.glb\" has no Viewpoint named \"<crypt>\", \
+             so it is not shown. Please run niri validate to see the names.",
+        );
+
+        let markup = unknown_viewpoint_text("<crypt>", path, true);
+        assert!(markup.contains("&quot;&lt;crypt&gt;&quot;"), "{markup}");
     }
 }

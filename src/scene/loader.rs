@@ -18,6 +18,8 @@ pub struct Loader {
     file: Option<SceneFile>,
     /// The number of the load whose result is wanted.
     wanted: u64,
+    /// Whether the load whose result is wanted has started and has not delivered it.
+    awaited: bool,
     /// How many loads have started and have not delivered their result.
     running: usize,
     to_niri: Sender<Loaded>,
@@ -49,6 +51,7 @@ impl Loader {
         let loader = Self {
             file: None,
             wanted: 0,
+            awaited: false,
             running: 0,
             to_niri,
         };
@@ -66,6 +69,7 @@ impl Loader {
         }
         self.file = file;
         self.wanted += 1;
+        self.awaited = false;
 
         let Some(path) = path else {
             return Request::NoFile;
@@ -82,7 +86,10 @@ impl Loader {
                 let _ = to_niri.send(Loaded { load, path, result });
             });
         match res {
-            Ok(_) => self.running += 1,
+            Ok(_) => {
+                self.running += 1;
+                self.awaited = true;
+            }
             // No result will arrive, and the file is not tried again until it changes.
             Err(err) => warn!("error spawning the Scene loader thread: {err:?}"),
         }
@@ -95,7 +102,17 @@ impl Loader {
     /// request made this result unwanted.
     pub fn finish(&mut self, loaded: Loaded) -> Option<(PathBuf, anyhow::Result<reader::Scene>)> {
         self.running = self.running.saturating_sub(1);
-        (loaded.load == self.wanted).then_some((loaded.path, loaded.result))
+        if loaded.load != self.wanted {
+            return None;
+        }
+        self.awaited = false;
+        Some((loaded.path, loaded.result))
+    }
+
+    /// Whether the file that was last asked for is still being read, so that the Scene that niri
+    /// has is not yet the one of that file.
+    pub fn awaits_result(&self) -> bool {
+        self.awaited
     }
 
     /// Whether a load has started and has not delivered its result, wanted or not.

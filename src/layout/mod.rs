@@ -3949,6 +3949,12 @@ impl<W: LayoutElement> Layout<W> {
         });
     }
 
+    /// Returns the first Viewpoint name of the config that is not the name of one of
+    /// `viewpoints`, which keeps a Scene with these Viewpoints off every output.
+    pub fn unknown_scene_viewpoint(&self, viewpoints: &[Viewpoint]) -> Option<&str> {
+        self.options.unknown_scene_viewpoint(viewpoints)
+    }
+
     pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
         &self.options.background_images
     }

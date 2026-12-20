@@ -471,6 +471,8 @@ pub struct Niri {
     scene_loader: Loader,
     /// The fade-in of `scene` over the Positional backgrounds, from 0 to 1.
     scene_fade: Option<Animation>,
+    /// The Scene file that the config names, when its last load failed.
+    scene_load_failed: Option<PathBuf>,
     /// Why the last frame had no camera for the Scene, if it had none.
     scene_camera_error: RefCell<Option<CameraError>>,
     pub hotkey_overlay: HotkeyOverlay,
@@ -1809,6 +1811,9 @@ impl State {
                 .show_background_image_error(&path);
         }
         let scene_changed = self.niri.request_scene(&config);
+        // After the notice of a background image, so that the Scene has the notice when both
+        // are wrong.
+        self.niri.show_scene_problem(&config);
         if self.niri.layout.background_images() != old_background_images
             || self.niri.layout.workspace_background_images() != old_workspace_background_images
             || scene_changed
@@ -3197,6 +3202,7 @@ impl Niri {
             scene: None,
             scene_loader,
             scene_fade: None,
+            scene_load_failed: None,
             scene_camera_error: RefCell::new(None),
             hotkey_overlay,
             exit_confirm_dialog,
@@ -4883,8 +4889,13 @@ impl Niri {
     fn request_scene(&mut self, config: &Config) -> bool {
         let path = config.scene.file.as_ref().map(|path| path.0.as_path());
         match self.scene_loader.request(path) {
-            Request::Unchanged | Request::Started => false,
+            Request::Unchanged => false,
+            Request::Started => {
+                self.scene_load_failed = None;
+                false
+            }
             Request::NoFile => {
+                self.scene_load_failed = None;
                 self.scene_fade = None;
                 self.scene.take().is_some()
             }
@@ -4909,14 +4920,41 @@ impl Niri {
                     self.scene_fade = (!anim.is_done()).then_some(anim);
                 }
                 self.scene = Some(Rc::new(LoadedScene::new(scene)));
+                self.scene_load_failed = None;
             }
             Err(err) => {
                 warn!("Scene {path:?} cannot be loaded: {err:#}");
                 self.scene_fade = None;
                 self.scene = None;
+                self.scene_load_failed = Some(path);
             }
         }
+        let config = self.config.clone();
+        self.show_scene_problem(&config.borrow());
         self.queue_redraw_all();
+    }
+
+    /// Raises the notice of what keeps the Scene that `config` names off the screen, if
+    /// anything does: its file failed to load, or the config names a Viewpoint that the file
+    /// does not contain.
+    ///
+    /// Raises nothing while the file is being read: [`Niri::scene_loaded`] calls this again.
+    fn show_scene_problem(&mut self, config: &Config) {
+        if let Some(path) = &self.scene_load_failed {
+            self.config_error_notification.show_scene_error(path);
+            return;
+        }
+
+        if self.scene_loader.awaits_result() {
+            return;
+        }
+        let (Some(scene), Some(path)) = (&self.scene, &config.scene.file) else {
+            return;
+        };
+        if let Some(name) = self.layout.unknown_scene_viewpoint(scene.viewpoints()) {
+            self.config_error_notification
+                .show_unknown_viewpoint(name, &path.0);
+        }
     }
 
     /// Whether a Scene file is being read in the background.
