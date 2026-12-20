@@ -14,7 +14,7 @@ use super::check::{self, Problem};
 use super::loader::{Loaded, Loader, Request};
 use super::path::{Camera, ViewpointNames};
 use super::reader::{self, Viewpoint};
-use super::render::{self, LoadedScene, SceneTarget};
+use super::render::{self, LoadedScene, SceneTarget, View};
 use crate::animation::Animation;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 
@@ -340,8 +340,11 @@ impl State {
             return None;
         }
 
-        let camera = camera(scene.viewpoints())?;
-        let alpha = self.alpha();
-        target.render_with_alpha(renderer, scene, camera, size, scale, dimming, alpha)
+        let view = View {
+            camera: camera(scene.viewpoints())?,
+            dimming,
+            alpha: self.alpha(),
+        };
+        target.render(renderer, scene, view, size, scale)
     }
 }

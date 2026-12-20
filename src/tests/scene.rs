@@ -453,8 +453,8 @@ fn target_is_drawn_again_when_the_camera_or_the_size_changes() {
     f.niri_state()
         .backend
         .with_primary_renderer(|renderer| {
-            let mut draw = |camera, size| {
-                let element = target.render(renderer, &scene, camera, size, scale);
+            let mut draw = |camera: Camera, size| {
+                let element = target.render(renderer, &scene, camera.into(), size, scale);
                 assert!(element.is_some());
                 target.draw_count()
             };
@@ -607,7 +607,7 @@ fn drawing_the_scene_leaves_the_gl_state_as_it_was() {
 
             let before = renderer.with_context(state).unwrap();
             let size = Size::from((400, 200));
-            let element = target.render(renderer, &scene, camera, size, Scale::from(1.));
+            let element = target.render(renderer, &scene, camera.into(), size, Scale::from(1.));
             assert!(element.is_some());
             let after = renderer.with_context(state).unwrap();
 

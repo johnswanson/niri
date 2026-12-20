@@ -109,6 +109,29 @@ struct Batch {
     index_count: i32,
 }
 
+/// How an output shows the Scene in one frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub camera: Camera,
+    /// How much the Scene is darkened, from 0 to 1. The colors are multiplied by `1. - dimming`
+    /// as the screen holds them, in sRGB, so the result is that of a black surface of opacity
+    /// `dimming` over the Scene.
+    pub dimming: f32,
+    /// The opacity of the Scene, from 0 to 1.
+    pub alpha: f32,
+}
+
+impl From<Camera> for View {
+    /// The view of the camera on the Scene as it is: not darkened, and opaque.
+    fn from(camera: Camera) -> Self {
+        Self {
+            camera,
+            dimming: 0.,
+            alpha: 1.,
+        }
+    }
+}
+
 /// An offscreen target of one output: the Scene as last drawn, in color and in depth.
 ///
 /// The target is drawn again only when the camera, the size, the dimming, or the Scene differs
@@ -593,39 +616,26 @@ impl SceneTarget {
         made.drawn.map(|_| made.depth)
     }
 
-    /// Returns the Scene as `camera` sees it, as an element that covers `size` at the origin.
+    /// Returns the Scene as `view` shows it, as an element that covers `size` at the origin.
     ///
     /// `size` is the size of the output in physical pixels, and `scale` is the output's scale.
-    /// The Scene is drawn only if the camera, the size, or the Scene differs from the last call.
+    /// The Scene is drawn only if the camera, the dimming, the size, or the Scene differs from
+    /// the last call. The opacity is the element's, and needs no draw.
     ///
     /// Returns `None` when the Scene cannot be drawn in the GL context of `renderer`.
     pub fn render(
         &self,
         renderer: &mut GlesRenderer,
         scene: &LoadedScene,
-        camera: Camera,
+        view: View,
         size: Size<i32, Physical>,
         scale: Scale<f64>,
     ) -> Option<PrimaryGpuTextureRenderElement> {
-        self.render_with_alpha(renderer, scene, camera, size, scale, 0., 1.)
-    }
-
-    /// Does what [`SceneTarget::render`] does, with the Scene's colors multiplied by
-    /// `1. - dimming`, and gives the element the opacity `alpha`.
-    ///
-    /// `dimming` is from 0 to 1. The colors are multiplied as the screen holds them, in sRGB, so
-    /// the result is that of a black surface of opacity `dimming` over the Scene. The Scene is
-    /// drawn again when `dimming` differs from the last call, and not when `alpha` does.
-    pub fn render_with_alpha(
-        &self,
-        renderer: &mut GlesRenderer,
-        scene: &LoadedScene,
-        camera: Camera,
-        size: Size<i32, Physical>,
-        scale: Scale<f64>,
-        dimming: f32,
-        alpha: f32,
-    ) -> Option<PrimaryGpuTextureRenderElement> {
+        let View {
+            camera,
+            dimming,
+            alpha,
+        } = view;
         let _span = tracy_client::span!("SceneTarget::render");
 
         if size.w <= 0 || size.h <= 0 {
