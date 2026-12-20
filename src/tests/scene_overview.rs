@@ -4,8 +4,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use niri_config::animations::{Curve, EasingParams, Kind};
-use niri_config::{Color, Config, FloatOrInt};
+use niri_config::{Color, Config, FloatOrInt, LayerRule};
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
+use super::client::LayerConfigureProps;
 use super::scene::{
     assert_color, config_with_viewpoints, draw_count, set_time, set_up, switch_workspace_and_wait,
     three_walls, BLUE, GRAY, GREEN, RED,
@@ -231,4 +234,50 @@ fn xray_in_the_overview_shows_the_workspace_background_color_and_not_the_tinted_
     let with_xray = render(Some(xray()));
     assert_color(at(&with_xray, window), GRAY);
     assert_color(at(&with_xray, beside_window), TINTED_RED);
+}
+
+#[test]
+fn surface_placed_within_the_backdrop_is_behind_the_scene() {
+    let mut config = config();
+    config.layer_rules.push(LayerRule {
+        place_within_backdrop: Some(true),
+        ..Default::default()
+    });
+    let mut f = set_up(config, (400, 200));
+    let id = f.add_client();
+
+    // A blue layer surface over the whole output, as a wallpaper tool makes it.
+    let layer = f.client(id).create_layer(None, Layer::Background, "");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::all()),
+        size: Some((0, 0)),
+        exclusive_zone: Some(-1),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer_of_color([0, 0, 255]);
+    layer.set_size(400, 200);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    // Without a Scene the surface is the backdrop of the overview, around the workspaces.
+    f.niri().layout.toggle_overview();
+    f.niri_complete_animations();
+    let screen = render(&mut f);
+    assert_color(at(&screen, BESIDE), BLUE);
+    assert_color(at(&screen, ON_MINIATURE), GRAY);
+
+    // The Scene stands in the place of the backdrop, in the overview and in the normal view.
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    let screen = render(&mut f);
+    assert_color(at(&screen, BESIDE), RED);
+    assert_color(at(&screen, ON_MINIATURE), TINTED_RED);
+
+    f.niri().layout.toggle_overview();
+    f.niri_complete_animations();
+    assert_color(at(&render(&mut f), ON_MINIATURE), RED);
 }

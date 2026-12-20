@@ -5446,14 +5446,15 @@ impl Niri {
 
         mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
 
-        // Then the backdrop.
-        push_popups_from_layer!(Layer::Background, true);
-        push_normal_from_layer!(Layer::Background, true);
-
-        // The Scene is fixed to the screen, behind all workspaces. It hides the backdrop.
+        // The Scene is fixed to the screen, behind all workspaces. It stands in the place of the
+        // backdrop, and hides the backdrop and the layer surfaces within it.
         if let Some(scene) = scene {
             push(scene.into());
         }
+
+        // Then the backdrop.
+        push_popups_from_layer!(Layer::Background, true);
+        push_normal_from_layer!(Layer::Background, true);
 
         push(backdrop);
     }
