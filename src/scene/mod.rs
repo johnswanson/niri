@@ -13,6 +13,7 @@ use anyhow::Context as _;
 
 pub mod example;
 pub mod loader;
+pub mod memory;
 pub mod path;
 pub mod reader;
 pub mod render;
