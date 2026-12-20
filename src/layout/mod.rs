@@ -3941,7 +3941,6 @@ impl<W: LayoutElement> Layout<W> {
         });
     }
 
-
     pub fn background_images(&self) -> &[Rc<BackgroundImage>] {
         &self.options.background_images
     }

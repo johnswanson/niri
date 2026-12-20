@@ -566,11 +566,13 @@ impl SceneTarget {
     }
 
     /// How many times the target has drawn a Scene.
+    #[cfg(test)]
     pub fn draw_count(&self) -> u64 {
         self.draws.get()
     }
 
     /// The samples per pixel that the Scene is drawn with: 1 without antialiasing.
+    #[cfg(test)]
     pub fn samples(&self) -> i32 {
         let buffers = self.buffers.borrow();
         let made = buffers.as_ref().and_then(|buffers| buffers.made.as_ref());
@@ -582,6 +584,9 @@ impl SceneTarget {
 
     /// The GL name of the depth of the last draw, at one sample per pixel: a texture on GLES 3,
     /// and a renderbuffer on GLES 2. `None` before the first draw.
+    ///
+    /// Only tests read it so far. It is what a later stage, which hides windows behind the
+    /// Scene's geometry, will read.
     pub fn depth(&self) -> Option<GLuint> {
         let buffers = self.buffers.borrow();
         let made = buffers.as_ref()?.made.as_ref()?;

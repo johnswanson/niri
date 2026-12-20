@@ -1809,14 +1809,24 @@ impl Op {
                 layout.set_workspace_background_images(test_workspace_background_images(&ws_names));
             }
             Op::SetSceneViewpoints { count } => {
-                let own = layout.options.scene_viewpoints.clone().unwrap_or_default().own;
+                let own = layout
+                    .options
+                    .scene_viewpoints
+                    .clone()
+                    .unwrap_or_default()
+                    .own;
                 layout.set_scene_viewpoints(Some(ViewpointNames {
                     list: test_scene_viewpoints(count),
                     own,
                 }));
             }
             Op::SetWorkspaceViewpoints { ws_names } => {
-                let list = layout.options.scene_viewpoints.clone().unwrap_or_default().list;
+                let list = layout
+                    .options
+                    .scene_viewpoints
+                    .clone()
+                    .unwrap_or_default()
+                    .list;
                 layout.set_scene_viewpoints(Some(ViewpointNames {
                     list,
                     own: test_workspace_viewpoints(&ws_names),

@@ -213,8 +213,7 @@ impl Reading<'_> {
                 )));
             }
 
-            let transform =
-                parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
+            let transform = parent_transform * Mat4::from_cols_array_2d(&node.transform().matrix());
 
             if let Some(viewpoint) = viewpoint(&node, transform)? {
                 self.scene.viewpoints.push(viewpoint);
@@ -292,10 +291,14 @@ impl Reading<'_> {
         // allocate nothing for the part that is over.
         let vertex_count = positions.count();
         let index_count = primitive.indices().map_or(vertex_count, |i| i.count());
-        self.left.vertices = self.left.vertices.checked_sub(vertex_count).ok_or_else(|| {
-            let max = self.limits.vertices;
-            invalid(format!("its meshes have more than {max} vertices{COUNTED}"))
-        })?;
+        self.left.vertices = self
+            .left
+            .vertices
+            .checked_sub(vertex_count)
+            .ok_or_else(|| {
+                let max = self.limits.vertices;
+                invalid(format!("its meshes have more than {max} vertices{COUNTED}"))
+            })?;
         self.left.indices = self.left.indices.checked_sub(index_count).ok_or_else(|| {
             let max = self.limits.indices;
             invalid(format!("its meshes have more than {max} indices{COUNTED}"))
@@ -1021,7 +1024,10 @@ mod tests {
         let refusal = |json: &serde_json::Value, bin: &[u8]| {
             let read = read(&glb(json, bin));
             let Err(ReadError::Invalid(reason)) = read else {
-                panic!("expected an error, got {:?}", read.map(|scene| scene.viewpoints));
+                panic!(
+                    "expected an error, got {:?}",
+                    read.map(|scene| scene.viewpoints)
+                );
             };
             assert!(reason.contains("\"door\""), "{reason}");
             reason
@@ -1342,8 +1348,13 @@ mod tests {
         };
         assert!(read_within(&bytes, nine).is_ok());
 
-        let Err(ReadError::Invalid(reason)) = read_within(&bytes, Limits { vertices: 8, ..nine })
-        else {
+        let Err(ReadError::Invalid(reason)) = read_within(
+            &bytes,
+            Limits {
+                vertices: 8,
+                ..nine
+            },
+        ) else {
             panic!("expected an error");
         };
         assert!(reason.contains("more than 8 vertices"), "{reason}");

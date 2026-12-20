@@ -183,8 +183,8 @@ use crate::render_helpers::{
     background_image, encompassing_geo, render_to_encompassing_texture, render_to_shm,
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
-use crate::scene::loader::{Loaded, Loader, Request};
 use crate::scene::check::{self, Problem};
+use crate::scene::loader::{Loaded, Loader, Request};
 use crate::scene::path::ViewpointNames;
 use crate::scene::render::{LoadedScene, SceneTarget};
 #[cfg(feature = "xdp-gnome-screencast")]
@@ -5027,6 +5027,7 @@ impl Niri {
     }
 
     /// Whether a Scene file is being read in the background.
+    #[cfg(test)]
     pub fn is_scene_loading(&self) -> bool {
         self.scene_loader.is_loading()
     }

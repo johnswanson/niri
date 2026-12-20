@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use anyhow::anyhow;
-
 use calloop::channel::{Channel, Sender};
 
 use super::{reader, SceneFile};
@@ -26,6 +25,7 @@ pub struct Loader {
     /// Whether the load whose result is wanted has started and has not delivered it.
     awaited: bool,
     /// How many loads have started and have not delivered their result.
+    #[cfg(test)]
     running: usize,
     to_niri: Sender<Loaded>,
     /// Reads a Scene file.
@@ -59,12 +59,14 @@ impl Loader {
         Self::with_reader(super::read_file)
     }
 
+    /// Returns a loader that reads files with `read`.
     fn with_reader(read: Reader) -> (Self, Channel<Loaded>) {
         let (to_niri, from_loads) = calloop::channel::channel();
         let loader = Self {
             file: None,
             wanted: 0,
             awaited: false,
+            #[cfg(test)]
             running: 0,
             to_niri,
             read,
@@ -92,24 +94,31 @@ impl Loader {
         let load = self.wanted;
         let read = self.read;
         let to_niri = self.to_niri.clone();
-        let res = thread::Builder::new().name("Scene Loader".to_owned()).spawn({
-            let path = path.to_owned();
-            move || {
-                // A panic must not end the thread without a result, for which niri would wait
-                // without end.
-                let result = panic::catch_unwind(AssertUnwindSafe(|| read(&path)))
-                    .unwrap_or_else(|panic| Err(anyhow!("the reader panicked: {}", text(&*panic))));
-                // The receiver is gone when niri is shutting down.
-                let _ = to_niri.send(Loaded { load, path, result });
-            }
-        });
+        let res = thread::Builder::new()
+            .name("Scene Loader".to_owned())
+            .spawn({
+                let path = path.to_owned();
+                move || {
+                    // A panic must not end the thread without a result, for which niri would wait
+                    // without end.
+                    let result = panic::catch_unwind(AssertUnwindSafe(|| read(&path)))
+                        .unwrap_or_else(|panic| {
+                            Err(anyhow!("the reader panicked: {}", text(&*panic)))
+                        });
+                    // The receiver is gone when niri is shutting down.
+                    let _ = to_niri.send(Loaded { load, path, result });
+                }
+            });
         if let Err(err) = res {
             // The file is not tried again until it changes.
             let result = Err(anyhow!("error spawning the Scene loader thread: {err}"));
             let path = path.to_owned();
             let _ = self.to_niri.send(Loaded { load, path, result });
         }
-        self.running += 1;
+        #[cfg(test)]
+        {
+            self.running += 1;
+        }
         self.awaited = true;
         Request::Started
     }
@@ -119,7 +128,10 @@ impl Loader {
     /// Returns the path of the file and what the reader made of it, or `None` when a later
     /// request made this result unwanted.
     pub fn finish(&mut self, loaded: Loaded) -> Option<(PathBuf, anyhow::Result<reader::Scene>)> {
-        self.running = self.running.saturating_sub(1);
+        #[cfg(test)]
+        {
+            self.running = self.running.saturating_sub(1);
+        }
         if loaded.load != self.wanted {
             return None;
         }
@@ -134,6 +146,7 @@ impl Loader {
     }
 
     /// Whether a load has started and has not delivered its result, wanted or not.
+    #[cfg(test)]
     pub fn is_loading(&self) -> bool {
         self.running > 0
     }
