@@ -5466,7 +5466,6 @@ impl Niri {
 
         let size = output.current_transform().transform_size(size);
         let scale = Scale::from(output.current_scale().fractional_scale());
-        let dimming = self.config.borrow().scene.dimming.0 as f32;
         self.scene.frame(
             renderer,
             &state.scene_target,
@@ -5474,7 +5473,7 @@ impl Niri {
             mon.workspace_tint_opacity(),
             size,
             scale,
-            dimming,
+            &self.config.borrow().scene,
         )
     }
 

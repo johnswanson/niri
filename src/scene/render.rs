@@ -88,6 +88,9 @@ struct Geometry {
     attrib_tex_coord: GLuint,
     uniform_clip_from_world: GLint,
     uniform_brightness: GLint,
+    uniform_camera_position: GLint,
+    uniform_fog_density: GLint,
+    uniform_fog_color: GLint,
     uniform_tex: GLint,
     uniform_tex_is_srgb: GLint,
     vertices: GLuint,
@@ -117,8 +120,42 @@ pub struct View {
     /// as the screen holds them, in sRGB, so the result is that of a black surface of opacity
     /// `dimming` over the Scene.
     pub dimming: f32,
+    pub fog: Option<Fog>,
     /// The opacity of the Scene, from 0 to 1.
     pub alpha: f32,
+}
+
+/// Fog between the camera and the Scene.
+///
+/// A surface at the distance `d` from the camera keeps `exp(-density * d)` of its own color and
+/// takes the rest from the fog's color. The distance is the length of the straight line from the
+/// camera to the surface, in the units of the Scene file, so the fog on a surface does not change
+/// when the camera turns. The two colors are mixed as linear colors, as the light of the two
+/// would mix. Where the view meets no surface, the picture has the fog's color.
+///
+/// The dimming darkens the fogged picture, fog color included.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    /// The color in sRGB, each component from 0 to 1.
+    pub color: [f32; 3],
+    /// Greater than 0.
+    pub density: f32,
+}
+
+impl Fog {
+    /// The fog that the config asks for, which is none when its density is 0.
+    pub fn from_config(config: &niri_config::Fog) -> Option<Self> {
+        let density = config.density.0 as f32;
+        if density <= 0. {
+            return None;
+        }
+
+        let [r, g, b, _] = config.color.to_array_unpremul();
+        Some(Self {
+            color: [r, g, b],
+            density,
+        })
+    }
 }
 
 impl From<Camera> for View {
@@ -127,15 +164,26 @@ impl From<Camera> for View {
         Self {
             camera,
             dimming: 0.,
+            fog: None,
             alpha: 1.,
         }
     }
 }
 
+/// Converts a color component from sRGB to linear.
+fn linear_from_srgb(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// An offscreen target of one output: the Scene as last drawn, in color and in depth.
 ///
-/// The target is drawn again only when the camera, the size, the dimming, or the Scene differs
-/// from the last draw. Otherwise the element that it gives is unchanged for damage tracking.
+/// The target is drawn again only when the camera, the size, the dimming, the fog, or the Scene
+/// differs from the last draw. Otherwise the element that it gives is unchanged for damage
+/// tracking.
 #[derive(Debug)]
 pub struct SceneTarget {
     id: Id,
@@ -167,8 +215,8 @@ struct Made {
     depth: GLuint,
     /// The multisampled framebuffer that the Scene is drawn into, where the context has one.
     multisampled: Option<GLuint>,
-    /// The Scene, the camera, and the dimming of the last draw.
-    drawn: Option<(u64, Camera, f32)>,
+    /// The Scene, the camera, the dimming, and the fog of the last draw.
+    drawn: Option<(u64, Camera, f32, Option<Fog>)>,
     _objects: Objects,
 }
 
@@ -437,6 +485,10 @@ impl Geometry {
                     uniform_clip_from_world: gl
                         .GetUniformLocation(program, c"clip_from_world".as_ptr()),
                     uniform_brightness: gl.GetUniformLocation(program, c"brightness".as_ptr()),
+                    uniform_camera_position: gl
+                        .GetUniformLocation(program, c"camera_position".as_ptr()),
+                    uniform_fog_density: gl.GetUniformLocation(program, c"fog_density".as_ptr()),
+                    uniform_fog_color: gl.GetUniformLocation(program, c"fog_color".as_ptr()),
                     uniform_tex: gl.GetUniformLocation(program, c"tex".as_ptr()),
                     uniform_tex_is_srgb: gl.GetUniformLocation(program, c"tex_is_srgb".as_ptr()),
                     vertices: buffers[0],
@@ -619,8 +671,8 @@ impl SceneTarget {
     /// Returns the Scene as `view` shows it, as an element that covers `size` at the origin.
     ///
     /// `size` is the size of the output in physical pixels, and `scale` is the output's scale.
-    /// The Scene is drawn only if the camera, the dimming, the size, or the Scene differs from
-    /// the last call. The opacity is the element's, and needs no draw.
+    /// The Scene is drawn only if the camera, the dimming, the fog, the size, or the Scene differs
+    /// from the last call. The opacity is the element's, and needs no draw.
     ///
     /// Returns `None` when the Scene cannot be drawn in the GL context of `renderer`.
     pub fn render(
@@ -634,6 +686,7 @@ impl SceneTarget {
         let View {
             camera,
             dimming,
+            fog,
             alpha,
         } = view;
         let _span = tracy_client::span!("SceneTarget::render");
@@ -653,7 +706,7 @@ impl SceneTarget {
 
         let mut buffers = self.buffers.borrow_mut();
 
-        let key = (scene.id, camera, dimming);
+        let key = (scene.id, camera, dimming, fog);
         let context_id = renderer.context_id();
         let reusable = buffers.as_mut().is_some_and(|buffers| {
             buffers.context_id == context_id
@@ -686,7 +739,7 @@ impl SceneTarget {
         let made = buffers.made.as_mut()?;
 
         if made.drawn != Some(key) {
-            if let Err(err) = made.draw(renderer, geometry, camera, dimming, size) {
+            if let Err(err) = made.draw(renderer, geometry, camera, dimming, fog, size) {
                 warn!("error drawing the Scene: {err:?}");
                 // Do not try again with these buffers.
                 buffers.made = None;
@@ -913,9 +966,19 @@ impl Made {
         geometry: &Geometry,
         camera: Camera,
         dimming: f32,
+        fog: Option<Fog>,
         size: Size<i32, Buffer>,
     ) -> anyhow::Result<()> {
         trace!("drawing the Scene");
+
+        let brightness = 1. - dimming;
+        // Without fog the density is 0, with which the shader leaves every color as it is.
+        let fog_density = fog.map_or(0., |fog| fog.density);
+        let fog_color = fog.map_or([0.; 3], |fog| fog.color);
+        // Where the view meets no triangle, it looks into endless fog.
+        let [clear_r, clear_g, clear_b] = fog_color.map(|c| c * brightness);
+        let fog_color_linear = fog_color.map(linear_from_srgb);
+        let camera_position = camera.position.to_array();
 
         let gles3 = is_gles3(renderer);
         let clip_from_world = camera
@@ -938,7 +1001,7 @@ impl Made {
                     gl.Disable(ffi::BLEND);
                     gl.Enable(ffi::DEPTH_TEST);
 
-                    gl.ClearColor(0., 0., 0., 1.);
+                    gl.ClearColor(clear_r, clear_g, clear_b, 1.);
                     gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
 
                     gl.UseProgram(geometry.program);
@@ -948,7 +1011,14 @@ impl Made {
                         ffi::FALSE,
                         clip_from_world.as_ptr(),
                     );
-                    gl.Uniform1f(geometry.uniform_brightness, 1. - dimming);
+                    gl.Uniform1f(geometry.uniform_brightness, brightness);
+                    gl.Uniform3fv(
+                        geometry.uniform_camera_position,
+                        1,
+                        camera_position.as_ptr(),
+                    );
+                    gl.Uniform1f(geometry.uniform_fog_density, fog_density);
+                    gl.Uniform3fv(geometry.uniform_fog_color, 1, fog_color_linear.as_ptr());
 
                     // Smithay draws with instancing where it can, and leaves some attributes
                     // advancing once per instance. Niri's own draws rely on what it leaves.

@@ -14,7 +14,7 @@ use super::check::{self, Problem};
 use super::loader::{Loaded, Loader, Request};
 use super::path::{Camera, ViewpointNames};
 use super::reader::{self, Viewpoint};
-use super::render::{self, LoadedScene, SceneTarget, View};
+use super::render::{self, Fog, LoadedScene, SceneTarget, View};
 use crate::animation::Animation;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 
@@ -289,7 +289,7 @@ impl State {
     /// `target` is the output's own. `camera` gives the output's camera among the Viewpoints of
     /// the Scene. `tint` is the opacity that the layout gives the tint of each workspace over a
     /// Scene. `size` is the size of the output in physical pixels, `scale` is the output's
-    /// scale, and `dimming` is from 0 to 1.
+    /// scale. `config` gives the dimming and the fog.
     pub fn frame(
         &self,
         renderer: &mut GlesRenderer,
@@ -298,9 +298,9 @@ impl State {
         tint: f32,
         size: Size<i32, Physical>,
         scale: Scale<f64>,
-        dimming: f32,
+        config: &niri_config::Scene,
     ) -> Frame {
-        let Some(scene) = self.render(renderer, target, camera, size, scale, dimming) else {
+        let Some(scene) = self.render(renderer, target, camera, size, scale, config) else {
             return Frame::without_scene();
         };
 
@@ -326,7 +326,7 @@ impl State {
         camera: impl FnOnce(&[Viewpoint]) -> Option<Camera>,
         size: Size<i32, Physical>,
         scale: Scale<f64>,
-        dimming: f32,
+        config: &niri_config::Scene,
     ) -> Option<PrimaryGpuTextureRenderElement> {
         let Some(scene) = &self.scene else {
             // The GL objects of a Scene that the config no longer names.
@@ -342,7 +342,8 @@ impl State {
 
         let view = View {
             camera: camera(scene.viewpoints())?,
-            dimming,
+            dimming: config.dimming.0 as f32,
+            fog: Fog::from_config(&config.fog),
             alpha: self.alpha(),
         };
         target.render(renderer, scene, view, size, scale)

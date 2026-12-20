@@ -9,8 +9,8 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 
 use super::client::LayerConfigureProps;
 use super::scene::{
-    act_and_wait, assert_color, at, config_with_viewpoints, draw_count, render, set_time, set_up,
-    set_up_showing, switch_workspace_and_wait, three_walls, BLUE, GRAY, GREEN, RED,
+    act_and_wait, assert_color, at, config_with_viewpoints, draw_count, fog, render, set_time,
+    set_up, set_up_showing, switch_workspace_and_wait, three_walls, BLUE, GRAY, GREEN, RED,
 };
 use super::scene_effects::{open_window, with_effect, xray};
 use super::screen::TrackedOutput;
@@ -164,6 +164,25 @@ fn dimming_does_not_change_the_tint() {
     let screen = render(&mut f);
     assert_color(at(&screen, BESIDE), [128, 0, 0, 255]);
     assert_color(at(&screen, ON_MINIATURE), [105, 15, 15, 255]);
+}
+
+#[test]
+fn fog_does_not_change_the_tint() {
+    let mut config = config();
+    // The red wall is 2 away straight ahead, where this fog leaves half of its color: linear
+    // 0.5 of red and of blue, which is 188 in sRGB.
+    config.scene.fog = fog([0, 0, 255], 2.);
+    let mut f = set_up_walls(config);
+    let normal = render(&mut f);
+    assert_color(at(&normal, ON_MINIATURE), [188, 0, 188, 255]);
+
+    f.niri().layout.toggle_overview();
+    f.niri_complete_animations();
+
+    // The fogged Scene stays where it was, with the same gray tint over it as without fog.
+    let screen = render(&mut f);
+    assert_eq!(at(&screen, BESIDE), at(&normal, BESIDE));
+    assert_color(at(&screen, ON_MINIATURE), [147, 15, 147, 255]);
 }
 
 #[test]

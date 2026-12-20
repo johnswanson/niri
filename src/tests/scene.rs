@@ -11,7 +11,7 @@ use glam::Vec3;
 use image::{Rgba, RgbaImage};
 use niri_config::animations::{Curve, EasingParams, Kind};
 use niri_config::workspace::WorkspaceName;
-use niri_config::{BackgroundImagePath, Color, Config, FloatOrInt, ScenePath};
+use niri_config::{BackgroundImagePath, Color, Config, FloatOrInt, Fog, ScenePath};
 use smithay::backend::renderer::gles::{ffi, Capability};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
@@ -534,6 +534,203 @@ fn config_reload_that_changes_only_the_dimming_redraws_without_reading_the_file(
     reload_without_waiting(&mut f, config(&dir, Some(&hall)));
     assert_eq!(samples(&render(&mut f)), authored);
     assert_eq!(draw_count(&mut f), 3);
+}
+
+/// Makes a config with fog of the given sRGB color in which a surface keeps half of its own
+/// color at the distance `half_distance`.
+pub(super) fn config_with_fog(color: [u8; 3], half_distance: f64) -> Config {
+    let mut config = base_config();
+    config.scene.fog = fog(color, half_distance);
+    config
+}
+
+pub(super) fn fog([r, g, b]: [u8; 3], half_distance: f64) -> Fog {
+    Fog {
+        color: Color::from_rgba8_unpremul(r, g, b, 255),
+        density: FloatOrInt(std::f64::consts::LN_2 / half_distance),
+    }
+}
+
+/// A white wall that faces the origin at z = -10, larger than the view of [`viewpoint`].
+fn far_white_wall() -> Mesh {
+    rectangle([-40., 40.], [-20., 20.], -10., [1., 1., 1.])
+}
+
+#[test]
+fn fog_mixes_the_color_of_a_surface_with_the_fog_color_by_its_distance() {
+    let middle = |config: Config, wall: Mesh| {
+        let mut f = set_up_showing(config, scene(vec![wall]));
+        render(&mut f).at(200, 100)
+    };
+
+    // Without fog the wall has its own color.
+    assert_eq!(middle(base_config(), far_white_wall()), [255; 4]);
+    // So it has with a fog color and a density of 0.
+    let mut config = base_config();
+    config.scene.fog.color = Color::from_rgba8_unpremul(0, 0, 255, 255);
+    assert_eq!(middle(config, far_white_wall()), [255; 4]);
+
+    // At the distance of the wall the fog leaves half of the wall's color. The mix is of linear
+    // colors, and linear 0.5 is 188 in sRGB.
+    let half = middle(config_with_fog([0, 0, 255], 10.), far_white_wall());
+    assert_color(half, [188, 188, 255, 255]);
+
+    // A fog twice as dense leaves a quarter, and linear 0.25 is 137 in sRGB.
+    let quarter = middle(config_with_fog([0, 0, 255], 5.), far_white_wall());
+    assert_color(quarter, [137, 137, 255, 255]);
+
+    // The fog color is written in sRGB: 188 is linear 0.5, of which the fog gives half to a
+    // black wall.
+    let black_wall = rectangle([-40., 40.], [-20., 20.], -10., [0., 0., 0.]);
+    let fogged_black = middle(config_with_fog([188, 0, 0], 10.), black_wall);
+    assert_color(fogged_black, [137, 0, 0, 255]);
+
+    // A surface close to the camera shows its own color.
+    let near_wall = rectangle([-4., 4.], [-2., 2.], -0.2, [1., 1., 1.]);
+    let near = middle(config_with_fog([0, 0, 255], 100.), near_wall);
+    assert_color(near, [255; 4]);
+}
+
+#[test]
+fn fog_on_a_surface_goes_by_its_distance_from_the_camera_whichever_way_the_camera_looks() {
+    let mut f = set_up_showing(
+        config_with_fog([0, 0, 255], 10.),
+        scene(vec![far_white_wall()]),
+    );
+    let screen = render(&mut f);
+    // Straight ahead the wall is 10 away.
+    assert_color(screen.at(200, 100), [188, 188, 255, 255]);
+    // Half way to the right edge the view is 45° off the axis, and the wall is 10 × √2 away
+    // though it is as deep in the view. The fog leaves 0.5 ^ √2 = 0.375, which is 165 in sRGB.
+    assert_color(screen.at(300, 100), [165, 165, 255, 255]);
+
+    // A camera turned 45° to the right sees the point that was straight ahead half way to its
+    // left edge, with the fog that the point had.
+    let turned = Viewpoint {
+        direction: Vec3::new(1., 0., -1.).normalize(),
+        ..viewpoint()
+    };
+    let turned = Scene {
+        viewpoints: vec![turned],
+        ..scene(vec![far_white_wall()])
+    };
+    let mut f = set_up_showing(config_with_fog([0, 0, 255], 10.), turned);
+    assert_color(render(&mut f).at(100, 100), [188, 188, 255, 255]);
+}
+
+/// A white wall at z = -10 that fills the left half of the view of [`viewpoint`] and leaves the
+/// right half empty.
+fn far_white_wall_on_the_left() -> Mesh {
+    rectangle([-40., 0.], [-20., 20.], -10., [1., 1., 1.])
+}
+
+#[test]
+fn view_that_meets_no_triangle_shows_the_fog_color() {
+    let beside_the_wall = |config: Config| {
+        let mut f = set_up_showing(config, scene(vec![far_white_wall_on_the_left()]));
+        render(&mut f).at(300, 100)
+    };
+
+    assert_eq!(
+        beside_the_wall(config_with_fog([10, 20, 200], 10.)),
+        [10, 20, 200, 255]
+    );
+
+    // Without fog it is black, whatever the fog color.
+    assert_eq!(beside_the_wall(base_config()), BLACK);
+    let mut config = base_config();
+    config.scene.fog.color = Color::from_rgba8_unpremul(10, 20, 200, 255);
+    assert_eq!(beside_the_wall(config), BLACK);
+}
+
+#[test]
+fn dimming_darkens_the_fogged_picture_and_the_fog_color() {
+    let mut config = config_with_fog([0, 0, 255], 10.);
+    config.scene.dimming = FloatOrInt(0.5);
+    let mut f = set_up_showing(config, scene(vec![far_white_wall_on_the_left()]));
+    let screen = render(&mut f);
+
+    // The wall straight ahead is [188, 188, 255] in the fog, and the fog color is [0, 0, 255].
+    assert_color(screen.at(199, 100), [94, 94, 128, 255]);
+    assert_color(screen.at(300, 100), [0, 0, 128, 255]);
+}
+
+#[test]
+fn config_reload_that_changes_only_the_fog_redraws_without_reading_the_file() {
+    let dir = TempDir::new("scene-reload-fog");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    let loaded = f.niri().scene.scene().unwrap();
+    let authored = samples(&render(&mut f));
+    assert_eq!(draw_count(&mut f), 1);
+
+    let config_with = |fog| {
+        let mut config = config(&dir, Some(&hall));
+        config.scene.fog = fog;
+        config
+    };
+    let red_fog = fog([255, 0, 0], 20.);
+    reload_without_waiting(&mut f, config_with(red_fog));
+    assert!(!f.niri().is_scene_loading());
+    assert!(Rc::ptr_eq(&loaded, &f.niri().scene.scene().unwrap()));
+
+    let in_red_fog = samples(&render(&mut f));
+    assert_eq!(draw_count(&mut f), 2);
+    // Every part of the hall has gone toward red.
+    for (fogged, authored) in zip(&in_red_fog, &authored) {
+        let [r, g, b, _] = *authored;
+        let toward_red = fogged[0] >= r && fogged[1] < g.max(1) && fogged[2] < b.max(1);
+        assert!(toward_red, "{fogged:?} from {authored:?}");
+    }
+
+    // A reload with the same fog does not draw the Scene again.
+    reload_without_waiting(&mut f, config_with(red_fog));
+    render(&mut f);
+    assert_eq!(draw_count(&mut f), 2);
+
+    // A change of the density alone draws it again, and so does a change of the color alone.
+    reload_without_waiting(&mut f, config_with(fog([255, 0, 0], 10.)));
+    let in_denser_fog = samples(&render(&mut f));
+    assert_eq!(draw_count(&mut f), 3);
+    assert_ne!(in_denser_fog, in_red_fog);
+    reload_without_waiting(&mut f, config_with(fog([0, 255, 0], 10.)));
+    assert_ne!(samples(&render(&mut f)), in_denser_fog);
+    assert_eq!(draw_count(&mut f), 4);
+
+    // Without the block the Scene is as authored again.
+    reload_without_waiting(&mut f, config(&dir, Some(&hall)));
+    assert_eq!(samples(&render(&mut f)), authored);
+    assert_eq!(draw_count(&mut f), 5);
+}
+
+#[test]
+fn fogged_scene_fades_in_as_a_whole() {
+    let dir = TempDir::new("scene-fade-fog");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let mut config = config_with_linear_fade(&dir, Some(&pipe.path));
+    config.scene.fog = fog([0, 255, 0], 20.);
+    let mut f = set_up_without_waiting(config, (640, 360));
+    set_time(f.niri(), Duration::ZERO);
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+
+    set_time(f.niri(), Duration::from_millis(500));
+    f.niri().advance_animations();
+    let middle = samples(&render(&mut f));
+
+    set_time(f.niri(), Duration::from_millis(1000));
+    f.niri().advance_animations();
+    let end = samples(&render(&mut f));
+    // The green of the fog is in the picture.
+    assert!(end.iter().all(|color| color[1] > 100), "{end:?}");
+
+    for (middle, end) in middle.into_iter().zip(end) {
+        assert_color(middle, half_way(RED, end));
+    }
 }
 
 #[test]

@@ -6,9 +6,9 @@ use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
 
 use super::client::ClientId;
 use super::scene::{
-    advance_to, assert_color, at, base_config, config_with_linear_fade, config_with_viewpoints,
-    dispatch_until, half_way, rectangle, reload_without_waiting, scene, set_time, set_up,
-    set_up_without_waiting, three_walls, Pipe, BLACK, BLUE, GRAY, GREEN, RED,
+    advance_to, assert_color, at, base_config, config_with_fog, config_with_linear_fade,
+    config_with_viewpoints, dispatch_until, half_way, rectangle, reload_without_waiting, scene,
+    set_time, set_up, set_up_without_waiting, three_walls, Pipe, BLACK, BLUE, GRAY, GREEN, RED,
 };
 use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
@@ -197,6 +197,48 @@ fn blur_follows_the_scene_when_the_picture_of_the_scene_changes() {
     let behind_dimmed = at(&dimmed, INSIDE);
     let [r, g, b, _] = behind_green.map(|c| c / 2);
     assert_color(behind_dimmed, [r, g, b, 255]);
+}
+
+#[test]
+fn effects_treat_the_fogged_scene_as_they_treat_the_scene() {
+    // The view meets no triangle behind the window or beside it, so both show the fog color
+    // where they show the Scene.
+    let out_of_view = rectangle([-1., 1.], [-1., 1.], 5., [1., 1., 1.]);
+    const FOG: [u8; 4] = [0, 188, 0, 255];
+    let fogged = |effect| with_effect(config_with_fog([0, 188, 0], 10.), effect);
+    let render = |effect| {
+        let mut f = set_up(fogged(effect), (400, 200));
+        f.niri().show_scene(scene(vec![out_of_view.clone()]));
+        open_window(&mut f);
+        render_output(&mut f, 1)
+    };
+
+    let plain = render(None);
+    assert_eq!(at(&plain, INSIDE), FOG);
+
+    // Xray shows the workspace background color, as it does without fog.
+    let xrayed = render(Some(xray()));
+    assert_color(at(&xrayed, INSIDE), GRAY);
+    assert_eq!(at(&xrayed, BESIDE), FOG);
+
+    // Blur without xray blurs the fogged picture, which here is of one color.
+    let blurred = render(Some(blur_without_xray()));
+    assert_color(at(&blurred, INSIDE), FOG);
+    assert_eq!(at(&blurred, BESIDE), FOG);
+
+    // A reload that turns the fog on leaves nothing stale behind a blurring window.
+    let effect = Some(blur_without_xray());
+    let mut f = set_up(with_effect(base_config(), effect), (400, 200));
+    f.niri().show_scene(scene(vec![out_of_view.clone()]));
+    open_window(&mut f);
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+    let clear = assert_fresh(&mut f, &mut tracked);
+    assert_eq!(at(&clear, INSIDE), BLACK);
+
+    reload_without_waiting(&mut f, fogged(effect));
+    let in_fog = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&in_fog, INSIDE), FOG);
+    assert_eq!(at(&in_fog, BESIDE), FOG);
 }
 
 /// Starts the fade-in of the hall over a red Positional background, behind a window with the

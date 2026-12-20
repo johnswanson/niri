@@ -469,7 +469,7 @@ impl TestCase for Layout {
                 monitor.workspace_tint_opacity(),
                 size,
                 scale.into(),
-                0.,
+                &niri_config::Scene::default(),
             );
 
             // In the overview each workspace is a tinted pane over the Scene.
