@@ -12,17 +12,15 @@ use image::{Rgba, RgbaImage};
 use niri_config::animations::{Curve, EasingParams, Kind};
 use niri_config::workspace::WorkspaceName;
 use niri_config::{BackgroundImagePath, Color, Config, FloatOrInt, ScenePath};
-use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::{ffi, Capability};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use smithay::utils::{Scale, Size};
 
-use super::screen::{render_output, Screen};
+use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
 use crate::niri::Niri;
 use crate::render_helpers::background_image::testing::TempDir;
-use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::scene::example;
 use crate::scene::reader::{Mesh, Scene, Texture, TextureData, Vertex, Viewpoint, Wrap};
 use crate::scene::render::{Camera, LoadedScene, SceneTarget};
@@ -147,15 +145,24 @@ impl Pipe {
     }
 }
 
-/// Sets up a 400 × 200 output that shows the given Scene, which was not read from a file.
-fn set_up_with_scene(scene: Scene) -> Fixture {
-    let mut f = set_up(base_config(), (400, 200));
+/// Sets up a 400 × 200 output with the given config that shows the given Scene, which was not
+/// read from a file.
+pub(super) fn set_up_showing(config: Config, scene: Scene) -> Fixture {
+    let mut f = set_up(config, (400, 200));
     f.niri().show_scene(scene);
     f
 }
 
-fn render(f: &mut Fixture) -> Screen {
+fn set_up_with_scene(scene: Scene) -> Fixture {
+    set_up_showing(base_config(), scene)
+}
+
+pub(super) fn render(f: &mut Fixture) -> Screen {
     render_output(f, 1)
+}
+
+pub(super) fn at(screen: &Screen, (x, y): (usize, usize)) -> [u8; 4] {
+    screen.at(x, y)
 }
 
 /// A Viewpoint at the origin that looks along -Z with a vertical field of view of 90°.
@@ -402,28 +409,6 @@ fn edges_are_antialiased_where_the_context_can() {
     }
 }
 
-/// Returns whether the output has damage since the last call with this tracker.
-fn has_damage(f: &mut Fixture, tracker: &mut OutputDamageTracker) -> bool {
-    let output = f.niri_output(1);
-    let state = f.niri_state();
-    let niri = &mut state.niri;
-    niri.update_render_elements(Some(&output));
-
-    state
-        .backend
-        .with_primary_renderer(|renderer| {
-            let ctx = RenderCtx {
-                renderer,
-                target: RenderTarget::Output,
-                xray: None,
-            };
-            let elements = niri.render_to_vec(ctx, &output, false);
-            let (damage, _) = tracker.damage_output(1, &elements).unwrap();
-            damage.is_some()
-        })
-        .unwrap()
-}
-
 pub(super) fn draw_count(f: &mut Fixture) -> u64 {
     let output = f.niri_output(1);
     f.niri().output_state[&output].scene_target.draw_count()
@@ -433,19 +418,18 @@ pub(super) fn draw_count(f: &mut Fixture) -> u64 {
 fn scene_at_rest_is_not_drawn_again_and_has_no_damage() {
     let far = rectangle([-4., 4.], [-2., 2.], -2., [0., 0., 1.]);
     let mut f = set_up_with_scene(scene(vec![far]));
-    let output = f.niri_output(1);
-    let mut tracker = OutputDamageTracker::from_output(&output);
+    let mut tracker = TrackedOutput::new(&mut f, 1);
 
-    assert!(has_damage(&mut f, &mut tracker));
+    assert!(tracker.has_damage(&mut f));
     assert_eq!(draw_count(&mut f), 1);
 
-    assert!(!has_damage(&mut f, &mut tracker));
+    assert!(!tracker.has_damage(&mut f));
     assert_eq!(draw_count(&mut f), 1);
 
     // Another Scene is drawn, and the damage tracker sees it.
     let near = rectangle([-0.5, 0.5], [-0.5, 0.5], -1., [1., 0., 0.]);
     f.niri().show_scene(scene(vec![near]));
-    assert!(has_damage(&mut f, &mut tracker));
+    assert!(tracker.has_damage(&mut f));
     assert_eq!(draw_count(&mut f), 2);
     assert_color(render(&mut f).at(200, 100), RED);
     assert_eq!(draw_count(&mut f), 2);
@@ -660,9 +644,7 @@ pub(super) fn three_walls() -> Scene {
 /// given list of Viewpoint names in the config and a workspace switch that takes one second at a
 /// constant speed.
 fn set_up_with_viewpoints(viewpoints: &[&str]) -> Fixture {
-    let mut f = set_up(config_with_viewpoints(viewpoints), (400, 200));
-    f.niri().show_scene(three_walls());
-    f
+    set_up_showing(config_with_viewpoints(viewpoints), three_walls())
 }
 
 pub(super) fn config_with_viewpoints(viewpoints: &[&str]) -> Config {
@@ -688,13 +670,22 @@ fn middle(f: &mut Fixture, output: u8) -> [u8; 4] {
     render_output(f, output).at(200, 100)
 }
 
+/// Sets the clock to `msec` after time zero and advances the animations to it.
+pub(super) fn advance_to(f: &mut Fixture, msec: u64) {
+    set_time(f.niri(), Duration::from_millis(msec));
+    f.niri().advance_animations();
+}
+
+/// Does `act` at time zero and advances to `msec` after it.
+pub(super) fn act_and_wait(f: &mut Fixture, msec: u64, act: impl FnOnce(&mut Niri)) {
+    set_time(f.niri(), Duration::ZERO);
+    act(f.niri());
+    advance_to(f, msec);
+}
+
 /// Starts a switch to the workspace at `idx` at time zero and advances to `msec` after it.
 pub(super) fn switch_workspace_and_wait(f: &mut Fixture, idx: usize, msec: u64) {
-    let niri = f.niri();
-    set_time(niri, Duration::ZERO);
-    niri.layout.switch_workspace(idx, true);
-    set_time(niri, Duration::from_millis(msec));
-    niri.advance_animations();
+    act_and_wait(f, msec, |niri| niri.layout.switch_workspace(idx, true));
 }
 
 #[test]

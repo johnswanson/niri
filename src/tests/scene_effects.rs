@@ -6,9 +6,9 @@ use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
 
 use super::client::ClientId;
 use super::scene::{
-    assert_color, base_config, config_with_linear_fade, config_with_viewpoints, dispatch_until,
-    half_way, rectangle, reload_without_waiting, scene, set_time, set_up, set_up_without_waiting,
-    three_walls, Pipe, BLACK, BLUE, GRAY, RED,
+    advance_to, assert_color, at, base_config, config_with_linear_fade, config_with_viewpoints,
+    dispatch_until, half_way, rectangle, reload_without_waiting, scene, set_time, set_up,
+    set_up_without_waiting, three_walls, Pipe, BLACK, BLUE, GRAY, GREEN, RED,
 };
 use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
@@ -18,9 +18,7 @@ use crate::scene::reader::{Mesh, Scene};
 
 // The wall colors below, as they appear on screen. Linear 0.5 is 188 in sRGB.
 const PURPLE: [u8; 4] = [188, 0, 255, 255];
-const GREEN: [u8; 4] = [0, 188, 0, 255];
-/// The green wall of the three walls.
-const GREEN_WALL: [u8; 4] = [0, 255, 0, 255];
+const HALF_GREEN: [u8; 4] = [0, 188, 0, 255];
 
 /// A point within the window that [`open_window`] opens, far from its edges.
 const INSIDE: (usize, usize) = (116, 100);
@@ -76,10 +74,6 @@ pub(super) fn open_window(f: &mut Fixture) -> ClientId {
     id
 }
 
-fn show(f: &mut Fixture, scene: Scene) {
-    f.niri().show_scene(scene);
-}
-
 /// A wall of one linear color that fills the view.
 fn wall(color: [f32; 3]) -> Mesh {
     rectangle([-4., 4.], [-2., 2.], -1., color)
@@ -94,15 +88,11 @@ fn red_and_blue() -> Scene {
     ])
 }
 
-fn at(screen: &Screen, (x, y): (usize, usize)) -> [u8; 4] {
-    screen.at(x, y)
-}
-
 #[test]
 fn window_with_blur_and_no_xray_shows_the_blurred_scene() {
     let render = |effect| {
         let mut f = set_up(with_effect(base_config(), effect), (400, 200));
-        show(&mut f, red_and_blue());
+        f.niri().show_scene(red_and_blue());
         open_window(&mut f);
         render_output(&mut f, 1)
     };
@@ -129,7 +119,7 @@ fn window_with_blur_and_no_xray_shows_the_blurred_scene() {
 fn xray_shows_the_workspace_background_color_and_not_the_scene() {
     let render = |effect| {
         let mut f = set_up(with_effect(base_config(), effect), (400, 200));
-        show(&mut f, scene(vec![wall([0.5, 0., 1.])]));
+        f.niri().show_scene(scene(vec![wall([0.5, 0., 1.])]));
         open_window(&mut f);
         render_output(&mut f, 1)
     };
@@ -174,7 +164,7 @@ fn blur_follows_the_scene_when_the_picture_of_the_scene_changes() {
         ..blur_without_xray()
     };
     let mut f = set_up(with_effect(base_config(), Some(effect)), (400, 200));
-    show(&mut f, scene(vec![wall([0.5, 0., 1.])]));
+    f.niri().show_scene(scene(vec![wall([0.5, 0., 1.])]));
     open_window(&mut f);
     let mut tracked = TrackedOutput::new(&mut f, 1);
 
@@ -191,9 +181,9 @@ fn blur_follows_the_scene_when_the_picture_of_the_scene_changes() {
     assert_eq!(at(&again, INSIDE), behind_purple);
 
     // Another Scene takes the place of the first.
-    show(&mut f, scene(vec![wall([0., 0.5, 0.])]));
+    f.niri().show_scene(scene(vec![wall([0., 0.5, 0.])]));
     let green = assert_fresh(&mut f, &mut tracked);
-    assert_color(at(&green, BESIDE), GREEN);
+    assert_color(at(&green, BESIDE), HALF_GREEN);
     let behind_green = at(&green, INSIDE);
     assert!(is_gray(behind_green), "{behind_green:?}");
     assert_ne!(behind_green, behind_purple);
@@ -223,11 +213,6 @@ fn set_up_fade(dir: &TempDir, effect: BackgroundEffectRule) -> Fixture {
         !f.niri().is_scene_loading()
     });
     f
-}
-
-fn advance_to(f: &mut Fixture, millis: u64) {
-    set_time(f.niri(), Duration::from_millis(millis));
-    f.niri().advance_animations();
 }
 
 #[test]
@@ -277,7 +262,7 @@ fn blur_follows_the_scene_while_the_view_travels_after_a_workspace_moved() {
     };
     let config = with_effect(config_with_viewpoints(&["red", "blue"]), Some(effect));
     let mut f = set_up(config, (400, 200));
-    show(&mut f, three_walls());
+    f.niri().show_scene(three_walls());
     open_window(&mut f);
     let mut tracked = TrackedOutput::new(&mut f, 1);
 
@@ -314,7 +299,7 @@ fn blur_follows_the_scene_while_the_view_travels_after_a_workspace_moved() {
     set_time(f.niri(), Duration::from_millis(500));
     f.niri().advance_animations();
     let green = assert_fresh(&mut f, &mut tracked);
-    assert_color(at(&green, BESIDE), GREEN_WALL);
+    assert_color(at(&green, BESIDE), GREEN);
     let behind_green = at(&green, INSIDE);
     assert!(is_gray(behind_green), "{behind_green:?}");
     assert_ne!(behind_green, behind_red);
@@ -342,7 +327,7 @@ fn blur_follows_the_scene_and_its_window_during_a_workspace_switch() {
     };
     let config = with_effect(config_with_viewpoints(&["red", "blue"]), Some(effect));
     let mut f = set_up(config, (400, 200));
-    show(&mut f, three_walls());
+    f.niri().show_scene(three_walls());
     open_window(&mut f);
     let mut tracked = TrackedOutput::new(&mut f, 1);
 
@@ -380,7 +365,7 @@ fn blur_follows_the_scene_and_its_window_during_a_workspace_switch() {
     // The gray follows the color of the wall behind the window.
     assert_ne!(behind[0], behind[3]);
     let half = tracked.render(&mut f);
-    assert_color(at(&half, BESIDE), GREEN_WALL);
+    assert_color(at(&half, BESIDE), GREEN);
 
     for millis in [750, 960] {
         advance_to(&mut f, millis);

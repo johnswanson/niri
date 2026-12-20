@@ -9,11 +9,11 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 
 use super::client::LayerConfigureProps;
 use super::scene::{
-    assert_color, config_with_viewpoints, draw_count, set_time, set_up, switch_workspace_and_wait,
-    three_walls, BLUE, GRAY, GREEN, RED,
+    act_and_wait, assert_color, at, config_with_viewpoints, draw_count, render, set_time, set_up,
+    set_up_showing, switch_workspace_and_wait, three_walls, BLUE, GRAY, GREEN, RED,
 };
 use super::scene_effects::{open_window, with_effect, xray};
-use super::screen::{render_output, Screen, TrackedOutput};
+use super::screen::TrackedOutput;
 use super::*;
 
 /// The gray workspace background color of these tests, at the opacity of the tint, over each wall
@@ -29,10 +29,6 @@ const ON_NEXT_MINIATURE: (usize, usize) = (200, 180);
 /// A point beside the miniatures, out of reach of their shadows.
 const BESIDE: (usize, usize) = (20, 100);
 
-fn at(screen: &Screen, (x, y): (usize, usize)) -> [u8; 4] {
-    screen.at(x, y)
-}
-
 /// A config with three workspace positions whose Viewpoints face the red, the blue, and the red
 /// wall, a white backdrop, and an overview that opens in one second at a constant speed.
 fn config() -> Config {
@@ -47,22 +43,12 @@ fn config() -> Config {
 
 /// Sets up a 400 × 200 output that shows the three walls.
 fn set_up_walls(config: Config) -> Fixture {
-    let mut f = set_up(config, (400, 200));
-    f.niri().show_scene(three_walls());
-    f
-}
-
-fn render(f: &mut Fixture) -> Screen {
-    render_output(f, 1)
+    set_up_showing(config, three_walls())
 }
 
 /// Starts opening or closing the overview at time zero and advances to `msec` after it.
 fn toggle_overview_and_wait(f: &mut Fixture, msec: u64) {
-    let niri = f.niri();
-    set_time(niri, Duration::ZERO);
-    niri.layout.toggle_overview();
-    set_time(niri, Duration::from_millis(msec));
-    niri.advance_animations();
+    act_and_wait(f, msec, |niri| niri.layout.toggle_overview());
 }
 
 #[test]
