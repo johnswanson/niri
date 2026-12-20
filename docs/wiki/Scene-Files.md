@@ -274,6 +274,9 @@ If the Scene does not appear, niri shows a notice at the top of the screen that 
 The log has the `cannot be loaded` lines of the table in the same words, and for a Viewpoint name the line `the Scene is not shown: the Scene has no Viewpoint named "…"`.
 When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
 
+A file that loads can still fail on the GPU, which `niri validate` does not use.
+niri then shows the notice `Failed to draw the Scene "…"`, keeps the workspace backgrounds, and logs the line `error uploading the Scene: …` with the reason, for example a GPU with only OpenGL ES 2 that has no 32-bit indices.
+
 When a Scene loads and looks wrong, check these causes first:
 
 - The colors are pale and washed out: the vertex colors were written as sRGB values, and glTF defines them as linear.

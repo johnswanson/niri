@@ -45,6 +45,8 @@ enum Content {
     BackgroundImageError(PathBuf),
     /// The Scene file at this path failed to load.
     SceneError(PathBuf),
+    /// The Scene of the file at this path could not be uploaded to the GPU.
+    SceneDrawError(PathBuf),
     /// The config names a Viewpoint that the Scene file at `path` does not contain.
     UnknownViewpoint { name: String, path: PathBuf },
 }
@@ -105,6 +107,13 @@ impl ConfigErrorNotification {
     /// Does nothing while the notice of a config that failed to parse is on screen.
     pub fn show_scene_error(&mut self, path: &Path) {
         self.show_scene_notice(Content::SceneError(path.to_owned()));
+    }
+
+    /// Shows a notice that the Scene of the file at `path` loaded and cannot be drawn.
+    ///
+    /// Does nothing while the notice of a config that failed to parse is on screen.
+    pub fn show_scene_draw_error(&mut self, path: &Path) {
+        self.show_scene_notice(Content::SceneDrawError(path.to_owned()));
     }
 
     /// Shows a notice that the config names the Viewpoint `name`, which the Scene file at `path`
@@ -251,6 +260,7 @@ fn render(
         Content::ConfigError
         | Content::BackgroundImageError(_)
         | Content::SceneError(_)
+        | Content::SceneDrawError(_)
         | Content::UnknownViewpoint { .. } => (1., 0.3, 0.3),
     };
 
@@ -318,6 +328,7 @@ impl Content {
             }
             Content::BackgroundImageError(path) => background_image_error_text(path, markup),
             Content::SceneError(path) => scene_error_text(path, markup),
+            Content::SceneDrawError(path) => scene_draw_error_text(path, markup),
             Content::UnknownViewpoint { name, path } => unknown_viewpoint_text(name, path, markup),
         }
     }
@@ -357,6 +368,14 @@ pub fn scene_error_text(path: &Path, markup: bool) -> String {
     let path = format_path(path, markup);
     let command = format_command(markup);
     format!("Failed to load the Scene {path}. Please run {command} to see the error.")
+}
+
+/// The text of the notice for a Scene that loaded and could not be uploaded to the GPU.
+///
+/// `niri validate` uses no GPU, so the error is in the log alone.
+pub fn scene_draw_error_text(path: &Path, markup: bool) -> String {
+    let path = format_path(path, markup);
+    format!("Failed to draw the Scene {path}. Please see the log of niri for the error.")
 }
 
 /// The text of the notice for a Viewpoint name that the Scene file at `path` does not contain.

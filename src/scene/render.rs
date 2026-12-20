@@ -243,6 +243,13 @@ impl LoadedScene {
         &self.scene.viewpoints
     }
 
+    /// Whether the Scene could not be uploaded to the GL context in which it was last drawn. It is
+    /// not shown in that context.
+    pub fn failed_to_upload(&self) -> bool {
+        let uploaded = self.uploaded.borrow();
+        uploaded.as_ref().is_some_and(|up| up.geometry.is_none())
+    }
+
     /// Makes sure that the Scene's GL objects exist in the context of `renderer`, and returns
     /// whether they do.
     fn upload(&self, renderer: &mut GlesRenderer) -> bool {

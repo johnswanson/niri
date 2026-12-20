@@ -473,6 +473,8 @@ pub struct Niri {
     scene_fade: Option<Animation>,
     /// The Scene file that the config names, when its last load failed.
     scene_load_failed: Option<PathBuf>,
+    /// Whether `scene` is known not to upload to the GPU.
+    scene_draw_failed: bool,
     /// Why the last frame had no camera for the Scene, if it had none.
     scene_camera_error: RefCell<Option<CameraError>>,
     pub hotkey_overlay: HotkeyOverlay,
@@ -3208,6 +3210,7 @@ impl Niri {
             scene_loader,
             scene_fade: None,
             scene_load_failed: None,
+            scene_draw_failed: false,
             scene_camera_error: RefCell::new(None),
             hotkey_overlay,
             exit_confirm_dialog,
@@ -4901,6 +4904,7 @@ impl Niri {
             }
             Request::NoFile => {
                 self.scene_load_failed = None;
+                self.scene_draw_failed = false;
                 self.scene_fade = None;
                 self.scene.take().is_some()
             }
@@ -4913,6 +4917,7 @@ impl Niri {
         let Some((path, result)) = self.scene_loader.finish(loaded) else {
             return;
         };
+        self.scene_draw_failed = false;
 
         match result {
             Ok(scene) => {
@@ -4950,13 +4955,30 @@ impl Niri {
     #[cfg(test)]
     pub fn show_scene(&mut self, scene: scene::reader::Scene) {
         self.scene = Some(Rc::new(LoadedScene::new(scene)));
+        self.scene_draw_failed = false;
         let config = self.config.clone();
         self.apply_scene_viewpoints(&config.borrow());
     }
 
+    /// Raises the notice of a Scene that could not be uploaded to the GPU when a frame tried to
+    /// draw it. Call this after every frame.
+    pub fn show_scene_draw_problem(&mut self) {
+        if self.scene_draw_failed {
+            return;
+        }
+        if !self.scene.as_ref().is_some_and(|s| s.failed_to_upload()) {
+            return;
+        }
+
+        self.scene_draw_failed = true;
+        let config = self.config.clone();
+        self.show_scene_problem(&config.borrow());
+        self.queue_redraw_all();
+    }
+
     /// Raises the notice of what keeps the Scene that `config` names off the screen, if
-    /// anything does: its file failed to load, or the config names a Viewpoint that the file
-    /// does not contain.
+    /// anything does: its file failed to load, it could not be uploaded to the GPU, or the
+    /// config names a Viewpoint that the file does not contain.
     ///
     /// Raises nothing while the file is being read: [`Niri::scene_loaded`] calls this again.
     fn show_scene_problem(&mut self, config: &Config) {
@@ -4971,6 +4993,11 @@ impl Niri {
         let (Some(scene), Some(path)) = (&self.scene, &config.scene.file) else {
             return;
         };
+        if self.scene_draw_failed {
+            self.config_error_notification
+                .show_scene_draw_error(&path.0);
+            return;
+        }
         if let Some(name) = self.layout.unknown_scene_viewpoint(scene.viewpoints()) {
             self.config_error_notification
                 .show_unknown_viewpoint(name, &path.0);
@@ -5781,6 +5808,7 @@ impl Niri {
 
             // Render.
             res = backend.render(self, output, target_presentation_time);
+            self.show_scene_draw_problem();
         } else {
             // Keep estimated VBlank timer from queueing unnecessary redraws during animations.
             let state = self.output_state.get_mut(output).unwrap();

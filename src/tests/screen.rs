@@ -61,6 +61,9 @@ pub fn render_output(f: &mut Fixture, n: u8) -> Screen {
         })
         .unwrap();
 
+    // As after every frame that niri draws.
+    niri.show_scene_draw_problem();
+
     Screen {
         pixels,
         width: size.w as usize,
@@ -122,6 +125,8 @@ impl TrackedOutput {
                 renderer.map_texture(&mapping).unwrap().to_vec()
             })
             .unwrap();
+
+        niri.show_scene_draw_problem();
 
         Screen {
             pixels,

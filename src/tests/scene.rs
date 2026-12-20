@@ -1015,6 +1015,42 @@ fn scene_file_that_cannot_be_loaded_raises_a_notice_that_names_it() {
 }
 
 #[test]
+fn scene_that_cannot_be_uploaded_raises_a_notice_that_names_its_file() {
+    let dir = TempDir::new("scene-bad-upload");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    render(&mut f);
+    assert_eq!(notice(&mut f), None);
+
+    // A mesh that names a texture that the Scene lacks, which the upload refuses.
+    let mut wall = rectangle([-4., 4.], [-2., 2.], -1., [0., 1., 0.]);
+    wall.texture = Some(0);
+    f.niri().show_scene(scene(vec![wall]));
+    assert_eq!(notice(&mut f), None);
+
+    let screen = render(&mut f);
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to draw the Scene"), "{text}");
+    assert!(text.contains(hall.to_str().unwrap()), "{text}");
+    // The Positional background is on screen. The sample is below the notice.
+    assert_eq!(screen.at(320, 300), RED);
+
+    // The notice returns at a reload, as that of a file that cannot be loaded does.
+    let_notice_time_out(&mut f);
+    let mut other = config(&dir, Some(&hall));
+    other.layout.gaps = 32.;
+    reload(&mut f, other);
+    let text = notice(&mut f).unwrap();
+    assert!(text.contains("Failed to draw the Scene"), "{text}");
+
+    // A Scene that takes its place ends it.
+    let_notice_time_out(&mut f);
+    f.niri().show_scene(three_walls());
+    render(&mut f);
+    assert_eq!(notice(&mut f), None);
+}
+
+#[test]
 fn scene_that_loads_raises_no_notice() {
     let dir = TempDir::new("scene-no-notice");
     let hall = write_hall(&dir);
