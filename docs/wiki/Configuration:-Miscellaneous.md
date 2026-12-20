@@ -226,9 +226,21 @@ Niri reads the file in the background, so neither startup nor a config reload wa
 Until the Scene is ready, niri shows the workspace background images and the background color.
 The Scene then fades in with the [`workspace-background-crossfade`](./Configuration:-Animations.md#workspace-background-crossfade) animation, and appears at once when that animation is off.
 
+`dimming` darkens the Scene, so that a bright or busy Scene does not make the windows harder to read.
+It is a number from 0 to 1: at 0, the default, the Scene has the colors of its file, and at 1 it is black.
+In between, every color of the Scene is multiplied by one minus the number, which looks like a black sheet of that opacity over the Scene.
+Only the Scene is dimmed: windows, layer-shell surfaces, and the workspace background images are not.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+    dimming 0.4
+}
+```
+
 A changed file is picked up at the next config reload.
 When a reload names another file, or the file has changed, the Scene on screen stays until the new one is ready, and the new one takes its place without a fade.
-A reload that changes other settings does not read the file again.
+A reload that changes other settings, `dimming` among them, does not read the file again.
 If the file cannot be loaded, niri logs a warning and shows the workspace background images and the background color as it does without a Scene.
 
 > [!IMPORTANT]
