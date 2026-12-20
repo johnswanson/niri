@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::iter::zip;
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +15,8 @@ use anyhow::{bail, ensure, Context as _};
 use glam::camera::rh::proj::opengl::perspective;
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3};
+use image::imageops::{self, FilterType};
+use image::{ImageBuffer, Rgba, RgbaImage};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
@@ -102,12 +104,28 @@ struct Geometry {
     program: GLuint,
     attrib_position: GLuint,
     attrib_color: GLuint,
+    attrib_tex_coord: GLuint,
     uniform_clip_from_world: GLint,
     uniform_brightness: GLint,
+    uniform_tex: GLint,
+    uniform_tex_is_srgb: GLint,
     vertices: GLuint,
     indices: GLuint,
-    index_count: i32,
+    /// The draw calls, which together draw every index once.
+    batches: Vec<Batch>,
+    /// Whether the textures hold sRGB values that the shader must convert, which is so on GLES 2.
+    /// On GLES 3 the GL converts them, before it filters.
+    textures_are_srgb: bool,
     _objects: Objects,
+}
+
+/// A run of the index buffer whose triangles have the same texture.
+#[derive(Debug)]
+struct Batch {
+    /// The base color texture, or the white pixel for meshes that have none.
+    texture: GLuint,
+    first_index: usize,
+    index_count: i32,
 }
 
 /// An offscreen target of one output: the Scene as last drawn, in color and in depth.
@@ -276,10 +294,30 @@ impl Geometry {
     fn upload(renderer: &mut GlesRenderer, scene: &reader::Scene) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("scene::render::Geometry::upload");
 
-        // One buffer for all meshes, so that the Scene is one draw call.
+        // One buffer for all meshes, with the meshes of each texture together, so that the Scene
+        // is one draw call per texture. The order of the meshes does not change the picture,
+        // since the depth test decides what is seen.
+        let mut meshes: Vec<&reader::Mesh> = scene.meshes.iter().collect();
+        meshes.sort_by_key(|mesh| mesh.texture);
+
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
-        for mesh in &scene.meshes {
+        // The texture of each run of meshes, and the number of indices before the run.
+        let mut runs: Vec<(Option<usize>, usize)> = Vec::new();
+        for mesh in meshes {
+            if let Some(texture) = mesh.texture {
+                ensure!(
+                    texture < scene.textures.len(),
+                    "a mesh names a texture that the Scene lacks"
+                );
+            }
+            if runs
+                .last()
+                .is_none_or(|(texture, _)| *texture != mesh.texture)
+            {
+                runs.push((mesh.texture, indices.len()));
+            }
+
             let first = u32::try_from(vertices.len()).context("too many vertices")?;
             ensure!(
                 u32::try_from(mesh.vertices.len())
@@ -291,25 +329,23 @@ impl Geometry {
             vertices.extend_from_slice(&mesh.vertices);
             indices.extend(mesh.indices.iter().map(|index| first + index));
         }
-        let index_count = i32::try_from(indices.len()).context("too many indices")?;
+        i32::try_from(indices.len()).context("too many indices")?;
 
         let gles3 = is_gles3(renderer);
         let mut objects = Objects::new(renderer);
 
         renderer
             .with_context(|gl| unsafe {
+                let extensions = gl.GetString(ffi::EXTENSIONS);
+                ensure!(!extensions.is_null(), "error getting the GL extensions");
+                let extensions = CStr::from_ptr(extensions.cast()).to_string_lossy();
+                let extension = |name: &str| extensions.split(' ').any(|ext| ext == name);
+
                 // GLES 2 has indices of 32 bits only with an extension.
-                if !gles3 {
-                    let extensions = gl.GetString(ffi::EXTENSIONS);
-                    ensure!(!extensions.is_null(), "error getting the GL extensions");
-                    let extensions = CStr::from_ptr(extensions.cast()).to_string_lossy();
-                    ensure!(
-                        extensions
-                            .split(' ')
-                            .any(|ext| ext == "GL_OES_element_index_uint"),
-                        "the GL context has no 32-bit indices"
-                    );
-                }
+                ensure!(
+                    gles3 || extension("GL_OES_element_index_uint"),
+                    "the GL context has no 32-bit indices"
+                );
 
                 while gl.GetError() != ffi::NO_ERROR {}
 
@@ -323,8 +359,9 @@ impl Geometry {
 
                 let attrib_position = gl.GetAttribLocation(program, c"position".as_ptr());
                 let attrib_color = gl.GetAttribLocation(program, c"color".as_ptr());
+                let attrib_tex_coord = gl.GetAttribLocation(program, c"tex_coord".as_ptr());
                 ensure!(
-                    attrib_position >= 0 && attrib_color >= 0,
+                    attrib_position >= 0 && attrib_color >= 0 && attrib_tex_coord >= 0,
                     "the Scene shader lacks an attribute"
                 );
 
@@ -353,6 +390,31 @@ impl Geometry {
                 );
                 gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, 0);
 
+                let limits = TextureLimits::of(gl, gles3, extension);
+                let mut upload = |texture: &reader::Texture| {
+                    let name = upload_texture(gl, texture, limits, gles3);
+                    objects.add(Object::Texture(name));
+                    name
+                };
+                let white = reader::Texture {
+                    width: 1,
+                    height: 1,
+                    wrap: [reader::Wrap::Repeat; 2],
+                    data: reader::TextureData::Rgba8(vec![255; 4]),
+                };
+                let white = upload(&white);
+                let textures: Vec<GLuint> = scene.textures.iter().map(&mut upload).collect();
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+
+                let ends = runs.iter().skip(1).map(|(_, first)| *first);
+                let batches = zip(&runs, ends.chain([indices.len()]))
+                    .map(|((texture, first_index), end)| Batch {
+                        texture: texture.map_or(white, |texture| textures[texture]),
+                        first_index: *first_index,
+                        index_count: (end - first_index) as i32,
+                    })
+                    .collect();
+
                 let error = gl.GetError();
                 ensure!(error == ffi::NO_ERROR, "GL error {error:#x}");
 
@@ -360,17 +422,143 @@ impl Geometry {
                     program,
                     attrib_position: attrib_position as GLuint,
                     attrib_color: attrib_color as GLuint,
+                    attrib_tex_coord: attrib_tex_coord as GLuint,
                     uniform_clip_from_world: gl
                         .GetUniformLocation(program, c"clip_from_world".as_ptr()),
                     uniform_brightness: gl.GetUniformLocation(program, c"brightness".as_ptr()),
+                    uniform_tex: gl.GetUniformLocation(program, c"tex".as_ptr()),
+                    uniform_tex_is_srgb: gl.GetUniformLocation(program, c"tex_is_srgb".as_ptr()),
                     vertices: buffers[0],
                     indices: buffers[1],
-                    index_count,
+                    batches,
+                    textures_are_srgb: !gles3,
                     _objects: objects,
                 })
             })
             .context("error making GL context current")?
     }
+}
+
+/// What the GL context can do with a texture.
+#[derive(Debug, Clone, Copy)]
+struct TextureLimits {
+    /// The greatest width and height of a texture.
+    max_size: u32,
+    /// Whether a texture whose width or height is not a power of two can have mipmaps and can
+    /// repeat. GLES 2 needs an extension for that.
+    any_size_is_complete: bool,
+}
+
+impl TextureLimits {
+    unsafe fn of(gl: &ffi::Gles2, gles3: bool, extension: impl Fn(&str) -> bool) -> Self {
+        let mut max_size = 0;
+        gl.GetIntegerv(ffi::MAX_TEXTURE_SIZE, &mut max_size);
+        Self {
+            // Every GLES context can hold a texture of 64 pixels.
+            max_size: max_size.max(64) as u32,
+            any_size_is_complete: gles3 || extension("GL_OES_texture_npot"),
+        }
+    }
+}
+
+/// Makes a GL texture with mipmaps from a texture of a Scene, and leaves it bound.
+///
+/// A texture that is larger than the GL context allows is made smaller first.
+unsafe fn upload_texture(
+    gl: &ffi::Gles2,
+    texture: &reader::Texture,
+    limits: TextureLimits,
+    gles3: bool,
+) -> GLuint {
+    let reader::TextureData::Rgba8(pixels) = &texture.data;
+    let (mut width, mut height) = (texture.width, texture.height);
+
+    let shrunk = shrink_to_fit(texture, limits.max_size);
+    let pixels = match &shrunk {
+        Some(shrunk) => {
+            warn!(
+                "a texture of the Scene is {width} × {height}, and the GPU allows {}: \
+                 it is drawn at {} × {}",
+                limits.max_size,
+                shrunk.width(),
+                shrunk.height(),
+            );
+            (width, height) = shrunk.dimensions();
+            shrunk.as_raw()
+        }
+        None => pixels,
+    };
+
+    let mut name = 0;
+    gl.GenTextures(1, &mut name);
+    gl.ActiveTexture(ffi::TEXTURE0);
+    gl.BindTexture(ffi::TEXTURE_2D, name);
+
+    // With an sRGB format the GL converts to linear before it filters and before it makes the
+    // mipmaps, which is where the averaging belongs. GLES 2 has no such format.
+    let internal_format = if gles3 { ffi::SRGB8_ALPHA8 } else { ffi::RGBA };
+    gl.PixelStorei(ffi::UNPACK_ALIGNMENT, 4);
+    gl.TexImage2D(
+        ffi::TEXTURE_2D,
+        0,
+        internal_format as GLint,
+        width as i32,
+        height as i32,
+        0,
+        ffi::RGBA,
+        ffi::UNSIGNED_BYTE,
+        pixels.as_ptr().cast(),
+    );
+
+    let complete =
+        limits.any_size_is_complete || (width.is_power_of_two() && height.is_power_of_two());
+    let min_filter = if complete {
+        gl.GenerateMipmap(ffi::TEXTURE_2D);
+        ffi::LINEAR_MIPMAP_LINEAR
+    } else {
+        ffi::LINEAR
+    };
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_MIN_FILTER,
+        min_filter as GLint,
+    );
+    gl.TexParameteri(
+        ffi::TEXTURE_2D,
+        ffi::TEXTURE_MAG_FILTER,
+        ffi::LINEAR as GLint,
+    );
+
+    for (axis, wrap) in zip([ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T], texture.wrap) {
+        let wrap = match wrap {
+            _ if !complete => ffi::CLAMP_TO_EDGE,
+            reader::Wrap::Repeat => ffi::REPEAT,
+            reader::Wrap::MirroredRepeat => ffi::MIRRORED_REPEAT,
+            reader::Wrap::ClampToEdge => ffi::CLAMP_TO_EDGE,
+        };
+        gl.TexParameteri(ffi::TEXTURE_2D, axis, wrap as GLint);
+    }
+
+    name
+}
+
+/// Returns the texture at a size that fits in `max_size` in both directions and keeps its
+/// proportions, or `None` if it fits as it is.
+fn shrink_to_fit(texture: &reader::Texture, max_size: u32) -> Option<RgbaImage> {
+    let longer = texture.width.max(texture.height);
+    if longer <= max_size {
+        return None;
+    }
+
+    let reader::TextureData::Rgba8(pixels) = &texture.data;
+    let image = ImageBuffer::<Rgba<u8>, _>::from_raw(texture.width, texture.height, &pixels[..])?;
+    let fit = |length: u32| ((u64::from(length) * u64::from(max_size)) / u64::from(longer)) as u32;
+    Some(imageops::resize(
+        &image,
+        fit(texture.width).max(1),
+        fit(texture.height).max(1),
+        FilterType::Triangle,
+    ))
 }
 
 impl Default for SceneTarget {
@@ -761,8 +949,12 @@ impl Made {
 
                     // Smithay draws with instancing where it can, and leaves some attributes
                     // advancing once per instance. Niri's own draws rely on what it leaves.
-                    let attribs = [geometry.attrib_position, geometry.attrib_color];
-                    let mut divisors = [0; 2];
+                    let attribs = [
+                        geometry.attrib_position,
+                        geometry.attrib_color,
+                        geometry.attrib_tex_coord,
+                    ];
+                    let mut divisors = [0; 3];
                     if gles3 {
                         for (attrib, divisor) in zip(attribs, &mut divisors) {
                             gl.GetVertexAttribiv(attrib, ffi::VERTEX_ATTRIB_ARRAY_DIVISOR, divisor);
@@ -788,19 +980,37 @@ impl Made {
                         ffi::FLOAT,
                         ffi::FALSE,
                         stride,
-                        ptr::without_provenance(size_of::<[f32; 3]>()),
+                        ptr::without_provenance(offset_of!(Vertex, color)),
                     );
+                    gl.EnableVertexAttribArray(geometry.attrib_tex_coord);
+                    gl.VertexAttribPointer(
+                        geometry.attrib_tex_coord,
+                        2,
+                        ffi::FLOAT,
+                        ffi::FALSE,
+                        stride,
+                        ptr::without_provenance(offset_of!(Vertex, tex_coord)),
+                    );
+
+                    gl.ActiveTexture(ffi::TEXTURE0);
+                    gl.Uniform1i(geometry.uniform_tex, 0);
+                    let tex_is_srgb = if geometry.textures_are_srgb { 1. } else { 0. };
+                    gl.Uniform1f(geometry.uniform_tex_is_srgb, tex_is_srgb);
 
                     gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, geometry.indices);
-                    gl.DrawElements(
-                        ffi::TRIANGLES,
-                        geometry.index_count,
-                        ffi::UNSIGNED_INT,
-                        ptr::null(),
-                    );
+                    for batch in &geometry.batches {
+                        gl.BindTexture(ffi::TEXTURE_2D, batch.texture);
+                        gl.DrawElements(
+                            ffi::TRIANGLES,
+                            batch.index_count,
+                            ffi::UNSIGNED_INT,
+                            ptr::without_provenance(batch.first_index * size_of::<u32>()),
+                        );
+                    }
 
-                    gl.DisableVertexAttribArray(geometry.attrib_position);
-                    gl.DisableVertexAttribArray(geometry.attrib_color);
+                    for attrib in attribs {
+                        gl.DisableVertexAttribArray(attrib);
+                    }
                     if gles3 {
                         for (attrib, divisor) in zip(attribs, divisors) {
                             gl.VertexAttribDivisor(attrib, divisor as GLuint);
@@ -879,4 +1089,41 @@ unsafe fn multisampled_framebuffer(
     }
 
     Some(framebuffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_texture_larger_than_the_gpu_allows_is_shrunk_in_proportion() {
+        // Eight by four pixels: the left half red and the right half blue.
+        let mut pixels = Vec::new();
+        for _ in 0..4 {
+            for x in 0..8 {
+                pixels.extend(if x < 4 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                });
+            }
+        }
+        let texture = reader::Texture {
+            width: 8,
+            height: 4,
+            wrap: [reader::Wrap::Repeat; 2],
+            data: reader::TextureData::Rgba8(pixels),
+        };
+
+        assert_eq!(shrink_to_fit(&texture, 8), None);
+
+        let shrunk = shrink_to_fit(&texture, 4).unwrap();
+        assert_eq!(shrunk.dimensions(), (4, 2));
+        assert_eq!(shrunk.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(shrunk.get_pixel(3, 1).0, [0, 0, 255, 255]);
+
+        // The shorter side does not vanish.
+        let shrunk = shrink_to_fit(&texture, 1).unwrap();
+        assert_eq!(shrunk.dimensions(), (1, 1));
+    }
 }

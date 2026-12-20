@@ -24,7 +24,7 @@ use crate::niri::Niri;
 use crate::render_helpers::background_image::testing::TempDir;
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::scene::example;
-use crate::scene::reader::{Mesh, Scene, Vertex, Viewpoint};
+use crate::scene::reader::{Mesh, Scene, Texture, TextureData, Vertex, Viewpoint, Wrap};
 use crate::scene::render::{Camera, LoadedScene, SceneTarget};
 use crate::tests::client::LayerConfigureProps;
 
@@ -186,12 +186,61 @@ fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
 }
 
 fn scene(meshes: Vec<Mesh>) -> Scene {
+    textured_scene(meshes, Vec::new())
+}
+
+fn textured_scene(meshes: Vec<Mesh>, textures: Vec<Texture>) -> Scene {
     Scene {
         meshes,
-        textures: Vec::new(),
+        textures,
         viewpoints: vec![viewpoint()],
     }
 }
+
+/// A rectangle like that of [`rectangle`], painted with the texture of the given index.
+///
+/// The top left corner of the rectangle shows the top left corner of the texture, and the bottom
+/// right corner shows the texture at the coordinates `tex_coord_max`.
+fn textured_rectangle(
+    x: [f32; 2],
+    y: [f32; 2],
+    color: [f32; 3],
+    texture: usize,
+    tex_coord_max: [f32; 2],
+) -> Mesh {
+    let mut mesh = rectangle(x, y, -1., color);
+    let [u, v] = tex_coord_max;
+    for (vertex, tex_coord) in zip(&mut mesh.vertices, [[0., v], [u, v], [u, 0.], [0., 0.]]) {
+        vertex.tex_coord = tex_coord;
+    }
+    mesh.texture = Some(texture);
+    mesh
+}
+
+/// A rectangle that fills the 400 × 200 output and shows the whole of texture 0 once.
+fn full_view_of_texture() -> Mesh {
+    textured_rectangle([-2., 2.], [-1., 1.], [1.; 3], 0, [1., 1.])
+}
+
+/// A texture that repeats, whose pixel at (x, y) is `pixel(x, y)` in sRGB.
+fn texture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Texture {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend(pixel(x, y));
+            pixels.push(255);
+        }
+    }
+    Texture {
+        width,
+        height,
+        wrap: [Wrap::Repeat; 2],
+        data: TextureData::Rgba8(pixels),
+    }
+}
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 /// The pixels of a grid of sample points over a 640 × 360 screen, below the place of the config
 /// error notice.
@@ -896,4 +945,99 @@ fn every_output_shows_the_one_scene() {
     let second = samples(&render_output(&mut f, 2));
     assert!(!first.contains(&RED));
     assert!(first == second, "the outputs show different pictures");
+}
+
+#[test]
+fn textured_mesh_shows_its_texture_upright() {
+    // A quarter of each color.
+    let quarters = texture(8, 8, |x, y| match (x < 4, y < 4) {
+        (true, true) => [255, 0, 0],
+        (false, true) => [0, 0, 255],
+        (true, false) => [0, 255, 0],
+        (false, false) => [255, 255, 255],
+    });
+    let mut f = set_up_with_scene(textured_scene(vec![full_view_of_texture()], vec![quarters]));
+    let screen = render(&mut f);
+
+    assert_color(screen.at(100, 50), RED);
+    assert_color(screen.at(300, 50), BLUE);
+    assert_color(screen.at(100, 150), GREEN);
+    assert_color(screen.at(300, 150), WHITE);
+}
+
+#[test]
+fn texture_is_multiplied_by_the_vertex_color() {
+    // 188 in sRGB is linear 0.5.
+    let gray = texture(4, 4, |_, _| [188, 188, 188]);
+    let mesh = textured_rectangle([-2., 2.], [-1., 1.], [0.5, 1., 0.], 0, [1., 1.]);
+    let mut f = set_up_with_scene(textured_scene(vec![mesh], vec![gray]));
+    let screen = render(&mut f);
+
+    // Linear 0.25 is 137 in sRGB.
+    assert_color(screen.at(200, 100), [137, 188, 0, 255]);
+}
+
+#[test]
+fn meshes_with_and_without_textures_draw_together() {
+    let red = texture(1, 1, |_, _| [255, 0, 0]);
+    let blue = texture(1, 1, |_, _| [0, 0, 255]);
+    let meshes = vec![
+        textured_rectangle([-2., -1.], [-1., 1.], [1.; 3], 1, [1., 1.]),
+        rectangle([-1., 0.], [-1., 1.], -1., [0., 1., 0.]),
+        textured_rectangle([0., 1.], [-1., 1.], [1.; 3], 0, [1., 1.]),
+        textured_rectangle([1., 2.], [-1., 1.], [1.; 3], 1, [1., 1.]),
+    ];
+    let mut f = set_up_with_scene(textured_scene(meshes, vec![red, blue]));
+    let screen = render(&mut f);
+
+    assert_color(screen.at(50, 100), BLUE);
+    assert_color(screen.at(150, 100), GREEN);
+    assert_color(screen.at(250, 100), RED);
+    assert_color(screen.at(350, 100), BLUE);
+}
+
+#[test]
+fn texture_continues_past_its_edge_as_its_wrap_says() {
+    // The rectangle shows the texture coordinates from 0 to 2 across the screen, so the texture
+    // itself is the left half: 100 pixels of red, then 100 pixels of blue.
+    let cases = [
+        (Wrap::Repeat, [RED, BLUE, RED, BLUE]),
+        (Wrap::MirroredRepeat, [RED, BLUE, BLUE, RED]),
+        (Wrap::ClampToEdge, [RED, BLUE, BLUE, BLUE]),
+    ];
+    for (wrap, expected) in cases {
+        let mut red_blue = texture(8, 1, |x, _| if x < 4 { [255, 0, 0] } else { [0, 0, 255] });
+        red_blue.wrap = [wrap, Wrap::Repeat];
+        let mesh = textured_rectangle([-2., 2.], [-1., 1.], [1.; 3], 0, [2., 1.]);
+        let mut f = set_up_with_scene(textured_scene(vec![mesh], vec![red_blue]));
+        let screen = render(&mut f);
+
+        let actual = [50, 150, 250, 350].map(|x| screen.at(x, 100));
+        for (actual, expected) in zip(actual, expected) {
+            assert_color(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn fine_texture_seen_small_is_its_mean_color() {
+    // A checkerboard of black and white pixels, on a square that is 50 pixels of the screen
+    // wide. Each pixel of the screen covers about five by five pixels of the texture.
+    let checkerboard = texture(256, 256, |x, y| [((x + y) % 2 * 255) as u8; 3]);
+    let mesh = textured_rectangle([-0.25, 0.25], [-0.25, 0.25], [1.; 3], 0, [1., 1.]);
+    let mut f = set_up_with_scene(textured_scene(vec![mesh], vec![checkerboard]));
+    let screen = render(&mut f);
+
+    // The mean of black and white is linear 0.5, which is 188 in sRGB. Without mipmaps each
+    // pixel of the screen would show the few pixels of the texture nearest to its middle, and
+    // the square would be a pattern of grays that changes as the view moves.
+    for y in (80..120).step_by(3) {
+        for x in (180..220).step_by(3) {
+            let [r, g, b, _] = screen.at(x, y);
+            for c in [r, g, b] {
+                assert!(c.abs_diff(188) <= 2, "{:?} at ({x}, {y})", screen.at(x, y));
+            }
+        }
+    }
+    assert_color(screen.at(170, 100), BLACK);
 }

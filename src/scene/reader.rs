@@ -762,7 +762,9 @@ mod tests {
     #[test]
     fn a_texture_that_cannot_be_decoded_is_refused_by_name() {
         // A PNG that is cut short.
-        let png = encode(image::ImageFormat::Png, (8, 8), |x, y| [x as u8, y as u8, 0]);
+        let png = encode(image::ImageFormat::Png, (8, 8), |x, y| {
+            [x as u8, y as u8, 0]
+        });
         let (json, bin) = textured_triangle(&png[..png.len() / 2]);
         let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
             panic!("expected an error");

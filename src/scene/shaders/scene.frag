@@ -1,11 +1,23 @@
 #version 100
 
+// A texture that repeats many times over a mesh needs the precision.
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 
-varying vec4 v_color;
+// The base color texture, or one white pixel for a mesh that has none.
+uniform sampler2D tex;
+// 1.0 when sampling gives the sRGB values that the texture stores, and 0.0 when the GL has
+// already converted them to linear.
+uniform float tex_is_srgb;
 
 // 1 minus the dimming.
 uniform float brightness;
+
+varying vec4 v_color;
+varying vec2 v_tex_coord;
 
 // Vertex colors are linear, and the target holds sRGB.
 vec3 srgb_from_linear(vec3 linear) {
@@ -14,7 +26,16 @@ vec3 srgb_from_linear(vec3 linear) {
     return mix(low, high, step(0.0031308, linear));
 }
 
+vec3 linear_from_srgb(vec3 srgb) {
+    vec3 low = srgb / 12.92;
+    vec3 high = pow((srgb + 0.055) / 1.055, vec3(2.4));
+    return mix(low, high, step(0.04045, srgb));
+}
+
 void main() {
-    vec3 linear = clamp(v_color.rgb, 0.0, 1.0);
+    vec3 base = texture2D(tex, v_tex_coord).rgb;
+    base = mix(base, linear_from_srgb(base), tex_is_srgb);
+
+    vec3 linear = clamp(base * v_color.rgb, 0.0, 1.0);
     gl_FragColor = vec4(srgb_from_linear(linear) * brightness, 1.0);
 }
