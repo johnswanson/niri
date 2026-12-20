@@ -155,3 +155,49 @@ fn tint_moves_the_middle_toward_white_by_its_amount() {
     // The sharp blue, half way to white.
     assert_color(at(&screen, MIDDLE), [128, 128, 255, 255]);
 }
+
+/// The widest run of pixels in a row that glass bends red into, where the same window without
+/// refraction shows blue.
+fn width_of_bend(glass: &Screen, unbent: &Screen) -> usize {
+    let is_red = |[r, _, b, _]: [u8; 4]| r > b;
+    (0..200)
+        .map(|y| {
+            (0..400)
+                .filter(|&x| is_red(glass.at(x, y)) && !is_red(unbent.at(x, y)))
+                .count()
+        })
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn band_of_refraction_shrinks_with_the_window_in_the_overview() {
+    let render = |refraction, overview| {
+        let glass = Glass {
+            refraction,
+            chromatic_aberration: 0.,
+            rim: 0.,
+            frost: 0.,
+            tint: 0.,
+            ..Default::default()
+        };
+        let mut f = set_up(config(glass, effect(true)), (400, 200));
+        // Red from 2 pixels beyond the right edge of the window.
+        red_stripe(&mut f, Anchor::Right, 182);
+        open_window(&mut f);
+        if overview {
+            f.niri().layout.toggle_overview();
+            f.niri_complete_animations();
+        }
+        render_output(&mut f, 1)
+    };
+
+    let normal = width_of_bend(&render(28., false), &render(0., false));
+    let zoomed_out = width_of_bend(&render(28., true), &render(0., true));
+    assert!(normal >= 6, "{normal}");
+    // The overview zooms out by half.
+    assert!(
+        (normal / 2 - 1..=normal / 2 + 1).contains(&zoomed_out),
+        "{zoomed_out} in the overview, {normal} outside it"
+    );
+}
