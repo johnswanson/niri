@@ -117,9 +117,9 @@ The two colors are mixed as linear colors, before niri encodes the picture to sR
 
 Fog changes the look of a file in three ways:
 
-- What is far is hidden, so a world that ends in the distance needs no wall there: its far edge fades into the fog color.
+- What is far is hidden, so a Scene that ends in the distance needs no wall there: its far edge fades into the fog color.
 - Where the view meets no triangle the screen has the fog color, which then serves as a plain sky.
-- A sky of triangles, a backdrop, or any other far surface that should keep its colors is fogged like everything else. niri has no way to exempt a surface.
+- A sky of triangles, a far wall, or any other far surface that should keep its colors is fogged like everything else. niri has no way to exempt a surface.
 
 State the fog that a file was made for, color and density, beside its Viewpoint names when you hand the file over.
 The density is per unit of the file, so a file at another scale needs another density.
@@ -388,4 +388,4 @@ When a Scene loads and looks wrong, check these causes first:
 - The Scene is evenly lit, without shading: the lighting was not baked, and niri has none of its own.
 - Parts are missing: they are not triangle lists, they are in a scene of the file that is not its default, or they lie beyond the clip planes.
 - A surface shows stripes that crawl while the view moves: two surfaces lie in the same plane, or nearly so, and one of them must move or go.
-- The screen is black, or has the one color of the fog: the Viewpoint looks at nothing, or the world is at a scale that puts it beyond the clip planes.
+- The screen is black, or has the one color of the fog: the Viewpoint looks at nothing, or the Scene is at a scale that puts it beyond the clip planes.
