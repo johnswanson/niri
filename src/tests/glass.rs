@@ -96,3 +96,62 @@ fn clear_glass_bends_the_wallpaper_beyond_the_edge_in_and_leaves_the_middle_shar
     assert_eq!(at(&glass, (300, 100)), RED);
     assert_eq!(at(&glass, (223, 190)), BLUE);
 }
+
+#[test]
+fn glass_with_every_amount_at_zero_and_full_frost_draws_plain_blur() {
+    let blurred = render(Glass::default(), effect(false));
+
+    // With its defaults, glass differs from plain blur near the edge.
+    let glass = render(Glass::default(), effect(true));
+    assert_ne!(
+        at(&glass, INSIDE_RIGHT_EDGE),
+        at(&blurred, INSIDE_RIGHT_EDGE)
+    );
+
+    let flat = Glass {
+        refraction: 0.,
+        edge_width: 0.,
+        chromatic_aberration: 0.,
+        rim: 0.,
+        frost: 1.,
+        tint: 0.,
+        light_angle: 0.,
+    };
+    let glass = render(flat, effect(true));
+    let differ = (0..200)
+        .flat_map(|y| (0..400).map(move |x| (x, y)))
+        .find(|&point| at(&glass, point) != at(&blurred, point));
+    assert_eq!(differ, None, "the first pixel that differs");
+}
+
+#[test]
+fn rim_on_the_edge_that_faces_the_light_is_brighter_than_on_an_edge_at_right_angles() {
+    // Lit from the top. With no frost and no tint, the rim alone makes the red wallpaper lighter
+    // in green and blue.
+    let glass = Glass {
+        frost: 0.,
+        tint: 0.,
+        light_angle: 0.,
+        ..Default::default()
+    };
+    let screen = render(glass, effect(true));
+
+    // On the top edge and on the left edge, both over red.
+    let [_, top, _, _] = at(&screen, (60, 16));
+    let [_, left, _, _] = at(&screen, (16, 100));
+    assert!(top > left + 40, "top {top}, left {left}");
+    assert!(left > 0);
+}
+
+#[test]
+fn tint_moves_the_middle_toward_white_by_its_amount() {
+    let glass = Glass {
+        frost: 0.,
+        tint: 0.5,
+        ..Default::default()
+    };
+    let screen = render(glass, effect(true));
+
+    // The sharp blue, half way to white.
+    assert_color(at(&screen, MIDDLE), [128, 128, 255, 255]);
+}
