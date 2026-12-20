@@ -433,98 +433,120 @@ impl Reading<'_> {
             None => None,
         };
         let plain = texture.source().map(|image| image.index());
-        if in_extension.is_none() && plain.is_none() {
-            let index = texture.index();
-            let extensions = texture.extensions().into_iter().flatten();
-            let extensions: Vec<&str> = extensions.map(|(name, _)| name.as_str()).collect();
-            return Err(invalid(if extensions.is_empty() {
-                format!("texture {index} names no picture")
-            } else {
-                format!(
-                    "texture {index} names no picture that niri reads: its only extensions \
-                     are {}, and niri reads {KTX2_EXTENSION}",
-                    extensions.join(", ")
-                )
-            }));
-        }
-
         let wrap = wrap(texture);
-        let mut first_error = None;
-        let mut found = None;
-        for (image, must_be_ktx2) in zip(in_extension, [true]).chain(zip(plain, [false])) {
-            let with_picture = &self.pictures[image];
-            let textures = &self.scene.textures;
-            let same = with_picture.iter().find(|i| textures[**i].wrap == wrap);
-            // A picture that was read through another texture, which let it be a PNG.
-            let other_kind = with_picture.first().is_some_and(|other| {
-                must_be_ktx2 && matches!(textures[*other].data, TextureData::Rgba8(_))
-            });
-            let read = match (same, with_picture.first()) {
-                _ if other_kind => Err(image_error(&self.images[image], NOT_KTX2)),
-                (Some(index), _) => {
-                    found = Some(*index);
-                    break;
-                }
-                (None, Some(other)) => Ok(Texture {
-                    wrap,
-                    ..textures[*other].clone()
-                }),
-                (None, None) => read_texture(&self.images[image], must_be_ktx2, wrap, self.blob),
-            };
-            match read {
-                Ok(read) => {
-                    self.scene.textures.push(read);
-                    self.pictures[image].push(self.scene.textures.len() - 1);
-                    found = Some(self.scene.textures.len() - 1);
-                    break;
-                }
-                Err(err) => first_error = first_error.or(Some(err)),
-            }
-        }
-
-        // One of the two pictures exists, so the loop found a texture or an error.
-        let index = match (found, first_error) {
-            (Some(index), None) => index,
-            (Some(index), Some(ReadError::Invalid(reason))) => {
+        let in_extension =
+            in_extension.map(|image| self.texture_of_image(image, Slot::Extension, wrap));
+        let index = match (in_extension, plain) {
+            (Some(Ok(index)), _) => index,
+            (Some(Err(reason)), None) => return Err(invalid(reason)),
+            (Some(Err(reason)), Some(plain)) => {
+                // Of two pictures that niri cannot use, the fault of the KTX2 file is reported.
+                let Ok(index) = self.texture_of_image(plain, Slot::Plain, wrap) else {
+                    return Err(invalid(reason));
+                };
                 self.scene.fallbacks.push(Fallback {
                     texture: texture.index(),
                     reason,
                 });
                 index
             }
-            (_, Some(err)) => return Err(err),
-            (None, None) => unreachable!(),
+            (None, Some(plain)) => self
+                .texture_of_image(plain, Slot::Plain, wrap)
+                .map_err(invalid)?,
+            (None, None) => {
+                let index = texture.index();
+                let extensions = texture.extensions().into_iter().flatten();
+                let extensions: Vec<&str> = extensions.map(|(name, _)| name.as_str()).collect();
+                return Err(invalid(if extensions.is_empty() {
+                    format!("texture {index} names no picture")
+                } else {
+                    format!(
+                        "texture {index} names no picture that niri reads: its only \
+                         extensions are {}, and niri reads {KTX2_EXTENSION}",
+                        extensions.join(", ")
+                    )
+                }));
+            }
         };
         self.textures[texture.index()] = Some(index);
         Ok(index)
     }
+
+    /// Returns the index in the Scene of the texture that holds the picture of the image
+    /// `image` of the file and wraps as given. The picture is read if no texture holds it yet.
+    ///
+    /// `slot` is where the texture of the file names the image. Fails if niri cannot use the
+    /// picture there, with what is wrong with it: "image 1 is not a KTX2 file".
+    fn texture_of_image(
+        &mut self,
+        image: usize,
+        slot: Slot,
+        wrap: [Wrap; 2],
+    ) -> Result<usize, String> {
+        let with_picture = &self.pictures[image];
+        let textures = &self.scene.textures;
+
+        let texture = match with_picture.first() {
+            None => read_texture(&self.images[image], slot, wrap, self.blob)?,
+            Some(first) => {
+                let first = &textures[*first];
+                // The picture was read from the plain slot, which let it be a PNG.
+                if slot == Slot::Extension && matches!(first.data, TextureData::Rgba8(_)) {
+                    return Err(image_fault(&self.images[image], NOT_KTX2));
+                }
+                if let Some(same) = with_picture.iter().find(|i| textures[**i].wrap == wrap) {
+                    return Ok(*same);
+                }
+                Texture {
+                    wrap,
+                    ..first.clone()
+                }
+            }
+        };
+
+        let index = self.scene.textures.len();
+        self.scene.textures.push(texture);
+        self.pictures[image].push(index);
+        Ok(index)
+    }
+}
+
+/// Where a texture of the file names an image as its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// As its source, where the picture may be a PNG, a JPEG, or a KTX2 file.
+    Plain,
+    /// In `KHR_texture_basisu`, where the picture must be a KTX2 file.
+    Extension,
 }
 
 /// The glTF extension through which a texture names a KTX2 file as its picture.
 pub(super) const KTX2_EXTENSION: &str = "KHR_texture_basisu";
 
-/// Returns the error for an image of the file that niri cannot use. `reason` follows the name of
-/// the image: "is empty".
-fn image_error(image: &gltf::Image, reason: &str) -> ReadError {
+/// Returns what is wrong with an image of the file that niri cannot use, starting with the name
+/// of the image. `fault` follows the name: "is empty".
+fn image_fault(image: &gltf::Image, fault: &str) -> String {
     let name = match image.name() {
         Some(name) => format!("image {} ({name:?})", image.index()),
         None => format!("image {}", image.index()),
     };
-    invalid(format!("{name} {reason}"))
+    format!("{name} {fault}")
 }
 
 /// Reads the picture of an image of the file into a texture that wraps as given: a PNG or a
-/// JPEG picture is decoded, and a KTX2 file is taken as it is. With `must_be_ktx2`, any other
-/// picture is refused.
+/// JPEG picture is decoded, and a KTX2 file is taken as it is. In [`Slot::Extension`], any
+/// picture other than a KTX2 file is refused.
+///
+/// Fails with what [`image_fault`] returns.
 ///
 /// The filters that the file asks for are not read: every texture is drawn with mipmaps.
 fn read_texture(
     image: &gltf::Image,
-    must_be_ktx2: bool,
+    slot: Slot,
     wrap: [Wrap; 2],
     blob: &[u8],
-) -> Result<Texture, ReadError> {
-    let fail = |reason: &str| Err(image_error(image, reason));
+) -> Result<Texture, String> {
+    let fail = |fault: &str| Err(image_fault(image, fault));
 
     let gltf::image::Source::View { view, .. } = image.source() else {
         return fail("has its data outside the file");
@@ -541,7 +563,7 @@ fn read_texture(
     };
 
     // The format is told from the data, and not from the type that the file states.
-    if ktx2::is_ktx2(bytes) || must_be_ktx2 {
+    if ktx2::is_ktx2(bytes) || slot == Slot::Extension {
         let picture = match ktx2::read(bytes) {
             Ok(picture) => picture,
             Err(reason) => return fail(&reason),
