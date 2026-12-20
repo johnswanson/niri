@@ -3138,6 +3138,8 @@ impl<W: LayoutElement> Layout<W> {
             );
         }
 
+        // The rule is written out here a second time, and not taken from the Scene module, so
+        // that the two check each other.
         let names = self.options.scene_viewpoints.clone().unwrap_or_default();
         let viewpoints = &names.list;
         let own_viewpoints = &names.own;

@@ -39,11 +39,13 @@ impl From<&Viewpoint> for Camera {
 /// A position below zero counts backwards from the end of the list, so that the names go on in
 /// the same order on both sides of position zero. Returns `None` when the list is empty.
 pub fn viewpoint_for_position(names: &[String], position: i64) -> Option<&str> {
-    if names.is_empty() {
-        return None;
-    }
-    let idx = position.rem_euclid(names.len() as i64) as usize;
-    Some(&names[idx])
+    Some(&names[wrapped(position, names.len())?])
+}
+
+/// Returns the index that a position has in a list of `len` items that starts again past its
+/// end, and counts backwards from its end below zero. Returns `None` for an empty list.
+fn wrapped(position: i64, len: usize) -> Option<usize> {
+    (len > 0).then(|| position.rem_euclid(len as i64) as usize)
 }
 
 /// The Viewpoint names that a config gives to the workspaces.
@@ -100,16 +102,11 @@ pub fn camera<'a>(
     name_at: impl Fn(i64) -> Option<&'a str>,
     place: f64,
 ) -> Option<Camera> {
-    if viewpoints.is_empty() {
-        return None;
-    }
-
     let stop = |position: i64| match name_at(position) {
         Some(name) => viewpoints.iter().find(|v| v.name == name).map(Camera::from),
-        None => {
-            let idx = position.rem_euclid(viewpoints.len() as i64) as usize;
-            Some(Camera::from(&viewpoints[idx]))
-        }
+        None => Some(Camera::from(
+            &viewpoints[wrapped(position, viewpoints.len())?],
+        )),
     };
 
     let place = if place.is_finite() { place } else { 0. };
