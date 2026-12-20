@@ -83,6 +83,15 @@ pub struct Monitor<W: LayoutElement> {
     /// How far the Scene's camera is from the place where it belongs, while the view travels
     /// there after a workspace position changed without a switch.
     camera_travel: Option<CameraTravel>,
+    /// The order of the workspaces when the last outermost [`Monitor::keep_camera_view`] ended, by
+    /// which the tests find a change to the order that was not between
+    /// [`Monitor::camera_view`] and that call.
+    #[cfg(test)]
+    camera_kept_for: Vec<WorkspaceId>,
+    /// How many calls of [`Monitor::camera_view`] have not had their
+    /// [`Monitor::keep_camera_view`] yet.
+    #[cfg(test)]
+    camera_views_taken: std::cell::Cell<u32>,
     /// Indication where an interactively-moved window is about to be placed.
     pub(super) insert_hint: Option<InsertHint>,
     /// Insert hint element for rendering.
@@ -488,11 +497,16 @@ impl<W: LayoutElement> Monitor<W> {
             overview_progress: None,
             workspace_switch: None,
             camera_travel: None,
+            #[cfg(test)]
+            camera_kept_for: Vec::new(),
+            #[cfg(test)]
+            camera_views_taken: std::cell::Cell::new(0),
             clock,
             base_options,
             options,
             layout_config,
         };
+        monitor.keep_camera_view(None);
         monitor.update_workspace_backgrounds();
         monitor
     }
@@ -1711,6 +1725,14 @@ impl<W: LayoutElement> Monitor<W> {
     /// Returns what this monitor's camera shows now, or `None` while no Scene is on screen: the
     /// monitor then keeps no camera.
     pub(super) fn camera_view(&self) -> Option<CameraView> {
+        #[cfg(test)]
+        {
+            if self.camera_views_taken.get() == 0 {
+                self.verify_camera_was_kept();
+            }
+            self.camera_views_taken.update(|taken| taken + 1);
+        }
+
         self.options.scene_viewpoints.as_ref()?;
         Some(CameraView {
             place: self.camera_place(),
@@ -1724,13 +1746,23 @@ impl<W: LayoutElement> Monitor<W> {
     ///
     /// Call this after every change to the order of the workspaces or to the active workspace
     /// that is not a workspace switch, with the view from before the change. Calls may nest: the
-    /// outermost one decides.
+    /// outermost one decides. `verify_invariants()` fails after a change to the order that did not
+    /// call this.
     ///
     /// The camera travels as a workspace switch animates, and does not travel when that animation
     /// is off. It also does not travel when it would show the same picture without: the same
     /// Viewpoints are around its new place as were around its old one, as when the active
     /// workspace takes its own Viewpoint along.
     pub(super) fn keep_camera_view(&mut self, before: Option<CameraView>) {
+        #[cfg(test)]
+        {
+            let taken = self.camera_views_taken.get().saturating_sub(1);
+            self.camera_views_taken.set(taken);
+            if taken == 0 {
+                self.camera_kept_for = self.workspaces.iter().map(|ws| ws.id()).collect();
+            }
+        }
+
         let Some(before) = before else {
             return;
         };
@@ -2569,6 +2601,18 @@ impl<W: LayoutElement> Monitor<W> {
         self.layout_config.as_ref()
     }
 
+    /// Panics if the order of the workspaces changed outside a pair of [`Monitor::camera_view`]
+    /// and [`Monitor::keep_camera_view`].
+    #[cfg(test)]
+    fn verify_camera_was_kept(&self) {
+        let order: Vec<_> = self.workspaces.iter().map(|ws| ws.id()).collect();
+        assert_eq!(
+            self.camera_kept_for, order,
+            "the order of the workspaces changed without camera_view() before the change and \
+             keep_camera_view() after it, which cuts the view of the Scene",
+        );
+    }
+
     #[cfg(test)]
     pub(super) fn verify_invariants(&self) {
         use approx::assert_abs_diff_eq;
@@ -2582,6 +2626,9 @@ impl<W: LayoutElement> Monitor<W> {
             "monitor must have at least one workspace"
         );
         assert!(self.active_workspace_idx < self.workspaces.len());
+
+        assert_eq!(self.camera_views_taken.get(), 0);
+        self.verify_camera_was_kept();
 
         if let Some(WorkspaceSwitch::Animation(anim)) = &self.workspace_switch {
             let before_idx = anim.from() as usize;
