@@ -120,8 +120,36 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// The most geometry that a Scene may have: the vertices and the indices of all its meshes
+/// together, with a mesh of the file counted once for each node that uses it.
+///
+/// The bound is on what a file makes niri allocate, which the size of the file does not limit:
+/// a small file can use one mesh in any number of nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub vertices: usize,
+    pub indices: usize,
+}
+
+impl Default for Limits {
+    /// 16 million vertices and 16 million triangles, which take 768 MB in each copy that niri
+    /// holds of a Scene.
+    fn default() -> Self {
+        Self {
+            vertices: 16_000_000,
+            indices: 48_000_000,
+        }
+    }
+}
+
 /// Reads the contents of a binary glTF file.
+///
+/// Refuses a file whose geometry is over the default [`Limits`].
 pub fn read(bytes: &[u8]) -> Result<Scene, ReadError> {
+    read_within(bytes, Limits::default())
+}
+
+fn read_within(bytes: &[u8], limits: Limits) -> Result<Scene, ReadError> {
     check_header(bytes)?;
     let gltf = Gltf::from_slice(bytes).map_err(|err| invalid(err.to_string()))?;
 
@@ -134,6 +162,9 @@ pub fn read(bytes: &[u8]) -> Result<Scene, ReadError> {
         blob: gltf.blob.as_deref().unwrap_or_default(),
         seen: vec![false; gltf.nodes().len()],
         textures: vec![None; gltf.textures().len()],
+        pictures: vec![Vec::new(); gltf.images().len()],
+        left: limits,
+        limits,
         scene: Scene::default(),
     };
     reading.read_nodes(root.nodes())?;
@@ -154,6 +185,12 @@ struct Reading<'a> {
     seen: Vec<bool>,
     /// For each texture of the file that was read, its index in the Scene.
     textures: Vec<Option<usize>>,
+    /// For each image of the file, the textures of the Scene that hold its picture.
+    pictures: Vec<Vec<usize>>,
+    /// The most geometry that the Scene may have.
+    limits: Limits,
+    /// How much more geometry the Scene may get.
+    left: Limits,
     scene: Scene,
 }
 
@@ -215,6 +252,8 @@ impl Reading<'_> {
         if primitive.mode() != Mode::Triangles {
             return Ok(None);
         }
+        const COUNTED: &str = " together, with a mesh counted once for each node that uses it";
+
         let Some(positions) = primitive.get(&Semantic::Positions) else {
             return Ok(None);
         };
@@ -247,6 +286,19 @@ impl Reading<'_> {
         if let Some((_, tex_coords)) = &textured {
             check_accessor(tex_coords, blob, &[(U8, V2), (U16, V2), (F32, V2)])?;
         }
+
+        // Before any of the primitive is copied, so that a file over the bound makes niri
+        // allocate nothing for the part that is over.
+        let vertex_count = positions.count();
+        let index_count = primitive.indices().map_or(vertex_count, |i| i.count());
+        self.left.vertices = self.left.vertices.checked_sub(vertex_count).ok_or_else(|| {
+            let max = self.limits.vertices;
+            invalid(format!("its meshes have more than {max} vertices{COUNTED}"))
+        })?;
+        self.left.indices = self.left.indices.checked_sub(index_count).ok_or_else(|| {
+            let max = self.limits.indices;
+            invalid(format!("its meshes have more than {max} indices{COUNTED}"))
+        })?;
 
         // The checks above are what makes these reads sure to find their data.
         let reader = primitive.reader(|_| Some(blob));
@@ -297,14 +349,33 @@ impl Reading<'_> {
     }
 
     /// Returns the index in the Scene of a texture of the file, which is read on its first use.
+    ///
+    /// Textures of the file that have the same picture and wrap in the same way are one texture
+    /// of the Scene. A picture is decoded once, also when its textures wrap in different ways.
     fn texture(&mut self, texture: &gltf::Texture) -> Result<usize, ReadError> {
         if let Some(index) = self.textures[texture.index()] {
             return Ok(index);
         }
 
-        let read = read_texture(texture, self.blob)?;
-        let index = self.scene.textures.len();
-        self.scene.textures.push(read);
+        let wrap = wrap(texture);
+        let with_picture = &self.pictures[texture.source().index()];
+        let textures = &self.scene.textures;
+        let same = with_picture.iter().find(|i| textures[**i].wrap == wrap);
+        let index = match (same, with_picture.first()) {
+            (Some(index), _) => *index,
+            (None, other) => {
+                let read = match other {
+                    Some(other) => Texture {
+                        wrap,
+                        ..textures[*other].clone()
+                    },
+                    None => read_texture(texture, self.blob)?,
+                };
+                self.scene.textures.push(read);
+                self.pictures[texture.source().index()].push(self.scene.textures.len() - 1);
+                self.scene.textures.len() - 1
+            }
+        };
         self.textures[texture.index()] = Some(index);
         Ok(index)
     }
@@ -355,18 +426,23 @@ fn read_texture(texture: &gltf::Texture, blob: &[u8]) -> Result<Texture, ReadErr
         return fail("is empty");
     }
 
+    Ok(Texture {
+        width: pixels.width(),
+        height: pixels.height(),
+        wrap: wrap(texture),
+        data: TextureData::Rgba8(pixels.into_raw()),
+    })
+}
+
+/// Returns how a texture of the file wraps, across and down.
+fn wrap(texture: &gltf::Texture) -> [Wrap; 2] {
     let wrap = |mode| match mode {
         WrappingMode::Repeat => Wrap::Repeat,
         WrappingMode::MirroredRepeat => Wrap::MirroredRepeat,
         WrappingMode::ClampToEdge => Wrap::ClampToEdge,
     };
     let sampler = texture.sampler();
-    Ok(Texture {
-        width: pixels.width(),
-        height: pixels.height(),
-        wrap: [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())],
-        data: TextureData::Rgba8(pixels.into_raw()),
-    })
+    [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())]
 }
 
 /// Checks that an accessor has one of the given types and that its data lies inside the binary
@@ -1081,8 +1157,9 @@ mod tests {
         assert_eq!(positions(&scene.meshes[1])[0], [5., 0., 0.]);
     }
 
-    #[test]
-    fn two_textures_of_one_image_are_read_as_two() {
+    /// The textured triangle with a second primitive, whose material has a second texture of
+    /// the same picture.
+    fn two_textures_of_one_image() -> (serde_json::Value, Vec<u8>) {
         let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
         let (mut json, bin) = textured_triangle(&png);
         json["textures"] = json!([{ "source": 0 }, { "source": 0 }]);
@@ -1095,10 +1172,98 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(primitive);
+        (json, bin)
+    }
+
+    #[test]
+    fn a_picture_that_two_textures_use_is_read_once() {
+        let (json, bin) = two_textures_of_one_image();
 
         let scene = read(&glb(&json, &bin)).unwrap();
 
-        assert_eq!(scene.textures.len(), 2);
+        assert_eq!(scene.textures.len(), 1);
+        assert_eq!(scene.meshes[0].texture, Some(0));
+        assert_eq!(scene.meshes[1].texture, Some(0));
+    }
+
+    #[test]
+    fn a_picture_is_read_once_for_each_way_in_which_its_textures_wrap() {
+        let (mut json, bin) = two_textures_of_one_image();
+        // 33071 is clamp to edge.
+        json["samplers"] = json!([{ "wrapS": 33071 }]);
+        json["textures"] = json!([
+            { "source": 0 },
+            { "source": 0, "sampler": 0 },
+            { "source": 0, "sampler": 0 },
+        ]);
+        json["materials"].as_array_mut().unwrap().push(json!({
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": 2 } },
+        }));
+        let mut primitive = json["meshes"][0]["primitives"][0].clone();
+        primitive["material"] = json!(2);
+        json["meshes"][0]["primitives"]
+            .as_array_mut()
+            .unwrap()
+            .push(primitive);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        let wraps: Vec<_> = scene.textures.iter().map(|t| t.wrap).collect();
+        assert_eq!(
+            wraps,
+            [
+                [Wrap::Repeat, Wrap::Repeat],
+                [Wrap::ClampToEdge, Wrap::Repeat]
+            ]
+        );
+        assert_eq!(scene.textures[0].data, scene.textures[1].data);
+        let textures: Vec<_> = scene.meshes.iter().map(|mesh| mesh.texture).collect();
+        assert_eq!(textures, [Some(0), Some(1), Some(1)]);
+    }
+
+    /// The triangle of [`triangle_and_camera`], used by `count` nodes.
+    fn instanced_triangle(count: usize) -> (serde_json::Value, Vec<u8>) {
+        let (mut json, bin) = triangle_and_camera();
+        let nodes = json["nodes"].as_array_mut().unwrap();
+        for i in 1..count {
+            nodes.push(json!({ "mesh": 0, "translation": [i as f32, 0.0, 0.0] }));
+        }
+        json["scenes"][0]["nodes"] = json!((0..=count).collect::<Vec<_>>());
+        (json, bin)
+    }
+
+    #[test]
+    fn a_mesh_that_hundreds_of_nodes_use_is_read() {
+        let (json, bin) = instanced_triangle(500);
+
+        let scene = read(&glb(&json, &bin)).unwrap();
+
+        assert_eq!(scene.meshes.len(), 500);
+    }
+
+    #[test]
+    fn a_file_whose_meshes_pass_the_bound_together_is_refused() {
+        let (json, bin) = instanced_triangle(3);
+        let bytes = glb(&json, &bin);
+
+        // Three nodes with the triangle make nine vertices and nine indices.
+        let nine = Limits {
+            vertices: 9,
+            indices: 9,
+        };
+        assert!(read_within(&bytes, nine).is_ok());
+
+        let Err(ReadError::Invalid(reason)) = read_within(&bytes, Limits { vertices: 8, ..nine })
+        else {
+            panic!("expected an error");
+        };
+        assert!(reason.contains("more than 8 vertices"), "{reason}");
+
+        let Err(ReadError::Invalid(reason)) = read_within(&bytes, Limits { indices: 8, ..nine })
+        else {
+            panic!("expected an error");
+        };
+        assert!(reason.contains("more than 8 indices"), "{reason}");
     }
 
     #[test]

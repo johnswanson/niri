@@ -75,6 +75,10 @@ From a primitive niri reads the following.
 
 niri refuses the file when one of these has another type, is a sparse accessor, is empty, reaches past the end of its data, or when an index names a vertex that the primitive does not have.
 
+niri refuses a file whose meshes have more than 16 million vertices together, or more than 48 million indices, which are 16 million triangles.
+A mesh that several nodes use counts once for each of those nodes, since niri stores it once for each.
+The bound keeps a small file that uses one mesh in very many nodes from taking all the memory, and it is far above what a GPU draws smoothly.
+
 niri draws both sides of every triangle.
 It does not read the `doubleSided` setting of a material, and the winding order of a triangle does not matter.
 
@@ -223,7 +227,8 @@ For such a machine, count 72 bytes per vertex, 8 bytes per index, and for each t
 What counts is what niri draws:
 
 - A mesh that several nodes use is stored once for each of those nodes.
-- A texture is stored once however many meshes use it, and two glTF textures that share one picture are stored as two.
+- A picture is stored once however many meshes and however many glTF textures use it.
+  The exception is a picture whose textures have different wrap modes: it is stored once for each combination of wrap modes.
 - A picture that no drawn mesh uses takes no memory.
 - A texture that niri had to shrink for the GPU still takes its full size in main memory.
 
