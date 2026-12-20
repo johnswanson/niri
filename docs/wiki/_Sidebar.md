@@ -16,6 +16,7 @@
 * [Gestures](./Gestures.md)
 * [Fullscreen and Maximize](./Fullscreen-and-Maximize.md)
 * [Window Effects](./Window-Effects.md)
+* [Scene Files](./Scene-Files.md)
 * [Packaging niri](./Packaging-niri.md)
 * [Integrating niri](./Integrating-niri.md)
 * [Security Model](./Security-Model.md)

@@ -1,0 +1,258 @@
+<sup>Since: next release</sup>
+
+A Scene is a 3D world that niri shows behind the workspaces.
+niri loads it from one file that you name in the [`scene` section](./Configuration:-Miscellaneous.md#scene) of the config.
+This page states what niri accepts as that file, what it takes from the file, and what it leaves out.
+It is written for whoever builds the file in a 3D tool, and it does not assume that you know niri.
+
+In short:
+
+- The file is one binary glTF 2.0 file (`.glb`) that holds all of its data.
+- niri draws its triangles with a base color texture, vertex colors, or both, and with nothing else.
+- niri has no lights, so the lighting must be baked into those colors.
+- Every perspective camera with a name is a Viewpoint, a place from which an output looks at the Scene.
+- A workspace switch moves the view from one Viewpoint to the next along a curve, so the Viewpoints form a route.
+- niri draws the file as it is: it does not reduce, repair, or re-bake it.
+
+## The example Scene
+
+niri can write an example Scene: a hall of columns and colored windows with six Viewpoints.
+The directory that you name must exist.
+
+```
+$ niri example-scene ~/Scenes/hall.glb
+Wrote the example Scene to "/home/user/Scenes/hall.glb".
+Its Viewpoints, in order: entrance, nave, choir, apse, right-aisle, left-aisle.
+```
+
+This config shows the hall and gives the first six workspaces of every output one Viewpoint each, in the order of a walk around the hall.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+    viewpoint "entrance"
+    viewpoint "nave"
+    viewpoint "choir"
+    viewpoint "apse"
+    viewpoint "right-aisle"
+    viewpoint "left-aisle"
+}
+```
+
+The hall is a small model of the rules on this page, and you can open it in a 3D tool.
+The file is about 250 KB: one mesh with a color per vertex, no texture, and its lighting baked into those colors.
+
+## The file
+
+The file must be a binary glTF 2.0 file, the form that has the extension `.glb`.
+niri does not read the text form of glTF (`.gltf`).
+
+All data must be inside the file.
+niri refuses a file when a mesh that it draws, or a texture that such a mesh uses, has its data in another file or in a URI.
+
+niri reads one scene of the file: the one that the file names as its default, or the first scene when the file names none.
+It reads every node of that scene with the node's position, rotation, and scale applied, and those of the node's parents.
+Nodes outside that scene are not read.
+
+niri refuses a file that is not valid glTF, also when the fault is in a part that niri does not draw.
+It refuses a file that lists an extension under `extensionsRequired`, with one exception, `KHR_materials_unlit`.
+A file that requires an extension for mesh compression, such as Draco or meshopt, is therefore refused.
+An extension that the file lists only under `extensionsUsed` does not stand in the way: niri does not read its data.
+
+### Geometry
+
+niri draws the primitives that are lists of triangles (glTF mode 4, `TRIANGLES`).
+It leaves out, without a warning, a primitive of another mode (points, lines, triangle strips, triangle fans) and a primitive without positions.
+
+From a primitive niri reads the following.
+
+| Data | Accepted types |
+| --- | --- |
+| `POSITION` | `VEC3` of floats |
+| Indices | unsigned bytes, unsigned shorts, or unsigned ints. A primitive without indices is accepted too. |
+| `COLOR_0` | `VEC3` or `VEC4` of floats, normalized unsigned bytes, or normalized unsigned shorts |
+| The texture coordinates of the base color texture | `VEC2` of floats, normalized unsigned bytes, or normalized unsigned shorts |
+
+niri refuses the file when one of these has another type, is a sparse accessor, is empty, reaches past the end of its data, or when an index names a vertex that the primitive does not have.
+
+niri draws both sides of every triangle.
+It does not read the `doubleSided` setting of a material, and the winding order of a triangle does not matter.
+
+### Color
+
+The color of a point of a surface is the product of three things, each of which may be absent:
+
+- the vertex color (`COLOR_0`),
+- the base color texture of the material,
+- the base color factor of the material.
+
+The vertex colors and the base color factor are linear values, as glTF defines them.
+A texture holds sRGB values, as PNG and JPEG store them.
+niri multiplies the three as linear values, limits the result to the range from 0 to 1, and shows it in sRGB.
+A surface with none of the three is white.
+
+niri has no lights, no shadows, no reflections, and no sky.
+What the file's colors and textures hold is what the screen shows, so the lighting must be baked into them by the author.
+niri draws every material unlit, whether or not the material has the `KHR_materials_unlit` extension.
+
+Every surface is opaque.
+niri does not read the alpha of a vertex color, of a texture, or of the base color factor, and it does not read the alpha mode of a material.
+A transparent part of a texture is drawn with the color that its pixels hold.
+
+Where the view meets no triangle, the screen is black.
+Close the world around the Viewpoints, or give it a sky of triangles.
+
+### Textures
+
+A texture's picture must be a PNG or a JPEG that is stored inside the file.
+niri tells the format from the picture's data, not from the type that the file states.
+It refuses the file when a texture that a drawn mesh uses has a picture in another format, has a picture that cannot be decoded, or has no picture of its own, as a texture has whose only picture is given by an extension such as WebP or KTX2.
+A picture that no drawn mesh uses is not looked at.
+
+niri reads only the base color texture of a material.
+It honors the texture coordinate set that the material names for that texture.
+If the mesh lacks that set, niri draws the mesh without the texture.
+
+Of the sampler, niri honors the two wrap modes (repeat, mirrored repeat, clamp to edge).
+It does not read the filters: every texture is drawn with mipmaps and trilinear filtering, and it is magnified with linear filtering.
+niri uses no anisotropic filtering, so a texture on a surface that the view meets at a flat angle, such as a floor, looks blurred in the distance.
+
+A picture with 16 bits per channel is reduced to 8 bits.
+niri does not read the EXIF orientation of a JPEG, and it does not read the `KHR_texture_transform` extension.
+
+A texture that is wider or taller than the GPU allows is shrunk in proportion to fit, and niri logs a warning.
+The limit depends on the GPU, and every GPU with OpenGL ES 3 allows at least 2048 pixels.
+niri refuses a picture that needs more than 512 MiB to decode, which a picture with 8 bits per channel and an alpha channel reaches at about 11,500 × 11,500 pixels.
+
+On a GPU that has only OpenGL ES 2 without the `GL_OES_texture_npot` extension, a texture whose width or height is not a power of two is drawn without mipmaps and does not repeat.
+A power of two for both avoids this.
+
+### What niri does not read
+
+niri does not read the following, and a file may contain them:
+
+- normals, tangents, vertex colors other than `COLOR_0`, and texture coordinate sets that the base color texture does not use,
+- every property of a material other than its base color texture and base color factor: metallic and roughness values and textures, normal, occlusion, and emissive textures, the emissive factor, the alpha mode, and `doubleSided`,
+- animations, skins, and morph targets: the geometry is drawn where the nodes place it in the file,
+- lights,
+- orthographic cameras, cameras without a name, and of a perspective camera its aspect ratio and its near and far planes.
+
+## Viewpoints
+
+A Viewpoint is a perspective camera of the file that has a name.
+Each workspace position on an output looks at the Scene from one Viewpoint.
+
+The name of a Viewpoint is the name of the node that holds the camera, which is the name that a 3D tool shows for the camera object.
+If the node has no name, the name is that of the camera itself.
+A camera with neither name is not a Viewpoint, and neither is an orthographic camera.
+The config refers to a Viewpoint by this name and compares names exactly, so give every Viewpoint its own name.
+Of two Viewpoints with the same name, niri uses the one that comes first in the file.
+
+niri refuses a file that has no Viewpoint.
+
+niri takes three things from a Viewpoint:
+
+- its position,
+- the direction in which it looks, which is the camera node's own -Z axis, as glTF defines it,
+- its vertical field of view (`yfov`).
+
+niri does not take the camera's roll: the view is always upright, with the +Y axis of the Scene up.
+A Viewpoint may look straight up or straight down.
+
+The horizontal extent of the view comes from the output and not from the file.
+The view is as tall as the vertical field of view, and as wide as the shape of the output makes it: a wider output shows more of the Scene to the left and right, and a tall, narrow output shows less.
+Compose each Viewpoint for the tallest and the widest output that will show it.
+
+niri sets the clip planes itself and does not read the camera's.
+It draws what lies between 0.1 and 1000 units in front of the view.
+A surface nearer than 0.1 units is cut open, and nothing farther than 1000 units is drawn.
+
+### Scale and axes
+
+glTF defines the +Y axis as up and one unit as one meter.
+niri relies on the +Y axis to keep the view upright.
+It gives the unit no meaning beyond the clip planes, so any scale serves at which the world lies between 0.1 and 1000 units from every Viewpoint and from the route between them.
+A 3D tool in which another axis is up, such as Blender, converts the axes when it exports glTF.
+
+## The route
+
+The config lists Viewpoint names in the order of the workspaces: the first workspace of an output looks from the first name, the second from the second, and so on.
+Without a list in the config, the order is that in which the file holds the Viewpoints: the order of its nodes, with the children of a node directly after it.
+The order of the nodes is hard to control in a 3D tool, so name the Viewpoints and list them in the config.
+
+During a workspace switch the view travels from the Viewpoint of the one workspace to the Viewpoint of the other.
+It passes through the Viewpoint of every workspace in between, and it is exactly at a Viewpoint when the switch ends.
+Two Viewpoints that are next to each other in the list are therefore neighbors, and the view travels between them.
+
+niri does not check what lies between two neighbors: the view passes through any wall, column, or floor on its way.
+Lay out the Viewpoints so that the way between each two neighbors is clear.
+
+The way is a curve, not a straight line.
+The view passes through a Viewpoint in the direction of the line from the neighbor before it to the neighbor after it, so the curve bends away from the straight line between two neighbors, more so where the route turns sharply.
+Leave room beside the straight line.
+
+The direction of the view turns from the one Viewpoint's direction to the other's, the short way around, and stays upright.
+The vertical field of view changes evenly from the one value to the other.
+Each leg between two neighbors takes the same share of a switch, however long it is, so the view moves faster on a long leg.
+Legs of similar lengths give an even pace.
+
+Make the route a loop: the last Viewpoint of the list and the first one are neighbors too.
+An output with more workspaces than the list has names starts the list again, so the workspace after the last Viewpoint looks from the first.
+A touchpad gesture or a springy animation can also push the view a little past the first or the last workspace of an output, and the view then moves on along the route toward the Viewpoint that the list gives there: before the first workspace that is the last name of the list.
+
+## Memory
+
+niri holds a Scene uncompressed.
+The size of the `.glb` file says little about the memory that the Scene takes, since PNG and JPEG are compressed and niri stores every vertex in one fixed form.
+
+- A vertex takes 36 bytes, whatever the file stores for it: 12 for the position, 16 for the color, and 8 for the texture coordinates.
+- An index takes 4 bytes, whatever its type in the file, and a primitive without indices gets one index per vertex.
+- A texture takes its width × its height × 4 bytes, and one third more with its mipmaps.
+
+| Texture | Without mipmaps | With mipmaps |
+| --- | --- | --- |
+| 1024 × 1024 | 4 MiB | 5.3 MiB |
+| 2048 × 2048 | 16 MiB | 21.3 MiB |
+| 4096 × 4096 | 64 MiB | 85.3 MiB |
+| 8192 × 8192 | 256 MiB | 341.3 MiB |
+
+niri holds the Scene twice: once on the GPU, where the textures have their mipmaps, and once in main memory, where they do not.
+On a GPU that shares the main memory, as an integrated GPU does, both come out of the same RAM.
+For such a machine, count 72 bytes per vertex, 8 bytes per index, and for each texture its width × its height × 9.3 bytes.
+
+What counts is what niri draws:
+
+- A mesh that several nodes use is stored once for each of those nodes.
+- A texture is stored once however many meshes use it, and two glTF textures that share one picture are stored as two.
+- A picture that no drawn mesh uses takes no memory.
+- A texture that niri had to shrink for the GPU still takes its full size in main memory.
+
+niri does not make a Scene smaller.
+It draws every triangle of the file each time it draws the Scene, with no levels of detail and no culling, and it uploads every texture at its full size up to the GPU's limit.
+The budget of triangles and of texture sizes is the author's to keep.
+niri draws the Scene again only while the view moves, so a heavy Scene costs time during a workspace switch and none at rest.
+
+## Checking a file
+
+To check a file, name it in the config and look at the result.
+niri reads the file when it loads the config, in the background.
+niri reads a changed file at the next load of the config: after you export the file again, run `niri msg action load-config-file`.
+
+If the Scene does not appear, niri's log says why.
+When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
+
+| Log line | Meaning |
+| --- | --- |
+| `Scene "…" cannot be loaded: the file is not a binary glTF (.glb) file` | The file is something else, for example glTF in its text form. |
+| `Scene "…" cannot be loaded: the file is cut short: …` | The file ends before the length that its header states. |
+| `Scene "…" cannot be loaded: the file has no named perspective camera` | The file has no Viewpoint. |
+| `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, or the fault. |
+| `the Scene is not shown: the Scene has no Viewpoint named "…"` | The config lists a name that the file does not contain. |
+
+When a Scene loads and looks wrong, check these causes first:
+
+- The colors are pale and washed out: the vertex colors were written as sRGB values, and glTF defines them as linear.
+- The Scene is evenly lit, without shading: the lighting was not baked, and niri has none of its own.
+- Parts are missing: they are not triangle lists, they are in a scene of the file that is not its default, or they lie beyond the clip planes.
+- A surface shows stripes that crawl while the view moves: two surfaces lie in the same plane, or nearly so, and one of them must move or go.
+- The screen is black: the Viewpoint looks at nothing, or the world is at a scale that puts it beyond the clip planes.

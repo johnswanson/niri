@@ -207,12 +207,13 @@ scene {
 ```
 
 `file` is the path to a binary glTF file (`.glb`).
+[Scene Files](./Scene-Files.md) states what niri accepts as this file, for whoever builds one.
 A `~` at the front of the path is expanded to the home directory, and a relative path is relative to the directory of the config file that contains it.
 Without `file`, or without the section, niri shows no Scene.
 A `scene` section in a file that you [`include`](./Configuration:-Include.md) is replaced as a whole by a later section.
 
 To try the feature without a file of your own, run `niri example-scene ~/Scenes/hall.glb`.
-It writes an example Scene to that path: a hall of columns and colored windows.
+It writes [an example Scene](./Scene-Files.md#the-example-scene) to that path: a hall of columns and colored windows.
 
 Every output shows the same Scene, and each output has its own view of it.
 The view is fixed to the screen: the windows slide over it, and it does not move when you scroll between columns.
@@ -220,7 +221,7 @@ It moves only with a workspace switch, from one [Viewpoint](#viewpoints) of the 
 The vertical field of view is the Viewpoint's, and a wider output shows more of the Scene to the left and right.
 
 While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#workspace-backgrounds) images and of the workspace [background color](./Configuration:-Layout.md#background-color) on every output.
-niri draws the Scene's triangles with their vertex colors and without lights, so the file must hold its lighting baked into the colors.
+niri draws the Scene's triangles with their textures and vertex colors and without lights, so the file must hold its lighting baked into the colors.
 The Scene is drawn again only when its view changes, so a still Scene costs no GPU time.
 
 Windows and layer-shell surfaces with a [background effect](./Window-Effects.md#xray) such as blur see the workspace background color, not the Scene, while xray is on (the default for these effects).
@@ -252,7 +253,7 @@ If the file cannot be loaded, niri logs a warning and shows the workspace backgr
 
 #### Viewpoints
 
-A Viewpoint is a camera in the file that has a name.
+A Viewpoint is a [perspective camera in the file that has a name](./Scene-Files.md#viewpoints).
 Each workspace position on an output looks at the Scene from one Viewpoint, and a workspace switch moves the view from one Viewpoint to the next.
 
 ```kdl
