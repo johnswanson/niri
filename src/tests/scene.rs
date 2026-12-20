@@ -1849,14 +1849,17 @@ fn tiles_show_texture_times_vertex_color_texture_alone_and_vertex_color_alone() 
 }
 
 /// Returns whether the GL context of the tests draws BC7 textures, and says on the standard
-/// error that the test `name` is skipped if it does not.
-fn draws_bc7(f: &mut Fixture, name: &str) -> bool {
+/// error that the test is skipped if it does not. The test harness names the thread of a test
+/// after the test, unless it runs the tests on one thread.
+fn draws_bc7(f: &mut Fixture) -> bool {
     let draws = f
         .niri_state()
         .backend
         .with_primary_renderer(testing::draws_bc7)
         .unwrap();
     if !draws {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("a test");
         eprintln!(
             "SKIPPED {name}: the GL context of this machine lacks \
              GL_EXT_texture_compression_bptc, so it cannot draw a BC7 texture"
@@ -1899,7 +1902,7 @@ fn compressed_tiles_show_the_colors_of_their_blocks() {
     let mut config = base_config();
     config.scene.file = Some(ScenePath(path));
     let mut f = set_up(config, (400, 200));
-    if !draws_bc7(&mut f, "compressed_tiles_show_the_colors_of_their_blocks") {
+    if !draws_bc7(&mut f) {
         return;
     }
     let screen = render(&mut f);
@@ -1921,10 +1924,7 @@ fn compressed_tiles_show_the_colors_of_their_blocks() {
 #[test]
 fn compressed_texture_is_drawn_from_the_mip_levels_of_its_file() {
     let mut f = set_up(base_config(), (400, 200));
-    if !draws_bc7(
-        &mut f,
-        "compressed_texture_is_drawn_from_the_mip_levels_of_its_file",
-    ) {
+    if !draws_bc7(&mut f) {
         return;
     }
 
@@ -1946,10 +1946,7 @@ fn compressed_texture_is_drawn_from_the_mip_levels_of_its_file() {
 #[test]
 fn compressed_texture_without_smaller_mip_levels_is_drawn_from_the_levels_that_it_has() {
     let mut f = set_up(base_config(), (400, 200));
-    if !draws_bc7(
-        &mut f,
-        "compressed_texture_without_smaller_mip_levels_is_drawn_from_the_levels_that_it_has",
-    ) {
+    if !draws_bc7(&mut f) {
         return;
     }
 

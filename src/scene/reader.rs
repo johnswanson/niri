@@ -1655,8 +1655,7 @@ mod tests {
 
         // A file of Basis Universal data, which is what the extension is for: it has no Vulkan
         // format.
-        let mut basis = ktx2_picture();
-        basis[12..16].copy_from_slice(&[0; 4]);
+        let basis = ktx2::as_basis_universal(ktx2_picture());
         let (json, bin) = triangle_with_two_pictures(&basis);
         let scene = read(&glb(&json, &bin)).unwrap();
         assert_eq!(scene.textures.len(), 1);
@@ -1689,8 +1688,7 @@ mod tests {
 
     #[test]
     fn a_ktx2_file_that_niri_cannot_use_and_that_is_the_only_picture_is_refused_by_name() {
-        let mut basis = ktx2_picture();
-        basis[12..16].copy_from_slice(&[0; 4]);
+        let basis = ktx2::as_basis_universal(ktx2_picture());
         let (json, bin) = triangle_with_a_picture_in_the_extension(&basis);
 
         let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {

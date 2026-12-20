@@ -390,13 +390,13 @@ mod tests {
     #[test]
     fn basis_universal_data_is_refused_with_what_to_do() {
         // BasisLZ supercompression, which ETC1S has.
-        let reason = read(&with_u32(with_u32(one_block(), 12, 0), 44, 1)).unwrap_err();
+        let reason = read(&with_u32(as_basis_universal(one_block()), 44, 1)).unwrap_err();
         assert!(reason.contains("Basis Universal data (ETC1S)"), "{reason}");
         assert!(reason.contains("ktx transcode --target bc7"), "{reason}");
 
         // No Vulkan format, which UASTC has, with Zstandard or without.
         for scheme in [0, 2] {
-            let reason = read(&with_u32(with_u32(one_block(), 12, 0), 44, scheme)).unwrap_err();
+            let reason = read(&with_u32(as_basis_universal(one_block()), 44, scheme)).unwrap_err();
             assert!(reason.contains("Basis Universal data (UASTC)"), "{reason}");
         }
     }
