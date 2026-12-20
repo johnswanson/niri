@@ -222,8 +222,13 @@ While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#w
 niri draws the Scene's triangles with their vertex colors and without lights, so the file must hold its lighting baked into the colors.
 The Scene is drawn again only when its view changes, so a still Scene costs no GPU time.
 
-Niri reads the file at startup and when it reloads the config.
+Niri reads the file in the background, so neither startup nor a config reload waits for it.
+Until the Scene is ready, niri shows the workspace background images and the background color.
+The Scene then fades in with the [`workspace-background-crossfade`](./Configuration:-Animations.md#workspace-background-crossfade) animation, and appears at once when that animation is off.
+
 A changed file is picked up at the next config reload.
+When a reload names another file, or the file has changed, the Scene on screen stays until the new one is ready, and the new one takes its place without a fade.
+A reload that changes other settings does not read the file again.
 If the file cannot be loaded, niri logs a warning and shows the workspace background images and the background color as it does without a Scene.
 
 > [!IMPORTANT]
