@@ -1363,6 +1363,7 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            viewpoints: [],
         }
         ");
         assert_debug_snapshot!(do_parse("scene {}").scene, @"
@@ -1371,6 +1372,7 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            viewpoints: [],
         }
         ");
 
@@ -1391,6 +1393,7 @@ mod tests {
             dimming: FloatOrInt(
                 0.0,
             ),
+            viewpoints: [],
         }
         "#);
 
@@ -1423,6 +1426,7 @@ mod tests {
             dimming: FloatOrInt(
                 0.25,
             ),
+            viewpoints: [],
         }
         "#);
 
@@ -1448,6 +1452,42 @@ mod tests {
         assert_parse_error(
             "scene { dimming 0.2; dimming 0.3; }",
             "duplicate node `dimming`",
+        );
+    }
+
+    #[test]
+    fn parse_scene_viewpoints() {
+        // The Viewpoints keep the order in which the block lists them.
+        let parsed = do_parse(
+            r#"
+            scene {
+                viewpoint "nave"
+                file "/scenes/hall.glb"
+                viewpoint "entrance"
+                viewpoint "nave"
+            }
+            "#,
+        );
+        assert_debug_snapshot!(parsed.scene.viewpoints, @r#"
+        [
+            "nave",
+            "entrance",
+            "nave",
+        ]
+        "#);
+
+        assert_parse_error(
+            r#"scene { viewpoint; }"#,
+            "additional argument `viewpoints` is required",
+        );
+        assert_parse_error(r#"scene { viewpoint 1; }"#, "expected string");
+        assert_parse_error(
+            r#"scene { viewpoint "nave" "choir"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"scene { viewpoints "nave"; }"#,
+            "unexpected node `viewpoints`",
         );
     }
 
@@ -1724,6 +1764,8 @@ mod tests {
 
             scene {
                 file "scenes/hall.glb"
+                viewpoint "entrance"
+                viewpoint "nave"
             }
 
             clipboard {
@@ -2478,6 +2520,10 @@ mod tests {
                 dimming: FloatOrInt(
                     0.0,
                 ),
+                viewpoints: [
+                    "entrance",
+                    "nave",
+                ],
             },
             clipboard: Clipboard {
                 disable_primary: true,

@@ -16,6 +16,13 @@ pub struct Scene {
     /// How far the Scene is darkened: 0 leaves its colors as authored, and 1 makes it black.
     #[knuffel(child, unwrap(argument), default)]
     pub dimming: FloatOrInt<0, 1>,
+    /// The names of the Viewpoints of the workspace positions on each output, in order: the
+    /// first position looks from the first one, and positions past the end of the list start
+    /// again from the first.
+    ///
+    /// With an empty list, the positions take the Viewpoints of the file in the file's order.
+    #[knuffel(children(name = "viewpoint"), unwrap(argument))]
+    pub viewpoints: Vec<String>,
 }
 
 /// Path to a Scene file, with `~` expanded and a relative path resolved against the directory of
