@@ -1,5 +1,6 @@
 use std::f32::consts::FRAC_PI_2;
 use std::ffi::CString;
+use std::iter::zip;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use glam::Vec3;
 use image::{Rgba, RgbaImage};
 use niri_config::animations::{Curve, EasingParams, Kind};
 use niri_config::workspace::WorkspaceName;
-use niri_config::{BackgroundImagePath, Color, Config, ScenePath};
+use niri_config::{BackgroundImagePath, Color, Config, FloatOrInt, ScenePath};
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::{ffi, Capability};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
@@ -424,6 +425,72 @@ fn target_is_drawn_again_when_the_camera_or_the_size_changes() {
             assert_eq!(draw(camera, size), 4);
         })
         .unwrap();
+}
+
+#[test]
+fn dimming_multiplies_the_color_of_the_scene_toward_black() {
+    // Linear 0.5 is 188 in sRGB.
+    let wall = || rectangle([-4., 4.], [-2., 2.], -2., [0.5, 0., 1.]);
+    let set_up_dimmed = |dimming| {
+        let mut config = base_config();
+        config.scene.dimming = FloatOrInt(dimming);
+        let mut f = set_up(config, (400, 200));
+        f.niri().scene = Some(Rc::new(LoadedScene::new(scene(vec![wall()]))));
+        f
+    };
+
+    let mut f = set_up_dimmed(0.);
+    assert_color(render(&mut f).at(200, 100), [188, 0, 255, 255]);
+
+    // A quarter of the way to black: 188 × 0.75 = 141, and 255 × 0.75 = 191.
+    let mut f = set_up_dimmed(0.25);
+    assert_color(render(&mut f).at(200, 100), [141, 0, 191, 255]);
+
+    let mut f = set_up_dimmed(0.5);
+    assert_color(render(&mut f).at(200, 100), [94, 0, 128, 255]);
+
+    let mut f = set_up_dimmed(1.);
+    assert_color(render(&mut f).at(200, 100), BLACK);
+}
+
+#[test]
+fn config_reload_that_changes_only_the_dimming_redraws_without_reading_the_file() {
+    let dir = TempDir::new("scene-reload-dimming");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    let loaded = f.niri().scene.clone().unwrap();
+    let authored = samples(&render(&mut f));
+    assert_eq!(draw_count(&mut f), 1);
+    // The hall is bright enough for the dimming to show.
+    assert!(authored
+        .iter()
+        .any(|color| color[..3].iter().any(|c| *c > 100)));
+
+    let dimmed_config = || {
+        let mut config = config(&dir, Some(&hall));
+        config.scene.dimming = FloatOrInt(0.5);
+        config
+    };
+    reload_without_waiting(&mut f, dimmed_config());
+    assert!(!f.niri().is_scene_loading());
+    assert!(Rc::ptr_eq(&loaded, &f.niri().scene.clone().unwrap()));
+
+    let dimmed = samples(&render(&mut f));
+    assert_eq!(draw_count(&mut f), 2);
+    for (dimmed, authored) in zip(&dimmed, &authored) {
+        let [r, g, b, _] = authored.map(|c| (f32::from(c) * 0.5).round() as u8);
+        assert_color(*dimmed, [r, g, b, 255]);
+    }
+
+    // A reload with the same dimming does not draw the Scene again.
+    reload_without_waiting(&mut f, dimmed_config());
+    render(&mut f);
+    assert_eq!(draw_count(&mut f), 2);
+
+    // Without the key the Scene is as authored again.
+    reload_without_waiting(&mut f, config(&dir, Some(&hall)));
+    assert_eq!(samples(&render(&mut f)), authored);
+    assert_eq!(draw_count(&mut f), 3);
 }
 
 #[test]

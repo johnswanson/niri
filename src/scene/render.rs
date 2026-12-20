@@ -103,6 +103,7 @@ struct Geometry {
     attrib_position: GLuint,
     attrib_color: GLuint,
     uniform_clip_from_world: GLint,
+    uniform_brightness: GLint,
     vertices: GLuint,
     indices: GLuint,
     index_count: i32,
@@ -111,8 +112,8 @@ struct Geometry {
 
 /// An offscreen target of one output: the Scene as last drawn, in color and in depth.
 ///
-/// The target is drawn again only when the camera, the size, or the Scene differs from the last
-/// draw. Otherwise the element that it gives is unchanged for damage tracking.
+/// The target is drawn again only when the camera, the size, the dimming, or the Scene differs
+/// from the last draw. Otherwise the element that it gives is unchanged for damage tracking.
 #[derive(Debug)]
 pub struct SceneTarget {
     id: Id,
@@ -144,8 +145,8 @@ struct Made {
     depth: GLuint,
     /// The multisampled framebuffer that the Scene is drawn into, where the context has one.
     multisampled: Option<GLuint>,
-    /// The Scene and the camera of the last draw.
-    drawn: Option<(u64, Camera)>,
+    /// The Scene, the camera, and the dimming of the last draw.
+    drawn: Option<(u64, Camera, f32)>,
     _objects: Objects,
 }
 
@@ -361,6 +362,7 @@ impl Geometry {
                     attrib_color: attrib_color as GLuint,
                     uniform_clip_from_world: gl
                         .GetUniformLocation(program, c"clip_from_world".as_ptr()),
+                    uniform_brightness: gl.GetUniformLocation(program, c"brightness".as_ptr()),
                     vertices: buffers[0],
                     indices: buffers[1],
                     index_count,
@@ -424,10 +426,15 @@ impl SceneTarget {
         size: Size<i32, Physical>,
         scale: Scale<f64>,
     ) -> Option<PrimaryGpuTextureRenderElement> {
-        self.render_with_alpha(renderer, scene, camera, size, scale, 1.)
+        self.render_with_alpha(renderer, scene, camera, size, scale, 0., 1.)
     }
 
-    /// Does what [`SceneTarget::render`] does, and gives the element the opacity `alpha`.
+    /// Does what [`SceneTarget::render`] does, with the Scene's colors multiplied by
+    /// `1. - dimming`, and gives the element the opacity `alpha`.
+    ///
+    /// `dimming` is from 0 to 1. The colors are multiplied as the screen holds them, in sRGB, so
+    /// the result is that of a black surface of opacity `dimming` over the Scene. The Scene is
+    /// drawn again when `dimming` differs from the last call, and not when `alpha` does.
     pub fn render_with_alpha(
         &self,
         renderer: &mut GlesRenderer,
@@ -435,6 +442,7 @@ impl SceneTarget {
         camera: Camera,
         size: Size<i32, Physical>,
         scale: Scale<f64>,
+        dimming: f32,
         alpha: f32,
     ) -> Option<PrimaryGpuTextureRenderElement> {
         let _span = tracy_client::span!("SceneTarget::render");
@@ -454,6 +462,7 @@ impl SceneTarget {
 
         let mut buffers = self.buffers.borrow_mut();
 
+        let key = (scene.id, camera, dimming);
         let context_id = renderer.context_id();
         let reusable = buffers.as_mut().is_some_and(|buffers| {
             buffers.context_id == context_id
@@ -461,7 +470,7 @@ impl SceneTarget {
                 // An element of an earlier frame that is still alive, for example in a screencast,
                 // keeps its picture: a new draw then goes to a new texture.
                 && buffers.made.as_mut().is_none_or(|made| {
-                    made.drawn == Some((scene.id, camera)) || made.texture.is_unique_reference()
+                    made.drawn == Some(key) || made.texture.is_unique_reference()
                 })
         });
         if !reusable {
@@ -485,14 +494,14 @@ impl SceneTarget {
         let buffers = buffers.as_mut()?;
         let made = buffers.made.as_mut()?;
 
-        if made.drawn != Some((scene.id, camera)) {
-            if let Err(err) = made.draw(renderer, geometry, camera, size) {
+        if made.drawn != Some(key) {
+            if let Err(err) = made.draw(renderer, geometry, camera, dimming, size) {
                 warn!("error drawing the Scene: {err:?}");
                 // Do not try again with these buffers.
                 buffers.made = None;
                 return None;
             }
-            made.drawn = Some((scene.id, camera));
+            made.drawn = Some(key);
 
             let mut commit = self.commit.get();
             commit.increment();
@@ -712,6 +721,7 @@ impl Made {
         renderer: &mut GlesRenderer,
         geometry: &Geometry,
         camera: Camera,
+        dimming: f32,
         size: Size<i32, Buffer>,
     ) -> anyhow::Result<()> {
         trace!("drawing the Scene");
@@ -747,6 +757,7 @@ impl Made {
                         ffi::FALSE,
                         clip_from_world.as_ptr(),
                     );
+                    gl.Uniform1f(geometry.uniform_brightness, 1. - dimming);
 
                     // Smithay draws with instancing where it can, and leaves some attributes
                     // advancing once per instance. Niri's own draws rely on what it leaves.

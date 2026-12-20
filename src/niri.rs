@@ -5461,9 +5461,10 @@ impl Niri {
             .scene_fade
             .as_ref()
             .map_or(1., |fade| fade.clamped_value().clamp(0., 1.) as f32);
+        let dimming = self.config.borrow().scene.dimming.0 as f32;
         state
             .scene_target
-            .render_with_alpha(renderer, scene, camera, size, scale, alpha)
+            .render_with_alpha(renderer, scene, camera, size, scale, dimming, alpha)
     }
 
     pub fn fill_xray_elements(&self, mut ctx: RenderCtx<GlesRenderer>, output: &Output) {
