@@ -2179,6 +2179,15 @@ mod tests {
                     xray false
                     blur true
                 }
+                shadow {
+                    on
+                    offset x=0 y=2
+                    softness 40
+                    spread 4
+                    draw-behind-window true
+                    color "#7fc8ffaa"
+                    inactive-color "#7fc8ff55"
+                }
                 default-column-width { proportion 0.5; }
                 focus-on-open
             }
@@ -4015,25 +4024,32 @@ mod tests {
                     saturation: None,
                 },
                 shadow: Shadow {
-                    on: false,
+                    on: true,
                     offset: ShadowOffset {
                         x: FloatOrInt(
                             0.0,
                         ),
                         y: FloatOrInt(
-                            0.0,
+                            2.0,
                         ),
                     },
-                    softness: 30.0,
-                    spread: 5.0,
-                    draw_behind_window: false,
+                    softness: 40.0,
+                    spread: 4.0,
+                    draw_behind_window: true,
                     color: Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.46666667,
+                        r: 0.49803922,
+                        g: 0.78431374,
+                        b: 1.0,
+                        a: 0.6666667,
                     },
-                    inactive_color: None,
+                    inactive_color: Some(
+                        Color {
+                            r: 0.49803922,
+                            g: 0.78431374,
+                            b: 1.0,
+                            a: 0.33333334,
+                        },
+                    ),
                 },
                 default_column_width: Some(
                     Proportion(

@@ -338,3 +338,22 @@ fn drawer_panel_runs_behind_a_bar_and_drawer_windows_stay_below_it() {
     assert_pixel(&screen, (900, 60), BLUE);
     assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
 }
+
+#[test]
+fn drawer_shadow_does_not_show_before_the_drawer_starts_to_slide_in() {
+    let (mut f, id, _windows) = set_up_with_drawer_config(SHADOW);
+    do_action(&mut f, id, Action::CloseDrawer);
+    let closed = render(&mut f);
+
+    // The Drawer is still just past the right edge of the output at the start of the slide.
+    helpers::do_action(&mut f, Action::OpenDrawer);
+    assert!(f.niri().layout.drawer().is_visible());
+    let screen = render(&mut f);
+
+    let point = (1279, 680);
+    assert_eq!(
+        screen.at(point.0, point.1),
+        closed.at(point.0, point.1),
+        "pixel at {point:?}"
+    );
+}

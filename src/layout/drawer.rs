@@ -292,10 +292,10 @@ impl<W: LayoutElement> Drawer<W> {
         loc
     }
 
-    /// Returns the rectangle that the Drawer is drawn at now, in output coordinates.
+    /// Returns the rectangle that the Drawer's windows are drawn in now, in output coordinates.
     ///
-    /// The part of it outside `area()` is not drawn. Returns `None` when the Drawer is closed
-    /// and has finished sliding out.
+    /// The part of it outside `area()` is not drawn. The panel is taller: see `panel_area()`.
+    /// Returns `None` when the Drawer is closed and has finished sliding out.
     pub fn render_area(&self) -> Option<Rectangle<f64, Logical>> {
         self.is_visible()
             .then(|| Rectangle::new(self.render_loc(), self.area().size))
@@ -497,7 +497,8 @@ impl<W: LayoutElement> Drawer<W> {
         area
     }
 
-    /// Gives the Drawer's spaces the size of the Drawer's area.
+    /// Gives the Drawer's spaces the size of the Drawer's area, and the panel the size of
+    /// `panel_area()`.
     fn update_space_geometry(&mut self) {
         let size = self.area().size;
         self.panel_buffer.resize(self.panel_area().size);
@@ -818,7 +819,9 @@ impl<W: LayoutElement> Drawer<W> {
             is_active,
             CornerRadius::default(),
             self.scale.fractional_scale(),
-            1.,
+            // The closed Drawer is just past the edge of its area, where its shadow would reach
+            // back in. Fading the shadow with the slide keeps it from appearing at once.
+            self.open_progress() as f32,
         );
 
         self.space
@@ -970,7 +973,9 @@ impl<W: LayoutElement> Drawer<W> {
                 self.options.blur,
                 CornerRadius::default(),
                 effect,
-                xray_pos,
+                // The xray position is that of the effect's rectangle, which starts above the
+                // Drawer's top-left corner when a bar is on the top edge.
+                xray_pos.offset(panel_area.loc),
                 push!(),
             );
         }

@@ -38,8 +38,8 @@ impl Default for Drawer {
             background_color: DEFAULT_BACKGROUND_COLOR,
             opacity: 1.,
             background_effect: BackgroundEffect::default(),
-            // The panel spans the height of the working area, so a shadow shifted down would
-            // only be uneven at the top and the bottom.
+            // The panel spans the height of the output, so a shadow shifted down would only
+            // be uneven at the top and the bottom.
             shadow: Shadow {
                 offset: ShadowOffset {
                     x: FloatOrInt(0.),

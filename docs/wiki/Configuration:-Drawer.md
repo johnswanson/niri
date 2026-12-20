@@ -140,7 +140,8 @@ drawer {
 ### `shadow`
 
 A shadow around the Drawer's panel.
-It falls on the workspace beside the Drawer, and it slides in and out with the Drawer.
+It falls on the workspace beside the Drawer.
+It slides with the Drawer, and it fades in as the Drawer opens and out as the Drawer closes.
 It is off by default: set `on` to draw it.
 
 With a bright `color`, the shadow is a glow that marks the Drawer.
