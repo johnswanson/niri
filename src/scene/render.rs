@@ -612,15 +612,7 @@ unsafe fn upload_texture(
         reader::TextureData::Compressed { format, levels } => {
             let format = limits.block_format(*format)?;
             let (width, height) = (texture.width, texture.height);
-            let fitting = levels_that_fit(width, height, levels, limits.max_size);
-            let (first, levels) = fitting.with_context(|| {
-                format!(
-                    "a compressed texture of the Scene is {width} × {height} at its smallest \
-                     mip level but {}, and the GPU allows {}",
-                    levels.len() - 1,
-                    limits.max_size,
-                )
-            })?;
+            let (first, levels) = levels_that_fit(width, height, levels, limits.max_size)?;
             if first > 0 {
                 let (fitting_width, fitting_height) = ktx2::level_size(width, height, first);
                 warn!(
@@ -754,7 +746,7 @@ unsafe fn upload_pixels(
 }
 
 /// Returns the mip levels of a compressed texture that fit in `max_size` in both directions,
-/// with the number of the first of them, or `None` if no level fits.
+/// with the number of the first of them, or an error if no level fits.
 ///
 /// Blocks cannot be made smaller as pixels can, so a texture that is too large is drawn from the
 /// largest of its levels that is not.
@@ -763,13 +755,21 @@ fn levels_that_fit(
     height: u32,
     levels: &[Vec<u8>],
     max_size: u32,
-) -> Option<(u32, &[Vec<u8>])> {
+) -> anyhow::Result<(u32, &[Vec<u8>])> {
     let fits = |level: &u32| {
         let (width, height) = ktx2::level_size(width, height, *level);
         width.max(height) <= max_size
     };
-    let first = (0..levels.len() as u32).find(fits)?;
-    Some((first, &levels[first as usize..]))
+    let Some(first) = (0..levels.len() as u32).find(fits) else {
+        let last = (levels.len() as u32).saturating_sub(1);
+        let (smallest_width, smallest_height) = ktx2::level_size(width, height, last);
+        bail!(
+            "a compressed texture of the Scene is {width} × {height}, and its smallest mip \
+             level is {smallest_width} × {smallest_height}: the GPU allows at most {max_size} \
+             pixels each way"
+        );
+    };
+    Ok((first, &levels[first as usize..]))
 }
 
 /// Returns the texture at a size that fits in `max_size` in both directions and keeps its
@@ -1382,7 +1382,12 @@ mod tests {
         assert_eq!(ktx2::level_size(16, 8, first), (4, 2));
 
         // A file without the smaller levels has nothing that fits.
-        assert_eq!(levels_that_fit(16, 8, &levels[..2], 4), None);
+        let reason = levels_that_fit(16, 8, &levels[..2], 4).unwrap_err();
+        assert_eq!(
+            reason.to_string(),
+            "a compressed texture of the Scene is 16 × 8, and its smallest mip level is 8 × 4: \
+             the GPU allows at most 4 pixels each way"
+        );
     }
 
     #[test]
