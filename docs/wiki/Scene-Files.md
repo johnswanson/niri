@@ -163,9 +163,15 @@ niri reads the colors of both as sRGB, as it does those of a PNG.
 The KTX2 file must hold one flat picture and must not be supercompressed, with Zstandard or otherwise.
 niri names the fault when it refuses a KTX2 file for any of this.
 
-BC7 is the format of desktop GPUs.
-With Mesa, the integrated graphics of AMD and of Intel draw it, the latter from the Ivy Bridge processors of 2012 on.
-niri asks the GPU when it uploads the Scene.
+BC7 is a format of desktop GPUs.
+niri draws it where the GPU's driver has the OpenGL ES extension `GL_EXT_texture_compression_bptc`, and asks the driver for that when it uploads the Scene.
+
+- On the integrated graphics of AMD with Mesa, BC7 was tested and is drawn.
+- On Intel graphics, BC7 was not tested.
+  Mesa's [list of features](https://docs.mesa3d.org/features.txt) gives the desktop OpenGL extension for BC7, `GL_ARB_texture_compression_bptc`, as done for both of its Intel drivers: `iris`, and `crocus` from what the list calls gen7 on.
+  The list does not have the OpenGL ES extension that niri asks for, so it does not settle whether niri draws BC7 there.
+  Load a Scene with a compressed texture on the machine to find out: niri raises the notice below if it cannot draw it.
+
 On a GPU that cannot draw BC7, niri does not unpack the blocks itself: it shows no Scene, and raises the notice `Failed to draw the Scene "…"`, as [Checking a file](#checking-a-file) describes.
 `niri validate` uses no GPU and cannot warn of this.
 A compressed texture also needs OpenGL ES 3.
