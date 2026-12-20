@@ -26,6 +26,8 @@ uniform vec3 fog_color;
 varying vec4 v_color;
 varying vec2 v_tex_coord;
 #if defined(FOG)
+// On a GPU without highp in fragment shaders, length() can lose a component of this below about
+// 1/128 and overflow above about 128, which gives slightly too little fog or full fog there.
 varying vec3 v_fog;
 #endif
 
