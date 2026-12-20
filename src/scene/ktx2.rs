@@ -64,6 +64,9 @@ pub fn full_level_count(width: u32, height: u32) -> u32 {
     width.max(height).max(1).ilog2() + 1
 }
 
+/// What [`read`] says of bytes that are not a KTX2 file.
+pub const NOT_KTX2: &str = "is not a KTX2 file";
+
 /// Whether the bytes start as a KTX2 file does.
 pub fn is_ktx2(bytes: &[u8]) -> bool {
     bytes.starts_with(&IDENTIFIER)
@@ -77,7 +80,7 @@ pub fn read(bytes: &[u8]) -> Result<Picture<'_>, String> {
     const CUT_SHORT: &str = "is a KTX2 file that is cut short";
 
     if !is_ktx2(bytes) {
-        return Err("is not a KTX2 file".to_owned());
+        return Err(NOT_KTX2.to_owned());
     }
     let u32_at = |offset: usize| -> Result<u32, String> {
         let bytes = bytes.get(offset..offset + 4).ok_or(CUT_SHORT)?;

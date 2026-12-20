@@ -14,7 +14,7 @@ use gltf::texture::WrappingMode;
 use gltf::{Accessor, Gltf, Node, Primitive, Semantic};
 use image::{ImageFormat, ImageReader};
 
-use super::ktx2::{self, BlockFormat};
+use super::ktx2::{self, BlockFormat, NOT_KTX2};
 
 /// A Scene as its file gives it, ready to upload.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -435,7 +435,12 @@ impl Reading<'_> {
             let with_picture = &self.pictures[image];
             let textures = &self.scene.textures;
             let same = with_picture.iter().find(|i| textures[**i].wrap == wrap);
+            // A picture that was read through another texture, which let it be a PNG.
+            let other_kind = with_picture.first().is_some_and(|other| {
+                must_be_ktx2 && matches!(textures[*other].data, TextureData::Rgba8(_))
+            });
             let read = match (same, with_picture.first()) {
+                _ if other_kind => Err(image_error(&self.images[image], NOT_KTX2)),
                 (Some(index), _) => {
                     found = Some(*index);
                     break;
@@ -467,6 +472,16 @@ impl Reading<'_> {
 /// The glTF extension through which a texture names a KTX2 file as its picture.
 const KTX2_EXTENSION: &str = "KHR_texture_basisu";
 
+/// Returns the error for an image of the file that niri cannot use. `reason` follows the name of
+/// the image: "is empty".
+fn image_error(image: &gltf::Image, reason: &str) -> ReadError {
+    let name = match image.name() {
+        Some(name) => format!("image {} ({name:?})", image.index()),
+        None => format!("image {}", image.index()),
+    };
+    invalid(format!("{name} {reason}"))
+}
+
 /// Reads the picture of an image of the file into a texture that wraps as given: a PNG or a
 /// JPEG picture is decoded, and a KTX2 file is taken as it is. With `must_be_ktx2`, any other
 /// picture is refused.
@@ -478,13 +493,7 @@ fn read_texture(
     wrap: [Wrap; 2],
     blob: &[u8],
 ) -> Result<Texture, ReadError> {
-    let fail = |reason: &str| {
-        let name = match image.name() {
-            Some(name) => format!("image {} ({name:?})", image.index()),
-            None => format!("image {}", image.index()),
-        };
-        Err(invalid(format!("{name} {reason}")))
-    };
+    let fail = |reason: &str| Err(image_error(image, reason));
 
     let gltf::image::Source::View { view, .. } = image.source() else {
         return fail("has its data outside the file");
@@ -1483,6 +1492,27 @@ mod tests {
             read(&glb(&json, &bin)),
             Err(ReadError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_png_in_the_extension_is_refused_also_when_another_texture_has_read_it() {
+        let textures = [
+            json!({ "source": 0 }),
+            json!({ "extensions": { "KHR_texture_basisu": { "source": 0 } } }),
+        ];
+        // The first primitive has the first texture, so each order reads the PNG first through
+        // another of the two.
+        for order in [[0, 1], [1, 0]] {
+            let (mut json, bin) = two_textures_of_one_image();
+            json["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+            json["textures"] = json!(order.map(|i| textures[i].clone()));
+
+            let result = read(&glb(&json, &bin));
+            let Err(ReadError::Invalid(reason)) = result else {
+                panic!("expected the file to be refused with the textures in the order {order:?}");
+            };
+            assert_eq!(reason, "image 0 (\"bricks\") is not a KTX2 file");
+        }
     }
 
     /// A KTX2 file of BC7 blocks: 8 × 8 pixels, with the mip levels of 4 × 4 and of 2 × 2
