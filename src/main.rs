@@ -8,9 +8,9 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::{env, mem};
+use std::{env, fs, mem};
 
-use anyhow::bail;
+use anyhow::{bail, Context as _};
 use calloop::EventLoop;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
@@ -22,6 +22,7 @@ use niri::dbus;
 use niri::ipc::client::handle_msg;
 use niri::niri::State;
 use niri::render_helpers::background_image;
+use niri::scene;
 use niri::utils::spawning::{
     run_spawnserver, set_cloexec, store_and_increase_nofile_rlimit, CHILD_DISPLAY, CHILD_ENV,
     REMOVE_ENV_RUST_BACKTRACE, REMOVE_ENV_RUST_LIB_BACKTRACE,
@@ -136,6 +137,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_request,
             } => {
                 handle_msg(msg, json, print_request)?;
+                return Ok(());
+            }
+            Sub::ExampleScene { path } => {
+                fs::write(&path, scene::example::hall())
+                    .with_context(|| format!("error writing {path:?}"))?;
+
+                let viewpoints = scene::example::HALL_VIEWPOINTS.join(", ");
+                println!("Wrote the example Scene to {path:?}.");
+                println!("Its Viewpoints, in order: {viewpoints}.");
                 return Ok(());
             }
             Sub::Panic => cause_panic(),

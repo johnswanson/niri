@@ -55,6 +55,11 @@ pub enum Sub {
         #[arg(short, long)]
         config: Option<PathBuf>,
     },
+    /// Write the example Scene, a hall of columns and colored windows, to a binary glTF file.
+    ExampleScene {
+        /// Path of the file to write, such as `hall.glb`.
+        path: PathBuf,
+    },
     /// Cause a panic to check if the backtraces are good.
     Panic,
     /// Generate shell completions.
