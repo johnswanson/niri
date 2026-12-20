@@ -206,7 +206,7 @@ impl<W: LayoutElement> Drawer<W> {
 
     fn update_background_effect(&mut self) {
         let background_effect = self.background_effect.get_mut();
-        background_effect.update_config(self.options.blur);
+        background_effect.update_config(self.options.blur, self.options.glass);
         background_effect.update_render_elements(
             CornerRadius::default(),
             self.options.drawer.background_effect,
@@ -971,6 +971,7 @@ impl<W: LayoutElement> Drawer<W> {
                 panel_area,
                 scale,
                 self.options.blur,
+                self.options.glass,
                 CornerRadius::default(),
                 effect,
                 // The xray position is that of the effect's rectangle, which starts above the

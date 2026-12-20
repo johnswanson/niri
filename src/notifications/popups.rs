@@ -103,6 +103,7 @@ impl PopupRenderer {
         area: Rectangle<f64, Logical>,
         config: &niri_config::Notifications,
         blur_config: niri_config::Blur,
+        glass_config: niri_config::Glass,
         popups: impl Iterator<Item = &'a Popup>,
         push: &mut dyn FnMut(PopupRenderElement),
     ) {
@@ -182,6 +183,7 @@ impl PopupRenderer {
                 Rectangle::new(location, size),
                 scale,
                 blur_config,
+                glass_config,
                 CornerRadius::default(),
                 config.background_effect,
                 XrayPos::default().offset(location),

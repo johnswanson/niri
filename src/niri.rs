@@ -5258,6 +5258,7 @@ impl Niri {
                 mon.working_area(),
                 &config.notifications,
                 config.blur,
+                config.glass,
                 self.notifications.core.popups(),
                 &mut |elem| push(elem.into()),
             );

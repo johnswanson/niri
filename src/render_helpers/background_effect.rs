@@ -27,6 +27,7 @@ pub struct BackgroundEffect {
     // FIXME: would be good to remove this duplication of radius.
     corner_radius: CornerRadius,
     blur_config: niri_config::Blur,
+    glass_config: niri_config::Glass,
     options: Options,
 }
 
@@ -36,6 +37,7 @@ pub struct Options {
     pub xray: bool,
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+    pub glass: bool,
 }
 
 impl Options {
@@ -88,6 +90,7 @@ impl BackgroundEffect {
             damage: ExtraDamage::new(),
             corner_radius: CornerRadius::default(),
             blur_config: niri_config::Blur::default(),
+            glass_config: niri_config::Glass::default(),
             options: Options::default(),
         }
     }
@@ -98,12 +101,13 @@ impl BackgroundEffect {
         self.nonxray.damage();
     }
 
-    pub fn update_config(&mut self, config: niri_config::Blur) {
-        if self.blur_config == config {
+    pub fn update_config(&mut self, config: niri_config::Blur, glass: niri_config::Glass) {
+        if self.blur_config == config && self.glass_config == glass {
             return;
         }
 
         self.blur_config = config;
+        self.glass_config = glass;
         self.damage.damage_all();
         self.nonxray.damage();
     }
@@ -121,11 +125,17 @@ impl BackgroundEffect {
             effect.blur == Some(true)
         };
 
+        // Glass is built on blur, so it turns blur on. It is drawn only with `xray true` for now;
+        // without, it falls back to plain blur.
+        let blur = blur || effect.glass == Some(true);
+        let glass = effect.glass == Some(true) && effect.xray == Some(true);
+
         let mut options = Options {
             blur,
             xray: effect.xray == Some(true),
             noise: effect.noise,
             saturation: effect.saturation,
+            glass,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -167,9 +177,11 @@ impl BackgroundEffect {
 
         let damage = self.damage.render(params.geometry);
 
+        let glass = self.options.glass.then_some(self.glass_config);
+
         // Use noise/saturation from options, falling back to blur defaults if blurred, and
         // to no effect if not blurred.
-        let blur = self.options.blur && !self.blur_config.off;
+        let blur = (self.options.blur && !self.blur_config.off) || glass.is_some();
         let blur_options = blur.then_some(BlurOptions::from(self.blur_config));
         let noise = if blur { self.blur_config.noise } else { 0. };
         let noise = self.options.noise.unwrap_or(noise) as f32;
@@ -193,6 +205,7 @@ impl BackgroundEffect {
                 blur,
                 noise,
                 saturation,
+                glass,
                 &mut |elem| push(elem.into()),
             );
         } else {
@@ -288,6 +301,7 @@ pub fn render_for_tile(
     surface_off: Point<f64, Logical>,
     surface_anim_scale: Scale<f64>,
     blur_config: niri_config::Blur,
+    glass_config: niri_config::Glass,
     radius: CornerRadius,
     effect: niri_config::BackgroundEffect,
     should_block_out: bool,
@@ -301,7 +315,7 @@ pub fn render_for_tile(
         let blur_region = get_cached_blur_region(states);
         let has_blur_region = blur_region.as_ref().is_some_and(|r| !r.is_empty());
 
-        background_effect.update_config(blur_config);
+        background_effect.update_config(blur_config, glass_config);
         background_effect.update_render_elements(radius, effect, has_blur_region);
 
         if !background_effect.is_visible() {
@@ -339,12 +353,13 @@ pub fn render_for_panel(
     geometry: Rectangle<f64, Logical>,
     scale: f64,
     blur_config: niri_config::Blur,
+    glass_config: niri_config::Glass,
     radius: CornerRadius,
     effect: niri_config::BackgroundEffect,
     xray_pos: XrayPos,
     push: &mut dyn FnMut(BackgroundEffectElement),
 ) {
-    background_effect.update_config(blur_config);
+    background_effect.update_config(blur_config, glass_config);
     background_effect.update_render_elements(radius, effect, false);
 
     // This corner radius is reset to the one given above in render().

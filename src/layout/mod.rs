@@ -144,8 +144,8 @@ pub trait LayoutElement {
     fn id(&self) -> &Self::Id;
 
     /// Updates the config for the element.
-    fn update_config(&mut self, blur_config: niri_config::Blur) {
-        let _ = blur_config;
+    fn update_config(&mut self, blur_config: niri_config::Blur, glass_config: niri_config::Glass) {
+        let _ = (blur_config, glass_config);
     }
 
     /// Visual size of the element.
@@ -422,6 +422,7 @@ pub struct Options {
     pub gestures: niri_config::Gestures,
     pub overview: niri_config::Overview,
     pub blur: niri_config::Blur,
+    pub glass: niri_config::Glass,
     pub drawer: niri_config::Drawer,
     /// Background images for workspaces, by workspace position.
     pub background_images: Vec<Rc<BackgroundImage>>,
@@ -760,6 +761,7 @@ impl Options {
             gestures: config.gestures,
             overview: config.overview,
             blur: config.blur,
+            glass: config.glass,
             drawer: config.drawer,
             background_images: Vec::new(),
             workspace_background_images: Vec::new(),

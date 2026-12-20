@@ -16,6 +16,7 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, T
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::render_helpers::background_effect::RenderParams;
 use crate::render_helpers::effect_buffer::EffectBuffer;
+use crate::render_helpers::glass::GlassDraw;
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
 use crate::render_helpers::{RenderCtx, RenderTarget};
@@ -81,6 +82,9 @@ pub struct XrayElement {
     saturation: f32,
     bg_color: Color32F,
     program: Option<GlesTexProgram>,
+    glass: Option<niri_config::Glass>,
+    /// Length of a logical pixel of the surface in the units of `clip_geo_size`, for glass.
+    glass_unit: f32,
 }
 
 impl Xray {
@@ -101,6 +105,7 @@ impl Xray {
         blur: bool,
         noise: f32,
         saturation: f32,
+        glass: Option<niri_config::Glass>,
         push: &mut dyn FnMut(XrayElement),
     ) {
         let program = Shaders::get(ctx.renderer).postprocess_and_clip.clone();
@@ -201,6 +206,8 @@ impl Xray {
                     saturation,
                     bg_color: *bg_color,
                     program: program.clone(),
+                    glass,
+                    glass_unit: 1.,
                 };
                 push(elem);
             }
@@ -251,6 +258,8 @@ impl Xray {
                 saturation,
                 bg_color: self.backdrop_color,
                 program: program.clone(),
+                glass,
+                glass_unit: zoom as f32,
             };
             push(elem);
         }
@@ -337,6 +346,28 @@ impl RenderElement<GlesRenderer> for XrayElement {
         } else {
             damage
         };
+
+        if let Some(glass) = self.glass {
+            let sharp = match buffer.render(frame, false) {
+                Ok(x) => x,
+                Err(err) => {
+                    warn!("error rendering effect buffer: {err:?}");
+                    return Ok(());
+                }
+            };
+            let draw = GlassDraw {
+                glass,
+                unit: self.glass_unit,
+                input_to_geo: self.input_to_clip_geo,
+                geo_size: self.clip_geo_size,
+                corner_radius: self.corner_radius,
+                scale: self.scale,
+                noise: self.noise,
+                saturation: self.saturation,
+                bg_color: self.bg_color,
+            };
+            return draw.draw(frame, sharp, texture, src, dst, damage);
+        }
 
         let uniforms = self.program.is_some().then(|| self.compute_uniforms());
         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);

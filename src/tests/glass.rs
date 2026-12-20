@@ -1,0 +1,98 @@
+//! Glass over the wallpaper, in xray mode.
+
+use niri_config::{BackgroundEffectRule, Color, Config, FloatOrInt, Glass};
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+use super::client::LayerConfigureProps;
+use super::scene::{assert_color, at, base_config, set_up, BLUE, RED};
+use super::scene_effects::{open_window, with_effect};
+use super::screen::{render_output, Screen};
+use super::*;
+
+// The window that `open_window` opens spans x from 16 to 216 and y from 16 to 184. Behind it the
+// wallpaper is red left of x = 116, blue from there to x = 230, and red from x = 230 on.
+
+/// In the middle of the window, on the blue side of the split at x = 116.
+const MIDDLE: (usize, usize) = (122, 100);
+/// Two pixels inside the right edge of the window, 16 pixels left of the red beyond the edge.
+const INSIDE_RIGHT_EDGE: (usize, usize) = (213, 100);
+
+/// An xray effect with no noise and no saturation, so that colors stay exact. With `glass` it is
+/// glass, which turns blur on; without, it is plain blur, the control.
+fn effect(glass: bool) -> BackgroundEffectRule {
+    BackgroundEffectRule {
+        xray: Some(true),
+        blur: (!glass).then_some(true),
+        glass: glass.then_some(true),
+        noise: Some(FloatOrInt(0.)),
+        saturation: Some(FloatOrInt(1.)),
+    }
+}
+
+fn config(glass: Glass, effect: BackgroundEffectRule) -> Config {
+    let mut config = with_effect(base_config(), Some(effect));
+    config.layout.background_color = Color::from_rgba8_unpremul(0, 0, 255, 255);
+    config.glass = glass;
+    config
+}
+
+/// Opens a red background layer surface of the given width along the given edge.
+fn red_stripe(f: &mut Fixture, edge: Anchor, width: u16) {
+    let id = f.add_client();
+    let layer = f.client(id).create_layer(None, Layer::Background, "");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(edge | Anchor::Top | Anchor::Bottom),
+        size: Some((u32::from(width), 0)),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer_of_color([255, 0, 0]);
+    layer.set_size(width, 200);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+}
+
+/// Sets up the wallpaper and the window on a 400 × 200 output.
+fn set_up_window(config: Config) -> Fixture {
+    let mut f = set_up(config, (400, 200));
+    red_stripe(&mut f, Anchor::Left, 116);
+    red_stripe(&mut f, Anchor::Right, 170);
+    open_window(&mut f);
+    f
+}
+
+fn render(glass: Glass, effect: BackgroundEffectRule) -> Screen {
+    let mut f = set_up_window(config(glass, effect));
+    render_output(&mut f, 1)
+}
+
+#[test]
+fn clear_glass_bends_the_wallpaper_beyond_the_edge_in_and_leaves_the_middle_sharp() {
+    let clear = Glass {
+        frost: 0.,
+        ..Default::default()
+    };
+
+    // Plain blur, the control, shows the blurred blue at both points.
+    let blurred = render(clear, effect(false));
+    let [r, _, b, _] = at(&blurred, INSIDE_RIGHT_EDGE);
+    assert!(b > 150 && r < 100, "{:?}", at(&blurred, INSIDE_RIGHT_EDGE));
+    let [r, _, _, _] = at(&blurred, MIDDLE);
+    assert!(r > 40, "blur mixes in the red at x < 116");
+
+    let glass = render(clear, effect(true));
+    // Near the edge the window shows the red from beyond the edge.
+    let [r, _, b, _] = at(&glass, INSIDE_RIGHT_EDGE);
+    assert!(r > 200 && b < 100, "{:?}", at(&glass, INSIDE_RIGHT_EDGE));
+    // The middle shows the sharp blue, tinted toward white by the default 0.08.
+    assert_color(at(&glass, MIDDLE), [20, 20, 255, 255]);
+
+    // Beside the window the wallpaper is as it is.
+    assert_eq!(at(&glass, (300, 100)), RED);
+    assert_eq!(at(&glass, (223, 190)), BLUE);
+}

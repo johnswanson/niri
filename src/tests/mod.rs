@@ -17,6 +17,7 @@ mod drawer_switches;
 mod drawer_urgent_line;
 mod floating;
 mod fullscreen;
+mod glass;
 mod ipc;
 mod layer_shell;
 mod notifications;

@@ -45,6 +45,9 @@ pub struct MappedLayer {
     /// The blur config, passed for background effect rendering.
     blur_config: niri_config::Blur,
 
+    /// The glass config, passed for background effect rendering.
+    glass_config: niri_config::Glass,
+
     /// The view size for the layer surface's output.
     view_size: Size<f64, Logical>,
 
@@ -89,6 +92,7 @@ impl MappedLayer {
             scale,
             shadow: Shadow::new(shadow_config),
             blur_config: config.blur,
+            glass_config: config.glass,
             clock,
         }
     }
@@ -101,6 +105,7 @@ impl MappedLayer {
         self.shadow.update_config(shadow_config);
 
         self.blur_config = config.blur;
+        self.glass_config = config.glass;
     }
 
     pub fn update_shaders(&mut self) {
@@ -251,6 +256,7 @@ impl MappedLayer {
             surface_off,
             surface_anim_scale,
             self.blur_config,
+            self.glass_config,
             radius,
             self.rules.background_effect,
             should_block_out,
@@ -324,6 +330,7 @@ impl MappedLayer {
                 surface_off,
                 surface_anim_scale,
                 self.blur_config,
+                self.glass_config,
                 popup_rules.geometry_corner_radius.unwrap_or_default(),
                 effect,
                 false,
