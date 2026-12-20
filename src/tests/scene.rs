@@ -786,6 +786,111 @@ fn viewpoint_name_that_the_scene_does_not_contain_hides_the_scene() {
     assert_color(middle(&mut f, 1), RED);
 }
 
+/// The config of `config_with_viewpoints` in which the named workspace `b` has `own` as its own
+/// Viewpoint.
+fn config_with_own_viewpoint(viewpoints: &[&str], own: &str) -> Config {
+    let mut config = config_with_viewpoints(viewpoints);
+    let b = config.workspaces.last_mut().unwrap();
+    assert_eq!(b.name.0, "b");
+    b.viewpoint = Some(own.to_owned());
+    config
+}
+
+fn set_up_with_own_viewpoint(viewpoints: &[&str], own: &str) -> Fixture {
+    let mut f = set_up(config_with_own_viewpoint(viewpoints, own), (400, 200));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    f
+}
+
+/// Switches the active output to the workspace named `name` and returns its position.
+fn switch_to_workspace_named(f: &mut Fixture, name: &str) -> usize {
+    let layout = &mut f.niri().layout;
+    let (_, idx, _) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.name().is_some_and(|n| n == name))
+        .unwrap();
+    layout.switch_workspace(idx, true);
+    f.niri_complete_animations();
+    idx
+}
+
+#[test]
+fn named_workspace_looks_from_its_own_viewpoint_at_any_position() {
+    let mut f = set_up_with_own_viewpoint(&["red", "blue"], "green");
+
+    let idx = switch_to_workspace_named(&mut f, "b");
+    assert_color(middle(&mut f, 1), GREEN);
+
+    // The workspace moves to another position and keeps its Viewpoint. The workspace that
+    // takes its place looks from the Viewpoint of the position.
+    let layout = &mut f.niri().layout;
+    if idx == 0 {
+        layout.move_workspace_down();
+    } else {
+        layout.move_workspace_up();
+    }
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), GREEN);
+
+    f.niri().layout.switch_workspace(idx, true);
+    f.niri_complete_animations();
+    let of_position = [RED, BLUE][idx % 2];
+    assert_color(middle(&mut f, 1), of_position);
+}
+
+#[test]
+fn named_workspace_takes_its_own_viewpoint_to_another_output() {
+    let mut f = set_up_with_own_viewpoint(&["red", "blue"], "green");
+    f.add_output(2, (400, 200));
+    let first = f.niri_output(1);
+    let second = f.niri_output(2);
+    f.niri().layout.focus_output(&first);
+    assert_color(middle(&mut f, 2), RED);
+
+    switch_to_workspace_named(&mut f, "b");
+    f.niri().layout.move_workspace_to_output(&second);
+    f.niri_complete_animations();
+
+    assert_color(middle(&mut f, 2), GREEN);
+}
+
+#[test]
+fn own_viewpoint_name_that_the_scene_does_not_contain_hides_the_scene() {
+    let mut f = set_up_with_own_viewpoint(&["red", "blue"], "crypt");
+
+    // The Scene is hidden also on a workspace that is not next to the one with the name.
+    for idx in 0..3 {
+        f.niri().layout.switch_workspace(idx, true);
+        f.niri_complete_animations();
+        assert_color(middle(&mut f, 1), GRAY);
+    }
+
+    // With a name that the Scene contains, the Scene is shown.
+    let config = config_with_own_viewpoint(&["red", "blue"], "green");
+    f.niri_state().reload_config(Ok(config));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    switch_to_workspace_named(&mut f, "b");
+    assert_color(middle(&mut f, 1), GREEN);
+}
+
+#[test]
+fn config_reload_applies_a_changed_own_viewpoint() {
+    let mut f = set_up_with_own_viewpoint(&["red", "red"], "green");
+    switch_to_workspace_named(&mut f, "b");
+    assert_color(middle(&mut f, 1), GREEN);
+
+    let config = config_with_own_viewpoint(&["red", "red"], "blue");
+    f.niri_state().reload_config(Ok(config));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    assert_color(middle(&mut f, 1), BLUE);
+
+    // Without its own Viewpoint the workspace takes that of its position.
+    f.niri_state()
+        .reload_config(Ok(config_with_viewpoints(&["red", "red"])));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(three_walls())));
+    assert_color(middle(&mut f, 1), RED);
+}
+
 #[test]
 fn config_reload_applies_a_changed_list_without_reading_the_file_again() {
     let dir = TempDir::new("scene-reload-viewpoints");
