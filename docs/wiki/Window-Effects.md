@@ -87,7 +87,6 @@ Glass draws blur behind a surface and, inside the surface's rounded rectangle, m
 - a tint mixes the result slightly toward white.
 
 Turn it on with `glass true` in a `background-effect {}` block.
-For now, glass needs `xray true` as well: a surface with `glass true` and without `xray true` gets plain blur.
 
 ```kdl
 window-rule {
@@ -95,10 +94,15 @@ window-rule {
 
     background-effect {
         glass true
-        xray true
     }
 }
 ```
+
+Unlike the other effects, glass defaults to non-xray when `xray` is unset.
+Xray sees neither the [Scene](./Configuration:-Miscellaneous.md#scene) nor the images of [`workspace-backgrounds`](./Configuration:-Miscellaneous.md#workspace-backgrounds), so xray glass over either would bend a flat color.
+Non-xray glass bends what is really behind the surface, including what lies just outside it, and it clamps at the edge of the output.
+It costs what non-xray blur costs, and it has the same [known limitations](#non-xray-effects-experimental).
+Set `xray true` to get the cheaper xray glass over a plain wallpaper.
 
 `glass true` turns blur on for the surface, so you do not need `blur true` too.
 A later rule with `glass false` turns glass off again.

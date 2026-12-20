@@ -126,11 +126,10 @@ impl BackgroundEffect {
             effect.blur == Some(true)
         };
 
-        // Glass is built on blur, so it turns blur on. It is drawn only with `xray true` for now;
-        // without, or with `glass { off }`, it falls back to plain blur.
+        // Glass is built on blur, so it turns blur on. With `glass { off }` it falls back to
+        // plain blur.
         let blur = blur || effect.glass == Some(true);
-        let glass =
-            effect.glass == Some(true) && !self.glass_config.off && effect.xray == Some(true);
+        let glass = effect.glass == Some(true) && !self.glass_config.off;
 
         let mut options = Options {
             blur,
@@ -142,8 +141,9 @@ impl BackgroundEffect {
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
-        // since it's cheaper.
-        if options.is_visible() && effect.xray.is_none() {
+        // since it's cheaper. Glass keeps non-xray, because xray shows neither the Scene nor
+        // Positional backgrounds, and glass would bend a flat color.
+        if options.is_visible() && effect.xray.is_none() && !glass {
             options.xray = true;
         }
 
@@ -218,7 +218,7 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation);
+                .render(ns, params, blur_options, noise, saturation, glass);
             push(elem.into());
         }
     }

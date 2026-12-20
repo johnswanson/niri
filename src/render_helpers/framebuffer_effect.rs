@@ -9,7 +9,7 @@ use smithay::backend::renderer::gles::{
     ffi, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
 };
 use smithay::backend::renderer::utils::CommitCounter;
-use smithay::backend::renderer::{Frame as _, FrameContext, Offscreen, Texture as _};
+use smithay::backend::renderer::{Color32F, Frame as _, FrameContext, Offscreen, Texture as _};
 use smithay::gpu_span_location;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
@@ -17,6 +17,7 @@ use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::render_helpers::background_effect::RenderParams;
 use crate::render_helpers::blur::{Blur, BlurOptions};
+use crate::render_helpers::glass::{self, GlassDraw};
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
 use crate::utils::region::TransformedRegion;
@@ -39,6 +40,7 @@ pub struct FramebufferEffectElement {
     blur_options: Option<BlurOptions>,
     noise: f32,
     saturation: f32,
+    glass: Option<niri_config::Glass>,
 }
 
 #[derive(Debug)]
@@ -69,10 +71,18 @@ impl FramebufferEffect {
         blur_options: Option<BlurOptions>,
         noise: f32,
         saturation: f32,
+        glass: Option<niri_config::Glass>,
     ) -> FramebufferEffectElement {
         let (clip_geo, corner_radius) = params
             .clip
             .unwrap_or((params.geometry, CornerRadius::default()));
+
+        // Glass bends in what lies up to the refraction distance outside the surface, so the
+        // element, and with it the capture and the damage, grows by that margin.
+        let geometry = match glass {
+            Some(glass) => glass::with_margin(params.geometry, glass),
+            None => params.geometry,
+        };
 
         let mut id = self.id.clone();
         if let Some(ns) = ns {
@@ -82,7 +92,7 @@ impl FramebufferEffect {
         FramebufferEffectElement {
             id,
             commit: self.commit,
-            geometry: params.geometry,
+            geometry,
             clip_geo,
             corner_radius,
             subregion: params.subregion,
@@ -90,6 +100,7 @@ impl FramebufferEffect {
             blur_options,
             noise,
             saturation,
+            glass,
         }
     }
 }
@@ -100,6 +111,22 @@ impl FramebufferEffectElement {
         crop: Rectangle<f64, Logical>,
         transform: Transform,
     ) -> [Uniform<'static>; 7] {
+        let input_to_clip_geo = self.input_to_clip_geo(crop, transform);
+        let clip_geo_size = (self.clip_geo.size.w as f32, self.clip_geo.size.h as f32);
+
+        [
+            Uniform::new("niri_scale", self.scale),
+            Uniform::new("geo_size", clip_geo_size),
+            Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
+            mat3_uniform("input_to_geo", input_to_clip_geo),
+            Uniform::new("noise", self.noise),
+            Uniform::new("saturation", self.saturation),
+            Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+        ]
+    }
+
+    /// Maps texture coordinates, 0 to 1 over `crop`, to the clip geometry, 0 to 1.
+    fn input_to_clip_geo(&self, crop: Rectangle<f64, Logical>, transform: Transform) -> Mat3 {
         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
         let offset = Vec2::new(offset.x as f32, offset.y as f32);
         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
@@ -113,19 +140,7 @@ impl FramebufferEffectElement {
         let transform_mat = Mat3::from_translation(Vec2::new(0.5, 0.5))
             * transform.matrix()
             * Mat3::from_translation(Vec2::new(-0.5, -0.5));
-        let input_to_clip_geo = input_to_clip_geo * transform_mat;
-
-        let clip_geo_size = (self.clip_geo.size.w as f32, self.clip_geo.size.h as f32);
-
-        [
-            Uniform::new("niri_scale", self.scale),
-            Uniform::new("geo_size", clip_geo_size),
-            Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
-            mat3_uniform("input_to_geo", input_to_clip_geo),
-            Uniform::new("noise", self.noise),
-            Uniform::new("saturation", self.saturation),
-            Uniform::new("bg_color", [0f32, 0., 0., 0.]),
-        ]
+        input_to_clip_geo * transform_mat
     }
 }
 
@@ -397,6 +412,34 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             src_loc + clamp_offset.to_f64().upscale(dst_to_src).to_logical(1.),
             clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
         );
+
+        // The glass draw maps the textures to the destination untransformed, so on a transformed
+        // output glass falls back to plain blur.
+        let transform = frame.transformation();
+        if let (Some(glass), Some(sharp), Transform::Normal) =
+            (self.glass, &inner.framebuffer, transform)
+        {
+            let draw = GlassDraw {
+                glass,
+                unit: 1.,
+                input_to_geo: self.input_to_clip_geo(crop, transform),
+                geo_size: Vec2::new(self.clip_geo.size.w as f32, self.clip_geo.size.h as f32),
+                corner_radius: self.corner_radius,
+                scale: self.scale,
+                noise: self.noise,
+                saturation: self.saturation,
+                bg_color: Color32F::TRANSPARENT,
+            };
+            let src = Rectangle::from_size(texture.size().to_f64());
+            return draw.draw(
+                frame,
+                sharp.clone(),
+                texture.clone(),
+                src,
+                clamped_dst,
+                damage,
+            );
+        }
 
         let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
         let uniforms = program
