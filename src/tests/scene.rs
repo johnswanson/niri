@@ -744,6 +744,34 @@ fn the_view_travels_between_viewpoints_during_a_workspace_switch() {
 }
 
 #[test]
+fn the_view_travels_and_asks_for_frames_after_a_workspace_moved() {
+    let mut f = set_up_with_viewpoints(&["red", "blue"]);
+    let output = f.niri_output(1);
+    assert_color(middle(&mut f, 1), RED);
+
+    // The active workspace moves to the second position, with no switch.
+    let niri = f.niri();
+    set_time(niri, Duration::ZERO);
+    niri.layout.move_workspace_down();
+    assert_color(middle(&mut f, 1), RED);
+
+    let niri = f.niri();
+    set_time(niri, Duration::from_millis(500));
+    niri.advance_animations();
+    assert_color(middle(&mut f, 1), GREEN);
+    assert!(f.niri().is_scene_view_travelling(&output));
+
+    // Without a Scene the travel shows nothing, and needs no frame.
+    let scene = f.niri().scene.take();
+    assert!(!f.niri().is_scene_view_travelling(&output));
+    f.niri().scene = scene;
+
+    f.niri_complete_animations();
+    assert_color(middle(&mut f, 1), BLUE);
+    assert!(!f.niri().is_scene_view_travelling(&output));
+}
+
+#[test]
 fn a_switch_across_two_workspaces_passes_the_viewpoint_in_between() {
     let mut f = set_up_with_viewpoints(&["red", "blue", "green"]);
     assert_color(middle(&mut f, 1), RED);

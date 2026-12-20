@@ -4962,6 +4962,16 @@ impl Niri {
         self.scene_loader.is_loading()
     }
 
+    /// Whether the view of the Scene on the output is travelling after a workspace changed its
+    /// position without a switch, so that the output needs a frame.
+    pub fn is_scene_view_travelling(&self, output: &Output) -> bool {
+        self.scene.is_some()
+            && self
+                .layout
+                .monitor_for_output(output)
+                .is_some_and(|mon| mon.is_camera_travelling())
+    }
+
     pub fn advance_animations(&mut self) {
         let _span = tracy_client::span!("Niri::advance_animations");
 
@@ -5724,6 +5734,7 @@ impl Niri {
 
         let mut res = RenderResult::Skipped;
         if monitors_active {
+            let scene_view_travelling = self.is_scene_view_travelling(output);
             let state = self.output_state.get_mut(output).unwrap();
             state.unfinished_animations_remain = self.layout.are_animations_ongoing(Some(output));
             state.unfinished_animations_remain |=
@@ -5733,6 +5744,7 @@ impl Niri {
             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= state.screen_transition.is_some();
             state.unfinished_animations_remain |= self.scene_fade.is_some();
+            state.unfinished_animations_remain |= scene_view_travelling;
 
             // Also keep redrawing if the current cursor is animated.
             state.unfinished_animations_remain |= self

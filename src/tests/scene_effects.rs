@@ -7,9 +7,9 @@ use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
 
 use super::client::ClientId;
 use super::scene::{
-    assert_color, base_config, config_with_linear_fade, dispatch_until, half_way, rectangle,
-    reload_without_waiting, scene, set_time, set_up, set_up_without_waiting, Pipe, BLACK, GRAY,
-    RED,
+    assert_color, base_config, config_with_linear_fade, config_with_viewpoints, dispatch_until,
+    half_way, rectangle, reload_without_waiting, scene, set_time, set_up, set_up_without_waiting,
+    three_walls, Pipe, BLACK, BLUE, GRAY, RED,
 };
 use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
@@ -21,6 +21,8 @@ use crate::scene::render::LoadedScene;
 // The wall colors below, as they appear on screen. Linear 0.5 is 188 in sRGB.
 const PURPLE: [u8; 4] = [188, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 188, 0, 255];
+/// The green wall of the three walls.
+const GREEN_WALL: [u8; 4] = [0, 255, 0, 255];
 
 /// A point within the window that [`open_window`] opens, far from its edges.
 const INSIDE: (usize, usize) = (116, 100);
@@ -265,4 +267,69 @@ fn xray_shows_the_workspace_background_color_while_the_scene_fades_in() {
         let screen = assert_fresh(&mut f, &mut tracked);
         assert_color(at(&screen, INSIDE), GRAY);
     }
+}
+
+#[test]
+fn blur_follows_the_scene_while_the_view_travels_after_a_workspace_moved() {
+    // Without saturation the window shows the Scene in gray, so its color tells the effect from
+    // the Scene itself.
+    let effect = BackgroundEffectRule {
+        saturation: Some(FloatOrInt(0.)),
+        ..blur_without_xray()
+    };
+    let config = with_effect(config_with_viewpoints(&["red", "blue"]), Some(effect));
+    let mut f = set_up(config, (400, 200));
+    show(&mut f, three_walls());
+    open_window(&mut f);
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+
+    let is_gray = |[r, g, b, a]: [u8; 4]| r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && a == 255;
+    let camera_place = |f: &mut Fixture| {
+        let output = f.niri_output(1);
+        let mon = f.niri().layout.monitor_for_output(&output).unwrap();
+        mon.camera_place()
+    };
+
+    assert_eq!(camera_place(&mut f), 0.);
+    let red = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&red, BESIDE), RED);
+    let behind_red = at(&red, INSIDE);
+    assert!(is_gray(behind_red), "{behind_red:?}");
+
+    // The active workspace moves to the second position. Its window stays on screen, and the
+    // view starts where it was.
+    set_time(f.niri(), Duration::ZERO);
+    f.niri().layout.move_workspace_down();
+    let active_idx = f
+        .niri()
+        .layout
+        .active_monitor_ref()
+        .unwrap()
+        .active_workspace_idx();
+    assert_eq!(active_idx, 1);
+    assert_eq!(camera_place(&mut f), 0.);
+    let start = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&start, BESIDE), RED);
+    assert_color(at(&start, INSIDE), behind_red);
+
+    // Halfway, the view is in front of the green wall.
+    set_time(f.niri(), Duration::from_millis(500));
+    f.niri().advance_animations();
+    let green = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&green, BESIDE), GREEN_WALL);
+    let behind_green = at(&green, INSIDE);
+    assert!(is_gray(behind_green), "{behind_green:?}");
+    assert_ne!(behind_green, behind_red);
+
+    // Further on, the blue wall has come into the view from the right.
+    set_time(f.niri(), Duration::from_millis(960));
+    f.niri().advance_animations();
+    assert_fresh(&mut f, &mut tracked);
+
+    f.niri_complete_animations();
+    let blue = assert_fresh(&mut f, &mut tracked);
+    assert_color(at(&blue, BESIDE), BLUE);
+    let behind_blue = at(&blue, INSIDE);
+    assert!(is_gray(behind_blue), "{behind_blue:?}");
+    assert_ne!(behind_blue, behind_green);
 }
