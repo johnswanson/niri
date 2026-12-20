@@ -18,3 +18,11 @@ _Avoid_: Notification drawer
 **Positional background**:
 The background image that belongs to a workspace's position on its output, not to the workspace. A workspace that moves to another position takes the background of that position. A named workspace may set its own image in place of it.
 _Avoid_: Workspace wallpaper
+
+**Scene**:
+The single 3D world that every output shows behind its workspaces in place of **Positional backgrounds**. Either the Scene or the images are shown, never both.
+_Avoid_: World, mesh, 3D wallpaper
+
+**Viewpoint**:
+A place in the **Scene** from which an output looks at it. Like a **Positional background**, a Viewpoint belongs to a workspace's position on its output, and a named workspace may set its own. Changing workspace moves the view from one Viewpoint to another.
+_Avoid_: Camera, location, pose

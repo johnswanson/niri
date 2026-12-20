@@ -1,0 +1,175 @@
+# The Scene: a 3D world behind the workspaces
+
+Terms in bold are defined in `GLOSSARY.md`. Two decisions have records in `docs/adr/`: 0002 (a background belongs to a position) and 0003 (the Scene is rendered inside the compositor). This spec builds on `docs/specs/0001-backgrounds-drawer-notifications.md`.
+
+This spec covers stage one: the **Scene** as a background. Stage two, in which windows are drawn inside the Scene during a workspace switch, has its own design session after stage one runs.
+
+## Problem Statement
+
+**Positional backgrounds** tell me which workspace I am on, but each one is a separate flat picture. Nothing connects one workspace to the next, so a switch does not feel like going anywhere, and I have no sense of where a workspace is in relation to the others.
+
+## Solution
+
+niri can show a **Scene** behind the workspaces in place of Positional backgrounds: one 3D world, loaded from a file and shown on every output. Each workspace position has a **Viewpoint** in the Scene. A workspace switch moves the view from one Viewpoint to the next, in step with the switch animation and with a touchpad gesture, so that changing workspace reads as moving through a place.
+
+niri ships a generator for an example Scene, a hall of columns and colored windows with six Viewpoints, so that the feature can be tried without an authored file.
+
+## User Stories
+
+### Showing a Scene
+
+1. As a niri user, I want to name a Scene file in my config, so that every output shows a 3D world behind its workspaces.
+2. As a niri user, I want the Scene to replace the Positional background images on every output, so that the two never fight for the same space.
+3. As a niri user, I want one Scene shared by all my outputs, so that the file is loaded once and two monitors look into the same world.
+4. As a niri user, I want niri without a Scene in its config to behave exactly as it does today, so that the feature costs me nothing when I do not use it.
+5. As a niri user, I want to darken the Scene by an amount I set, so that a bright or busy Scene does not hurt the legibility of my windows.
+6. As a niri user, I want the Scene drawn with smooth edges, so that fine geometry does not shimmer when the view moves.
+7. As a niri user, I want the Scene to keep its proportions on any output shape, so that an ultrawide monitor shows more of the world and not a stretched one.
+8. As a niri user, I want a background layer-shell client to draw above the Scene, as it does above a Positional background today, so that the stacking rules do not change.
+
+### Viewpoints
+
+9. As a niri user, I want to list Viewpoint names in order in my config, so that position 1 on each output looks from the first, position 2 from the second, and so on.
+10. As a niri user, I want positions past the end of the list to start again from the first Viewpoint, so that every workspace has one however many I open.
+11. As a niri user, I want a named workspace to set its own Viewpoint, so that the view follows that workspace wherever it moves.
+12. As a niri user, I want a workspace that moves to another position to take the Viewpoint of that position, so that Viewpoints follow the same rule as Positional backgrounds.
+13. As a niri user, I want the view to travel to the new Viewpoint when a workspace's position changes without a switch, so that the change reads as motion and not as a cut.
+
+### Moving through the Scene
+
+14. As a niri user, I want a workspace switch to move the view from the old Viewpoint to the new one, so that a switch feels like moving through a place.
+15. As a niri user, I want the view to follow a touchpad workspace gesture finger for finger, so that a half-finished swipe leaves me halfway along the route.
+16. As a niri user, I want a switch across several workspaces to pass through each Viewpoint in between, so that the route through the Scene matches the order of my workspaces.
+17. As a niri user, I want the route between Viewpoints to be a smooth curve, so that the view does not turn sharply at each one.
+18. As a niri user, I want the view to move with the same timing as the workspace switch, with no settings of its own, so that the view and the windows never fall out of step.
+19. As a niri user, I want the Scene to stay fixed to the screen while the windows slide over it, so that the Scene reads as the world and the windows as things in front of it.
+20. As a niri user, I want the Scene to be completely still when no switch is in progress, so that it costs no GPU time and no battery at rest.
+21. As a niri user, I want the view to stay still when I scroll between columns, so that ordinary work does not redraw the Scene.
+
+### The overview
+
+22. As a niri user, I want the Scene to fill the whole output behind the workspace miniatures in the overview, so that the overview looks like panes floating in the world.
+23. As a niri user, I want the overview to show the Scene from the Viewpoint of the active workspace, so that opening the overview does not move me.
+24. As a niri user, I want each miniature to carry a faint tint, so that I can see where a workspace's bounds are over the Scene.
+25. As a niri user, I want the view to move as I change workspace inside the overview, so that the overview and the normal view behave alike.
+
+### Window effects
+
+26. As a niri user, I want a window with background blur and `xray false` to show the blurred Scene, so that blur works over a Scene as it does over a Positional background.
+27. As a niri user, I want the xray effect to show the workspace background color, as it does over a Positional background, so that the two kinds of background follow one rule.
+
+### Loading and failure
+
+28. As a niri user, I want niri to start at once and show my Positional backgrounds while the Scene loads, so that a large file never delays my session.
+29. As a niri user, I want the Scene to fade in when it is ready, so that its arrival is not a flash.
+30. As a niri user, I want niri to keep my Positional backgrounds and show a notice that names the file when the Scene cannot be loaded, so that a bad file costs me only the Scene.
+31. As a niri user, I want a notice when my config names a Viewpoint that the file does not contain, so that I can fix the name.
+32. As a niri user, I want a config reload that changes the Scene file to keep the old Scene on screen until the new one is ready, so that a reload never shows a blank background.
+33. As a niri user, I want a config reload that changes only Viewpoints or dimming to apply without loading the file again, so that tuning is quick.
+34. As a niri user, I want `niri validate` to warn about a Scene file that cannot be read or that lacks a named Viewpoint, so that I learn of a mistake before I reload.
+35. As a niri user, I want `niri validate` to warn when a Scene needs more memory than a limit I set, so that an oversized file does not quietly eat the RAM that my integrated GPU shares.
+
+### The Scene file
+
+36. As a Scene author, I want one wiki page that states exactly what niri accepts, so that I can build a file that works without reading niri's code.
+37. As a Scene author, I want to deliver one binary glTF file, so that the mesh, its textures, and its cameras travel together.
+38. As a Scene author, I want to bake lighting into textures or into vertex colors, so that the Scene looks the way I lit it and niri needs no lights.
+39. As a Scene author, I want to place Viewpoints as named cameras in the file, so that I frame each view in my 3D tool and the config refers to it by name.
+40. As a Scene author, I want niri to load my file exactly as given, so that what I see in my tool is what niri shows.
+41. As a Scene author, I want the wiki page to say that neighboring Viewpoints need a clear line between them and that the list repeats, so that I author the route as a loop that passes through no walls.
+
+### The example
+
+42. As a niri user, I want a ready-made example Scene with six Viewpoints, so that I can set the feature up before I have a Scene of my own.
+43. As a niri developer, I want the example generated and not stored as a binary, so that the repo stays small and the example can change with the renderer.
+44. As a niri developer, I want the example to be the Scene of the visual tests, so that the thing I check by eye is the thing a user sets up.
+
+## Implementation Decisions
+
+### General
+
+- The work lands on the `scene` branch, which starts from `backgrounds-drawer-notifications`, in a module that upstream does not have.
+- niri renders the Scene itself. See ADR 0003.
+- The Scene module has a core with no GL in it, and a thin renderer on that core. The core holds three things: the reader that turns the bytes of a Scene file into meshes, textures, and Viewpoints; the assignment of a Viewpoint to a workspace; and the camera path. The renderer uploads what the reader produced and draws it.
+
+### The Scene file
+
+- The file is one binary glTF file (`.glb`).
+- The renderer draws textured triangles: the base color texture multiplied by the vertex color, where either may be absent. It has no lights, no shadows, and no other material properties. Lighting is baked by the author.
+- Textures are PNG or JPEG, decoded with the image library that Positional backgrounds already use, and uploaded uncompressed with mipmaps.
+- A Viewpoint is a named perspective camera in the file. Its position, its direction, and its vertical field of view come from the file. The horizontal extent follows the shape of the output.
+- niri does not reduce, repair, or re-bake a file.
+- A wiki page states this contract in full. It is the instruction for whoever authors a Scene, person or agent.
+
+### Viewpoints and the camera path
+
+- The Viewpoint of a workspace is a function of (its own Viewpoint if it is named and has one, otherwise its position on its output, taken modulo the length of the list). This is the rule of ADR 0002.
+- The camera path of an output is a smooth curve through the Viewpoints of its positions, in position order. The curve passes through each Viewpoint exactly. Position and direction are both interpolated.
+- The camera's place on the path is the fractional workspace position that the monitor already computes for drawing a switch, so an animation, a gesture, and a spring overshoot all move the camera with no further work.
+- A workspace's position can change without a switch, for example when niri removes an empty workspace above it. The camera's place on the path then carries a correction that starts at the old place and animates to zero with the workspace-switch animation settings, so that the view travels and does not cut.
+- Scrolling between columns does not move the camera.
+
+### Rendering
+
+- The Scene is drawn once per output into an offscreen target with a depth buffer, and the result is placed behind all workspaces, fixed to the screen. While the Scene is shown, a workspace draws no background of its own.
+- The offscreen target is redrawn only when the camera, the output size, the dimming, or the Scene changes. At rest the output reuses it, and niri's damage tracking sees an unchanged element.
+- The target uses 4× antialiasing where the GL context supports it, and none where it does not.
+- The depth of the last drawn frame stays available after drawing. Stage one does not read it. Stage two uses it to hide windows behind geometry.
+- Dimming multiplies the Scene's color toward black by the configured amount.
+- In the overview, the Scene fills the output from the Viewpoint of the active workspace, in the place where the backdrop is drawn today. Each workspace miniature draws the workspace background color at partial opacity as its tint.
+- Background effects in xray mode keep showing the workspace's background color, not the Scene, as they do with Positional backgrounds. The docs say that `xray false` shows the Scene through a translucent surface.
+- A background layer-shell client draws above the Scene.
+
+### Loading
+
+- The file is read and its textures are decoded on a separate thread. Upload to the GPU happens on the main thread when the reader is done.
+- Until the Scene is ready, Positional backgrounds are shown. When the Scene becomes ready it fades in with the existing background crossfade animation settings.
+- A failed load keeps the Positional backgrounds and raises the config error notice with a text of its own that names the file, as a failed background image does.
+- A Viewpoint name that the file does not contain raises the same kind of notice, and the Scene is not shown.
+- A reload that changes the file path, or the file's contents, loads the new Scene in the background and replaces the old one when ready. A reload that changes only Viewpoints or dimming does not read the file.
+- The Scene is loaded once and shared by all outputs. Each output has its own camera and its own offscreen target.
+
+### Config
+
+- A top-level `scene` block holds: the file path (resolved as a background image path is), the ordered list of Viewpoint names, the dimming amount, and the memory limit for the validate warning. Without the block, or without a path, the feature is off.
+- A named workspace may name its own Viewpoint.
+- `niri validate` warns when the file cannot be read, when a named Viewpoint is missing from it, and when the estimated memory of the loaded Scene (geometry plus uncompressed textures with mipmaps) exceeds the limit.
+- A wiki example that names a file that does not exist must still parse.
+
+### The example Scene
+
+- A generator in this repo builds the example: a hall with a tiled floor, two rows of columns, side walls with tall colored windows, and an apse, colored by vertex colors with baked shading and no textures. Its six Viewpoints form a loop: down the nave, around the apse, and back along the aisles.
+- The generator is the source. The file is not stored in the repo. A user can run the generator to write the file to a path.
+- The hall's geometry and Viewpoints come from the prototype at `.scratch/scene-prototype/overview-prototype.html`. Its shader computes shading and a color tint per frame; the generator bakes both into the vertex colors. The prototype's fog is not carried over (see Out of Scope).
+
+## Testing Decisions
+
+A good test here states a behavior that a user can observe (which Viewpoint a position has, where the view is halfway through a switch, which notice a bad file raises) and does not assert on private fields or call order. Each test must be able to fail: it is checked against the behavior being absent before it is trusted.
+
+- **Scene core tests (one new seam).** The core is tested directly with plain values and bytes, with no GL. The reader: the example Scene yields its meshes and six named Viewpoints; a file with textures yields them decoded; a truncated file, a file that is not glTF, and a file with no cameras each yield the right error. The camera path: at a whole position the camera is exactly at that Viewpoint; between two positions it is between them and the curve is continuous across a Viewpoint; a list shorter than the number of positions repeats. The memory estimate: a known file gives a known figure. Prior art: the notification core tests.
+- **Layout operation tests (existing seam).** After any sequence of operations, each workspace's Viewpoint equals the function of its name and position, as the existing test does for Positional backgrounds. A targeted sequence covers a position change without a switch: the camera's place starts at the old Viewpoint and ends at the new one.
+- **Compositor fixture tests (existing seam).** The fixture runs the whole compositor and can inspect what an output draws. It covers: with a ready Scene, an output draws the Scene and no workspace background; a file that fails to load leaves the Positional backgrounds and raises the notice. Prior art: the existing background and Drawer render fixture tests.
+- **Config parse tests (existing seam).** Snapshot tests of parsed config cover the `scene` block and the named-workspace key, including the rejected cases.
+- **Visual test cases (existing, manual).** The visual-tests app gets a case that shows the example Scene and switches between Viewpoints, and a case for the overview, for checking by eye. The renderer itself has no automated test, because the fixture has no GPU output to compare.
+
+## Out of Scope
+
+- **Stage two:** windows drawn inside the Scene during a workspace switch. It has its own design session. Stage one only keeps the depth information that it will need.
+- GPU-compressed textures. A follow-up ticket records them.
+- Fog. Stage one is tried without it, and a ticket records the decision to make after seeing the example in niri.
+- Camera movement when scrolling between columns, and any motion at rest.
+- Lights, shadows, animation inside the Scene, and Scenes published as Gaussian splats.
+- Finding, licensing, and preparing a scan of a real place. niri's part is the file contract.
+- Building Scene files. Another agent does that from the wiki page.
+- A separate Scene per output, a list of Viewpoints per output, and turning the Scene off for one output. Positional backgrounds have no per-output setting either.
+- The Scene seen through the xray effect.
+- Acceptance by upstream niri.
+
+## Further Notes
+
+- Until compressed textures exist, each 4096×4096 texture takes about 85 MB of the RAM that an integrated GPU shares. A detailed Scene can take 1 GB or more. The validate warning exists for this.
+- Without fog the example hall will look flatter in niri than in the prototype, because part of the prototype's depth comes from fog. That is the thing to judge when the fog ticket is decided.
+- niri removes an empty workspace when the user leaves it, and every workspace below moves up one position. With a Scene this shows as motion: after a switch away from an empty workspace, the view travels to the next Viewpoint and then back by one. This follows from ADR 0002 and was accepted in discussion. How it feels in use is not yet known.
+- In stage one the windows slide vertically while the camera moves along its own route, so the two motions do not agree. This was accepted, and stage two exists to remove it.
+- The names of config keys were not fixed in discussion, beyond the `scene` block itself. They are the implementer's to choose in niri's existing style.
+- The target laptop has integrated graphics. No frame rate was measured for this design. The estimate that 1 to 2 million unlit triangles hold 60 fps on it rests on general knowledge of that class of GPU, and the first build on the laptop should check it.
