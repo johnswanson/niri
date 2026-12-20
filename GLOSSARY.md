@@ -30,3 +30,7 @@ _Avoid_: Location, pose, camera (the **Camera** is what moves between Viewpoints
 **Camera**:
 The eye through which an output looks at the **Scene**. It rests at the **Viewpoint** of the active workspace, and travels from one Viewpoint to another when the workspace changes, so it can be anywhere on the way between them. Each output has its own.
 _Avoid_: Viewpoint (a Viewpoint is a fixed place)
+
+**Glass**:
+A background effect that draws blur behind a surface and, within the surface's rounded rectangle, bends the backdrop along the edge and lights the rim. It is turned on per surface with `glass true`, and is set globally in `glass {}`.
+_Avoid_: Liquid glass, lens, frosted glass (frost is one setting of Glass)
