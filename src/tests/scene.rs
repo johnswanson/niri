@@ -45,6 +45,7 @@ pub(super) fn base_config() -> Config {
         open_on_output: vec![],
         layout: None,
         background_image: None,
+        viewpoint: None,
     });
     config
 }
@@ -672,6 +673,7 @@ pub(super) fn config_with_viewpoints(viewpoints: &[&str]) -> Config {
         open_on_output: vec![],
         layout: None,
         background_image: None,
+        viewpoint: None,
     });
     config.scene.viewpoints = viewpoints.iter().map(|name| name.to_string()).collect();
     config.animations.workspace_switch.0.kind = Kind::Easing(EasingParams {

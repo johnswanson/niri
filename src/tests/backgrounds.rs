@@ -38,6 +38,7 @@ fn config_with_images(images: &[PathBuf]) -> Config {
             open_on_output: vec![],
             layout: None,
             background_image: None,
+            viewpoint: None,
         });
     }
     config
@@ -506,6 +507,7 @@ fn second_position_change_during_a_crossfade_ends_at_the_right_image() {
         open_on_output: vec![],
         layout: None,
         background_image: None,
+        viewpoint: None,
     });
     let mut f = set_up(config, (640, 360));
     f.niri().layout.switch_workspace(0, false);
@@ -647,6 +649,7 @@ fn several_changes_in_one_instant_crossfade_from_the_first_image_to_the_last() {
         open_on_output: vec![],
         layout: None,
         background_image: None,
+        viewpoint: None,
     });
     let mut f = set_up(config, (640, 360));
     f.niri().layout.switch_workspace(0, false);

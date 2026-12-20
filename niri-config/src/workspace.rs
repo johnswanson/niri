@@ -13,6 +13,10 @@ pub struct Workspace {
     /// The workspace's own background image, shown in place of the image for its position.
     #[knuffel(child, unwrap(argument))]
     pub background_image: Option<BackgroundImagePath>,
+    /// The name of the workspace's own Viewpoint of the Scene, from which it looks in place of
+    /// the Viewpoint of its position.
+    #[knuffel(child, unwrap(argument))]
+    pub viewpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

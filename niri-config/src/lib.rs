@@ -1577,6 +1577,52 @@ mod tests {
     }
 
     #[test]
+    fn parse_workspace_viewpoint() {
+        // A workspace has no Viewpoint of its own unless it names one.
+        assert_debug_snapshot!(do_parse(r#"workspace "a""#).workspaces[0].viewpoint, @"None");
+
+        let parsed = do_parse(
+            r#"
+            workspace "a" {
+                viewpoint "apse"
+            }
+            workspace "b" {
+                open-on-output "DP-1"
+            }
+            workspace "c" {
+                viewpoint "apse"
+            }
+            "#,
+        );
+        let viewpoints: Vec<_> = parsed.workspaces.iter().map(|ws| &ws.viewpoint).collect();
+        assert_debug_snapshot!(viewpoints, @r#"
+        [
+            Some(
+                "apse",
+            ),
+            None,
+            Some(
+                "apse",
+            ),
+        ]
+        "#);
+
+        assert_parse_error(
+            r#"workspace "a" { viewpoint; }"#,
+            "additional argument `viewpoint` is required",
+        );
+        assert_parse_error(r#"workspace "a" { viewpoint 1; }"#, "expected string");
+        assert_parse_error(
+            r#"workspace "a" { viewpoint "apse" "nave"; }"#,
+            "unexpected argument",
+        );
+        assert_parse_error(
+            r#"workspace "a" { viewpoint "apse"; viewpoint "nave"; }"#,
+            "duplicate node `viewpoint`",
+        );
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"
@@ -1910,6 +1956,7 @@ mod tests {
             }
             workspace "workspace-2" {
                 background-image "pictures/two.png"
+                viewpoint "apse"
             }
             workspace "workspace-3"
 
@@ -3584,6 +3631,7 @@ mod tests {
                     ],
                     layout: None,
                     background_image: None,
+                    viewpoint: None,
                 },
                 Workspace {
                     name: WorkspaceName(
@@ -3596,6 +3644,9 @@ mod tests {
                             "pictures/two.png",
                         ),
                     ),
+                    viewpoint: Some(
+                        "apse",
+                    ),
                 },
                 Workspace {
                     name: WorkspaceName(
@@ -3604,6 +3655,7 @@ mod tests {
                     open_on_output: [],
                     layout: None,
                     background_image: None,
+                    viewpoint: None,
                 },
             ],
             recent_windows: RecentWindows {

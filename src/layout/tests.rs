@@ -1039,6 +1039,7 @@ impl Op {
                         .collect(),
                     layout: layout_config.map(|x| niri_config::WorkspaceLayoutPart(*x)),
                     background_image: None,
+                    viewpoint: None,
                 });
             }
             Op::UnnameWorkspace { ws_name } => {
