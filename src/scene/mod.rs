@@ -10,19 +10,18 @@ use std::time::SystemTime;
 
 use anyhow::Context as _;
 
-use self::render::LoadedScene;
-
 pub mod example;
+pub mod loader;
 pub mod reader;
 pub mod render;
 
-/// Reads the Scene file at `path`.
-pub fn load(path: &Path) -> anyhow::Result<LoadedScene> {
-    let _span = tracy_client::span!("scene::load");
+/// Reads the Scene file at `path`. Uses no GL, so it can run on any thread.
+pub fn read_file(path: &Path) -> anyhow::Result<reader::Scene> {
+    let _span = tracy_client::span!("scene::read_file");
 
     let bytes = fs::read(path).context("error reading the file")?;
     let scene = reader::read(&bytes)?;
-    Ok(LoadedScene::new(scene))
+    Ok(scene)
 }
 
 /// A Scene file as it was at one moment: its path and when it was last modified.

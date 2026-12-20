@@ -1,8 +1,10 @@
 use std::f32::consts::FRAC_PI_2;
-use std::fs;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use glam::Vec3;
 use image::{Rgba, RgbaImage};
@@ -67,11 +69,76 @@ fn write_hall(dir: &TempDir) -> PathBuf {
     path
 }
 
-fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
+/// Sets up an output, and returns before the Scene of the config has loaded.
+fn set_up_without_waiting(config: Config, output_size: (u16, u16)) -> Fixture {
     let mut f = Fixture::with_config(config);
     f.niri_state().backend.headless().add_renderer().unwrap();
     f.add_output(1, output_size);
     f
+}
+
+/// Sets up an output that shows the Scene of the config, if the config names one that loads.
+fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
+    let mut f = set_up_without_waiting(config, output_size);
+    finish_loading(&mut f);
+    f
+}
+
+/// Runs the event loop until `done` holds.
+#[track_caller]
+fn dispatch_until(f: &mut Fixture, what: &str, mut done: impl FnMut(&mut Fixture) -> bool) {
+    let start = Instant::now();
+    while !done(f) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting until {what}"
+        );
+        f.dispatch();
+        thread::yield_now();
+    }
+}
+
+/// Waits for every load of a Scene file that has started, and ends the fade-in.
+#[track_caller]
+fn finish_loading(f: &mut Fixture) {
+    dispatch_until(f, "no Scene file is loading", |f| {
+        !f.niri().is_scene_loading()
+    });
+    f.niri_complete_animations();
+}
+
+/// Reloads the config, and returns before a Scene file that it names has loaded.
+fn reload_without_waiting(f: &mut Fixture, config: Config) {
+    f.niri_state().reload_config(Ok(config));
+}
+
+#[track_caller]
+fn reload(f: &mut Fixture, config: Config) {
+    reload_without_waiting(f, config);
+    finish_loading(f);
+}
+
+/// A named pipe in place of a Scene file. A load of it does not finish until the test writes to
+/// it, so the test decides when the load finishes.
+struct Pipe {
+    path: PathBuf,
+}
+
+impl Pipe {
+    fn new(dir: &TempDir, name: &str) -> Self {
+        let path = dir.path(name);
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let rv = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rv, 0, "error making a named pipe");
+        Self { path }
+    }
+
+    /// Lets the load that waits on this pipe read `contents`.
+    ///
+    /// Blocks until a load has opened the pipe.
+    fn write(&self, contents: &[u8]) {
+        fs::write(&self.path, contents).unwrap();
+    }
 }
 
 /// Sets up a 400 × 200 output that shows the given Scene, which was not read from a file.
@@ -515,12 +582,10 @@ fn config_reload_turns_the_scene_on_and_off() {
     let mut f = set_up(config(&dir, None), (640, 360));
     assert!(samples(&render(&mut f)).contains(&RED));
 
-    f.niri_state().reload_config(Ok(config(&dir, Some(&hall))));
-    f.niri_complete_animations();
+    reload(&mut f, config(&dir, Some(&hall)));
     assert!(!samples(&render(&mut f)).contains(&RED));
 
-    f.niri_state().reload_config(Ok(config(&dir, None)));
-    f.niri_complete_animations();
+    reload(&mut f, config(&dir, None));
     assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
 }
 
@@ -531,16 +596,221 @@ fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
     let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
     let first = f.niri().scene.clone().unwrap();
 
-    f.niri_state().reload_config(Ok(config(&dir, Some(&hall))));
+    // A reload that changes other settings and not the file starts no load.
+    let mut other = config(&dir, Some(&hall));
+    other.workspace_backgrounds.images.clear();
+    other.layout.gaps = 32.;
+    reload_without_waiting(&mut f, other);
+    assert!(!f.niri().is_scene_loading());
     let second = f.niri().scene.clone().unwrap();
     assert!(Rc::ptr_eq(&first, &second));
 
     // Another file is read.
     let copy = dir.path("copy.glb");
     fs::copy(&hall, &copy).unwrap();
-    f.niri_state().reload_config(Ok(config(&dir, Some(&copy))));
+    reload_without_waiting(&mut f, config(&dir, Some(&copy)));
+    assert!(f.niri().is_scene_loading());
+    finish_loading(&mut f);
     let third = f.niri().scene.clone().unwrap();
     assert!(!Rc::ptr_eq(&first, &third));
+
+    // The same file with new contents is read.
+    let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+    let file = fs::File::options().write(true).open(&copy).unwrap();
+    file.set_modified(modified + Duration::from_secs(10))
+        .unwrap();
+    drop(file);
+    reload_without_waiting(&mut f, config(&dir, Some(&copy)));
+    assert!(f.niri().is_scene_loading());
+    finish_loading(&mut f);
+    let fourth = f.niri().scene.clone().unwrap();
+    assert!(!Rc::ptr_eq(&third, &fourth));
+}
+
+#[test]
+fn startup_does_not_wait_for_the_scene_file() {
+    let dir = TempDir::new("scene-startup");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let mut f = set_up_without_waiting(config(&dir, Some(&pipe.path)), (640, 360));
+
+    // The load cannot finish yet, and niri runs: it shows the Positional background.
+    for _ in 0..3 {
+        f.dispatch();
+    }
+    assert!(f.niri().is_scene_loading());
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+
+    pipe.write(&example::hall());
+    finish_loading(&mut f);
+    assert!(!samples(&render(&mut f)).contains(&RED));
+}
+
+#[test]
+fn old_scene_stays_until_the_new_file_has_loaded() {
+    let dir = TempDir::new("scene-replace");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config_with_linear_fade(&dir, Some(&hall)), (640, 360));
+    let old = f.niri().scene.clone().unwrap();
+
+    let pipe = Pipe::new(&dir, "new.glb");
+    reload_without_waiting(&mut f, config_with_linear_fade(&dir, Some(&pipe.path)));
+    // A fade-in that started now would stay at its start.
+    set_time(f.niri(), Duration::ZERO);
+    for _ in 0..3 {
+        f.dispatch();
+    }
+    assert!(f.niri().is_scene_loading());
+    assert!(Rc::ptr_eq(&old, f.niri().scene.as_ref().unwrap()));
+    assert!(!samples(&render(&mut f)).contains(&RED));
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the new Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+    assert!(!Rc::ptr_eq(&old, f.niri().scene.as_ref().unwrap()));
+    // The new Scene takes the place of the old one without a fade.
+    assert!(!samples(&render(&mut f)).contains(&RED));
+}
+
+#[test]
+fn result_of_an_older_load_does_not_replace_a_newer_scene() {
+    let dir = TempDir::new("scene-stale");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, None), (640, 360));
+
+    // The load of the first file is still running when a reload names a second file.
+    let slow = Pipe::new(&dir, "slow.glb");
+    reload_without_waiting(&mut f, config(&dir, Some(&slow.path)));
+    reload_without_waiting(&mut f, config(&dir, Some(&hall)));
+    dispatch_until(&mut f, "the second file has loaded", |f| {
+        f.niri().scene.is_some()
+    });
+    let newer = f.niri().scene.clone().unwrap();
+    assert!(f.niri().is_scene_loading());
+
+    slow.write(&example::hall());
+    finish_loading(&mut f);
+    assert!(Rc::ptr_eq(&newer, f.niri().scene.as_ref().unwrap()));
+}
+
+#[test]
+fn removing_the_scene_block_during_a_load_leaves_the_positional_backgrounds() {
+    let dir = TempDir::new("scene-removed-mid-load");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let mut f = set_up_without_waiting(config(&dir, Some(&pipe.path)), (640, 360));
+
+    reload_without_waiting(&mut f, config(&dir, None));
+    pipe.write(&example::hall());
+    finish_loading(&mut f);
+    assert!(f.niri().scene.is_none());
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+}
+
+#[test]
+fn niri_can_shut_down_during_a_load() {
+    let dir = TempDir::new("scene-shutdown");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let f = set_up_without_waiting(config(&dir, Some(&pipe.path)), (640, 360));
+
+    drop(f);
+    // The loader thread finds nobody to give its result to, and ends.
+    pipe.write(&example::hall());
+}
+
+/// Makes a config whose background crossfade takes one second at a constant speed.
+fn config_with_linear_fade(dir: &TempDir, scene: Option<&Path>) -> Config {
+    let mut config = config(dir, scene);
+    config.animations.workspace_background_crossfade.0.kind = Kind::Easing(EasingParams {
+        duration_ms: 1000,
+        curve: Curve::Linear,
+    });
+    config
+}
+
+/// The color half-way between two colors.
+fn half_way(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+    [0, 1, 2, 3].map(|i| ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8)
+}
+
+#[test]
+fn loaded_scene_fades_in_over_the_positional_backgrounds() {
+    let dir = TempDir::new("scene-fade");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let config = config_with_linear_fade(&dir, Some(&pipe.path));
+    let mut f = set_up_without_waiting(config, (640, 360));
+    set_time(f.niri(), Duration::ZERO);
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+
+    // At its start the fade shows the Positional background alone.
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+
+    set_time(f.niri(), Duration::from_millis(500));
+    f.niri().advance_animations();
+    let middle = samples(&render(&mut f));
+
+    set_time(f.niri(), Duration::from_millis(1000));
+    f.niri().advance_animations();
+    let end = samples(&render(&mut f));
+    assert!(!end.contains(&RED));
+
+    for (middle, end) in middle.into_iter().zip(end) {
+        assert_color(middle, half_way(RED, end));
+    }
+}
+
+#[test]
+fn scene_fades_in_over_the_backdrop_in_the_overview() {
+    let dir = TempDir::new("scene-fade-overview");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let mut config = config_with_linear_fade(&dir, Some(&pipe.path));
+    config.overview.backdrop_color = Color::from_rgba8_unpremul(0, 0, 255, 255);
+    let mut f = set_up_without_waiting(config, (640, 360));
+    f.niri().layout.toggle_overview();
+    f.niri_complete_animations();
+    set_time(f.niri(), Duration::ZERO);
+
+    // The middle of the screen is on a workspace, and the left edge is beside the workspaces.
+    let on_workspace = |screen: &Screen| screen.at(320, 180);
+    let beside = |screen: &Screen| screen.at(10, 180);
+    let screen = render(&mut f);
+    assert_eq!(on_workspace(&screen), RED);
+    assert_eq!(beside(&screen), BLUE);
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+
+    set_time(f.niri(), Duration::from_millis(500));
+    f.niri().advance_animations();
+    let middle = render(&mut f);
+
+    set_time(f.niri(), Duration::from_millis(1000));
+    f.niri().advance_animations();
+    let end = render(&mut f);
+
+    assert_color(on_workspace(&middle), half_way(RED, on_workspace(&end)));
+    assert_color(beside(&middle), half_way(BLUE, beside(&end)));
+}
+
+#[test]
+fn scene_appears_at_once_when_the_crossfade_animation_is_off() {
+    let dir = TempDir::new("scene-fade-off");
+    let pipe = Pipe::new(&dir, "hall.glb");
+    let mut config = config_with_linear_fade(&dir, Some(&pipe.path));
+    config.animations.workspace_background_crossfade.0.off = true;
+    let mut f = set_up_without_waiting(config, (640, 360));
+    set_time(f.niri(), Duration::ZERO);
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+    assert!(!samples(&render(&mut f)).contains(&RED));
 }
 
 #[test]
