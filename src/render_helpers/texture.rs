@@ -209,6 +209,11 @@ impl<T: Texture> Element for TextureRenderElement<T> {
     }
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // A translucent element hides nothing, whatever its texture holds.
+        if self.alpha < 1. {
+            return OpaqueRegions::default();
+        }
+
         let texture_size = self.buffer.texture.size().to_f64();
         let src = self.src();
 

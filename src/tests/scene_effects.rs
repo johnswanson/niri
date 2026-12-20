@@ -1,15 +1,20 @@
 //! Window background effects over the Scene.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use niri_config::{BackgroundEffectRule, Config, FloatOrInt, WindowRule};
 
 use super::client::ClientId;
 use super::scene::{
-    assert_color, base_config, rectangle, reload_without_waiting, scene, set_up, BLACK, GRAY,
+    assert_color, base_config, config_with_linear_fade, dispatch_until, half_way, rectangle,
+    reload_without_waiting, scene, set_time, set_up, set_up_without_waiting, Pipe, BLACK, GRAY,
+    RED,
 };
 use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
+use crate::render_helpers::background_image::testing::TempDir;
+use crate::scene::example;
 use crate::scene::reader::{Mesh, Scene};
 use crate::scene::render::LoadedScene;
 
@@ -202,4 +207,62 @@ fn blur_follows_the_scene_when_the_picture_of_the_scene_changes() {
     let behind_dimmed = at(&dimmed, INSIDE);
     let [r, g, b, _] = behind_green.map(|c| c / 2);
     assert_color(behind_dimmed, [r, g, b, 255]);
+}
+
+/// Starts the fade-in of the hall over a red Positional background, behind a window with the
+/// effect. The fade takes one second at a constant speed, and the clock is at its start.
+fn set_up_fade(dir: &TempDir, effect: BackgroundEffectRule) -> Fixture {
+    let pipe = Pipe::new(dir, "hall.glb");
+    let config = with_effect(config_with_linear_fade(dir, Some(&pipe.path)), Some(effect));
+    let mut f = set_up_without_waiting(config, (400, 200));
+    open_window(&mut f);
+    set_time(f.niri(), Duration::ZERO);
+
+    pipe.write(&example::hall());
+    dispatch_until(&mut f, "the Scene has loaded", |f| {
+        !f.niri().is_scene_loading()
+    });
+    f
+}
+
+fn advance_to(f: &mut Fixture, millis: u64) {
+    set_time(f.niri(), Duration::from_millis(millis));
+    f.niri().advance_animations();
+}
+
+#[test]
+fn blur_shows_the_scene_fading_in_over_the_positional_background() {
+    let dir = TempDir::new("scene-effects-fade-blur");
+    let mut f = set_up_fade(&dir, blur_without_xray());
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+
+    let start = assert_fresh(&mut f, &mut tracked);
+    assert_eq!(at(&start, INSIDE), RED);
+    assert_eq!(at(&start, BESIDE), RED);
+
+    advance_to(&mut f, 500);
+    let middle = assert_fresh(&mut f, &mut tracked);
+
+    advance_to(&mut f, 1000);
+    let end = assert_fresh(&mut f, &mut tracked);
+    assert_ne!(at(&end, INSIDE), RED);
+    assert_eq!(at(&end, INSIDE)[3], 255);
+
+    // The blur of a mix is the mix of the blurs, so half-way the window shows the red
+    // half-way to the blurred Scene.
+    assert_color(at(&middle, INSIDE), half_way(RED, at(&end, INSIDE)));
+    assert_color(at(&middle, BESIDE), half_way(RED, at(&end, BESIDE)));
+}
+
+#[test]
+fn xray_shows_the_workspace_background_color_while_the_scene_fades_in() {
+    let dir = TempDir::new("scene-effects-fade-xray");
+    let mut f = set_up_fade(&dir, xray());
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+
+    for millis in [0, 500, 1000] {
+        advance_to(&mut f, millis);
+        let screen = assert_fresh(&mut f, &mut tracked);
+        assert_color(at(&screen, INSIDE), GRAY);
+    }
 }
