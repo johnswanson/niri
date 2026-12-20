@@ -16,6 +16,10 @@ workspace-backgrounds {
     image "~/Pictures/Backgrounds/second.jpg"
 }
 
+scene {
+    file "~/Scenes/hall.glb"
+}
+
 environment {
     QT_QPA_PLATFORM "wayland"
     DISPLAY null
@@ -189,6 +193,41 @@ The `disable-failed` flag of [`config-notification`](#config-notification) turns
 
 Windows and layer-shell surfaces with a [background effect](./Window-Effects.md#xray) such as blur see the workspace background color, not the image, while xray is on (the default for these effects).
 Set `xray false` in the `background-effect` rule to show the image through a translucent surface.
+
+### `scene`
+
+<sup>Since: next release</sup>
+
+Show a Scene behind the workspaces: a 3D world that niri loads from a file and draws itself.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+}
+```
+
+`file` is the path to a binary glTF file (`.glb`).
+A `~` at the front of the path is expanded to the home directory, and a relative path is relative to the directory of the config file that contains it.
+Without `file`, or without the section, niri shows no Scene.
+A `scene` section in a file that you [`include`](./Configuration:-Include.md) is replaced as a whole by a later section.
+
+To try the feature without a file of your own, run `niri example-scene ~/Scenes/hall.glb`.
+It writes an example Scene to that path: a hall of columns and colored windows.
+
+Every output shows the same Scene, seen from the first camera in the file that has a name.
+The vertical field of view is the camera's, and a wider output shows more of the Scene to the left and right.
+The Scene is fixed to the screen: during a workspace switch the windows slide over it, and it does not move.
+
+While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#workspace-backgrounds) images and of the workspace [background color](./Configuration:-Layout.md#background-color) on every output.
+niri draws the Scene's triangles with their vertex colors and without lights, so the file must hold its lighting baked into the colors.
+The Scene is drawn again only when its view changes, so a still Scene costs no GPU time.
+
+Niri reads the file at startup and when it reloads the config.
+A changed file is picked up at the next config reload.
+If the file cannot be loaded, niri logs a warning and shows the workspace background images and the background color as it does without a Scene.
+
+> [!IMPORTANT]
+> A wallpaper tool like swaybg draws a layer-shell surface above the Scene and hides it, as it hides the `workspace-backgrounds` images.
 
 ### `environment`
 

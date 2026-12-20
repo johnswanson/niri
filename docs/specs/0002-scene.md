@@ -150,7 +150,7 @@ A good test here states a behavior that a user can observe (which Viewpoint a po
 - **Layout operation tests (existing seam).** After any sequence of operations, each workspace's Viewpoint equals the function of its name and position, as the existing test does for Positional backgrounds. A targeted sequence covers a position change without a switch: the camera's place starts at the old Viewpoint and ends at the new one.
 - **Compositor fixture tests (existing seam).** The fixture runs the whole compositor and can inspect what an output draws. It covers: with a ready Scene, an output draws the Scene and no workspace background; a file that fails to load leaves the Positional backgrounds and raises the notice. Prior art: the existing background and Drawer render fixture tests.
 - **Config parse tests (existing seam).** Snapshot tests of parsed config cover the `scene` block and the named-workspace key, including the rejected cases.
-- **Visual test cases (existing, manual).** The visual-tests app gets a case that shows the example Scene and switches between Viewpoints, and a case for the overview, for checking by eye. The renderer itself has no automated test, because the fixture has no GPU output to compare.
+- **Visual test cases (existing, manual).** The visual-tests app gets a case that shows the example Scene and switches between Viewpoints, and a case for the overview, for checking by eye. The fixture can also render an output with a real GL renderer and read back its pixels, so fixture tests check the renderer itself: the colors of the example hall, which way up the picture is, the field of view, the depth test, and the GL state that a draw must leave as it found it.
 
 ## Out of Scope
 
