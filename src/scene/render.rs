@@ -563,12 +563,16 @@ impl TextureLimits {
     unsafe fn of(gl: &ffi::Gles2, gles3: bool, extension: impl Fn(&str) -> bool) -> Self {
         let mut max_size = 0;
         gl.GetIntegerv(ffi::MAX_TEXTURE_SIZE, &mut max_size);
+        // The extension is written for GLES 3.
+        let bc7 = gles3 && extension(BPTC_EXTENSION);
+        #[cfg(test)]
+        let bc7 = bc7 && !testing::pretends_to_lack_bc7();
+
         Self {
             // Every GLES context can hold a texture of 64 pixels.
             max_size: max_size.max(64) as u32,
             any_size_is_complete: gles3 || extension("GL_OES_texture_npot"),
-            // The extension is written for GLES 3.
-            bc7: gles3 && extension(BPTC_EXTENSION) && !testing::pretends_to_lack_bc7(),
+            bc7,
         }
     }
 
@@ -594,36 +598,28 @@ const BPTC_EXTENSION: &str = "GL_EXT_texture_compression_bptc";
 const COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: GLenum = 0x8E8D;
 
 /// What lets a test see, on a GPU that draws BC7, what niri does on one that does not.
+#[cfg(test)]
 pub mod testing {
-    #[cfg(test)]
     use std::cell::Cell;
-    #[cfg(test)]
     use std::ffi::CStr;
 
-    #[cfg(test)]
     use smithay::backend::renderer::gles::{ffi, GlesRenderer};
 
-    #[cfg(test)]
     thread_local! {
         static LACKS_BC7: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Makes every Scene that this thread uploads from now on find a GL context without BC7,
     /// or ends that.
-    #[cfg(test)]
     pub fn pretend_to_lack_bc7(lacks: bool) {
         LACKS_BC7.set(lacks);
     }
 
     pub(super) fn pretends_to_lack_bc7() -> bool {
-        #[cfg(test)]
-        return LACKS_BC7.get();
-        #[cfg(not(test))]
-        false
+        LACKS_BC7.get()
     }
 
     /// Whether the GL context of `renderer` draws BC7 textures.
-    #[cfg(test)]
     pub fn draws_bc7(renderer: &mut GlesRenderer) -> bool {
         let gles3 = super::is_gles3(renderer);
         renderer
