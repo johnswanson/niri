@@ -107,6 +107,7 @@ fn build_ui(app: &adw::Application) {
         "Layout - Background Crossfade",
     );
     s.add(Layout::scene, "Layout - Scene");
+    s.add(Layout::scene_overview, "Layout - Scene In Overview");
     s.add(Layout::open_in_between, "Layout - Open In-Between");
     s.add(
         Layout::open_multiple_quickly,

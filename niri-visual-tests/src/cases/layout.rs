@@ -13,12 +13,14 @@ use niri::scene::render::{LoadedScene, SceneTarget};
 use niri::scene::{example, reader};
 use niri_config::{Color, OutputName, PresetSize};
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
+use smithay::backend::renderer::element::utils::{
+    Relocate, RelocateRenderElement, RescaleRenderElement,
+};
 use smithay::backend::renderer::element::RenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::layer_map_for_output;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::utils::{Physical, Size, Transform};
+use smithay::utils::{Physical, Point, Size, Transform};
 
 use super::{Args, TestCase};
 use crate::test_window::TestWindow;
@@ -174,6 +176,36 @@ impl Layout {
         // Across several workspaces, through each Viewpoint in between, and back.
         rv.add_step(5500, |l| l.layout.switch_workspace(5, true));
         rv.add_step(8000, |l| l.layout.switch_workspace(0, true));
+
+        rv
+    }
+
+    /// The example hall behind the overview. The Scene fills the output, each workspace is a
+    /// tinted pane over it, and the view travels as the workspaces switch inside the overview.
+    pub fn scene_overview(args: Args) -> Self {
+        let mut rv = Self::new(args);
+
+        let hall = reader::read(&example::hall()).unwrap();
+        rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
+
+        // One window on each of the first six workspaces, so that none of them is removed.
+        for id in 0..6 {
+            rv.layout.switch_workspace(id, false);
+            rv.add_window(TestWindow::freeform(id), Some(PresetSize::Proportion(0.3)));
+        }
+        rv.layout.switch_workspace(0, false);
+
+        // The overview opens without moving the view, and the tint appears.
+        rv.add_step(1000, |l| l.layout.toggle_overview());
+
+        // Down the nave inside the overview.
+        rv.add_step(2500, |l| l.layout.switch_workspace_down(true));
+        rv.add_step(4000, |l| l.layout.switch_workspace(4, true));
+
+        // The overview closes in the middle of a switch, and opens again.
+        rv.add_step(6000, |l| l.layout.switch_workspace(1, true));
+        rv.add_step(6300, |l| l.layout.toggle_overview());
+        rv.add_step(8000, |l| l.layout.toggle_overview());
 
         rv
     }
@@ -422,6 +454,24 @@ impl TestCase for Layout {
         if let Some((scene, target)) = &self.scene {
             if let Ok(camera) = monitor.scene_camera(scene.viewpoints()) {
                 let scale = self.output.current_scale().fractional_scale();
+
+                // In the overview each workspace is a tinted pane over the Scene.
+                let tint = monitor.workspace_tint_opacity();
+                if tint > 0. {
+                    let zoom = monitor.overview_zoom();
+                    for (ws, geo) in monitor.workspaces_with_render_geo() {
+                        let elem = ws.render_tint(tint);
+                        let elem = RescaleRenderElement::from_element(elem, Point::new(0, 0), zoom);
+                        let loc = geo.loc.to_physical_precise_round(scale);
+                        let elem =
+                            RelocateRenderElement::from_element(elem, loc, Relocate::Relative);
+                        rv.push(Box::new(elem) as _);
+                    }
+                    monitor.render_workspace_shadows(renderer, &mut |elem| {
+                        rv.push(Box::new(elem) as _)
+                    });
+                }
+
                 if let Some(elem) = target.render(renderer, scene, camera, size, scale.into()) {
                     rv.push(Box::new(elem) as _);
                 }
