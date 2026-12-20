@@ -252,7 +252,22 @@ scene {
 A changed file is picked up at the next config reload.
 When a reload names another file, or the file has changed, the Scene on screen stays until the new one is ready, and the new one takes its place without a fade.
 A reload that changes other settings, `viewpoint` and `dimming` among them, does not read the file again.
-If the file cannot be loaded, niri logs a warning and shows the workspace background images and the background color as it does without a Scene.
+If the file cannot be loaded, niri shows the workspace background images and the background color as it does without a Scene, and shows a notice at the top of the screen that names the file.
+The notice returns at each config reload until the file loads.
+Run `niri validate` to see why the file cannot be loaded.
+The `disable-failed` flag of [`config-notification`](#config-notification) turns the notices of the Scene off too.
+
+`memory-limit-mib` sets how much memory the Scene may take before `niri validate` warns about it, in MiB.
+The default is 1024.
+niri holds a Scene uncompressed, once on the GPU and once in main memory, and `niri validate` counts both: [Scene Files](./Scene-Files.md#memory) says what each vertex and each texture takes.
+The limit changes only this warning: niri loads and shows a Scene that is over it.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+    memory-limit-mib 512
+}
+```
 
 > [!IMPORTANT]
 > A wallpaper tool like swaybg draws a layer-shell surface above the Scene and hides it, as it hides the `workspace-backgrounds` images.
@@ -282,8 +297,9 @@ Names are compared exactly, with upper and lower case kept apart.
 Without any `viewpoint`, the workspaces take all Viewpoints of the file, in the order in which the file holds them.
 The example Scene has six: `entrance`, `nave`, `choir`, `apse`, `right-aisle`, and `left-aisle`.
 
-If the list has a name that the file does not contain, niri logs a warning and shows no Scene.
+If the list has a name that the file does not contain, niri shows no Scene, and shows a notice at the top of the screen that names the Viewpoint.
 The same holds for a named workspace's own Viewpoint.
+Run `niri validate` to see every such name, and the names of the Viewpoints that the file does contain.
 
 During a workspace switch the view travels along a smooth curve through the Viewpoints, in step with the windows.
 It follows a touchpad gesture finger for finger, and it uses the [`workspace-switch`](./Configuration:-Animations.md#workspace-switch) animation with no settings of its own.

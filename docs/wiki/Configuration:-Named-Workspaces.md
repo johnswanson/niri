@@ -156,7 +156,7 @@ With the Viewpoints `entrance` and `nave` in the list and the workspace `chat` a
 During a workspace switch the view travels through the own Viewpoint when it passes that workspace, so the Viewpoints of the workspaces above and below it are its neighbors on the path.
 When the workspace moves, the path changes with it.
 
-If the Scene file does not contain the Viewpoint, niri logs a warning and shows no Scene, on any workspace.
+If the Scene file does not contain the Viewpoint, niri shows no Scene, on any workspace, and shows a notice that names the Viewpoint.
 
 The Viewpoint belongs to the name.
 A workspace that you give the name `chat` with the `set-workspace-name` action looks from the Viewpoint of the `workspace "chat"` block, and stops looking from it when it loses the name.

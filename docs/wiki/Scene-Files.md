@@ -230,24 +230,37 @@ What counts is what niri draws:
 niri does not make a Scene smaller.
 It draws every triangle of the file each time it draws the Scene, with no levels of detail and no culling, and it uploads every texture at its full size up to the GPU's limit.
 The budget of triangles and of texture sizes is the author's to keep.
+`niri validate` warns when the Scene takes more than the [`memory-limit-mib`](./Configuration:-Miscellaneous.md#scene) of the config, which is 1024 MiB by default.
+It counts both copies, and every texture at the size that the file gives it, also where the GPU holds a shrunk one.
 niri draws the Scene again only while the view moves, so a heavy Scene costs time during a workspace switch and none at rest.
 
 ## Checking a file
 
-To check a file, name it in the config and look at the result.
-niri reads the file when it loads the config, in the background.
-niri reads a changed file at the next load of the config: after you export the file again, run `niri msg action load-config-file`.
+To check a file, name it in the config and run `niri validate`.
+It reads the file as niri does, decoding every texture, and prints a warning for each thing that is wrong.
+A running niri is not needed, and nothing changes on screen.
 
-If the Scene does not appear, niri's log says why.
-When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
-
-| Log line | Meaning |
+| Warning | Meaning |
 | --- | --- |
+| `Scene "…" cannot be loaded: error reading the file: …` | The file is missing or cannot be opened. |
 | `Scene "…" cannot be loaded: the file is not a binary glTF (.glb) file` | The file is something else, for example glTF in its text form. |
 | `Scene "…" cannot be loaded: the file is cut short: …` | The file ends before the length that its header states. |
 | `Scene "…" cannot be loaded: the file has no named perspective camera` | The file has no Viewpoint. |
 | `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, or the fault. |
-| `the Scene is not shown: the Scene has no Viewpoint named "…"` | The config lists a name that the file does not contain. |
+| `Scene "…" has no Viewpoint named "…", which the scene section lists, …` | The `scene` section of the config lists a name that the file does not contain. The rest of the line gives the names that it does contain. |
+| `Scene "…" has no Viewpoint named "…", which the workspace "…" names, …` | A named workspace of the config has an own Viewpoint that the file does not contain. |
+| `Scene "…" takes about … MiB of memory, which is more than the memory-limit-mib of …` | The Scene is over the limit of the config. niri shows it all the same. The rest of the line gives the size of each [copy](#memory). |
+
+With no such warning, the file loads, and `niri validate` ends with `config is valid`.
+The warnings do not make the config invalid: with any of the first seven, niri runs and shows no Scene.
+
+Then look at the result.
+niri reads the file when it loads the config, in the background.
+niri reads a changed file at the next load of the config: after you export the file again, run `niri msg action load-config-file`.
+
+If the Scene does not appear, niri shows a notice at the top of the screen that names the file or the Viewpoint, and its log has the reason.
+The log has the `cannot be loaded` lines of the table in the same words, and for a Viewpoint name the line `the Scene is not shown: the Scene has no Viewpoint named "…"`.
+When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
 
 When a Scene loads and looks wrong, check these causes first:
 
