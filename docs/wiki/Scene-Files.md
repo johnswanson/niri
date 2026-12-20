@@ -213,12 +213,19 @@ ktx create --format R8G8B8A8_SRGB --encode uastc --generate-mipmap wall.png wall
 ktx transcode --target bc7 wall-uastc.ktx2 wall.ktx2
 ```
 
-`ktx info wall.ktx2` then shows `VK_FORMAT_BC7_SRGB_BLOCK`, a `levelCount` above 1, and `KTX_SS_NONE` as the supercompression scheme.
-Do not pass `--zstd` or `--zlib` to either step.
+Do not pass `--zstd` or `--zlib` to either step: they supercompress the file, and niri refuses it.
+`niri validate` tells whether niri can use the result, once the file is in a Scene.
 
 No exporter writes the KTX2 file into the `.glb` for you.
-One way is [glTF Transform](https://gltf-transform.dev/cli): its `uastc` command converts every picture of a `.glb` to Basis Universal data in a `KHR_texture_basisu` extension, and its `copy` command unpacks a `.glb` into a `.gltf` file with the pictures beside it, and packs it again.
+One way that should work, and that was not tested, is [glTF Transform](https://gltf-transform.dev/cli): its `uastc` command converts every picture of a `.glb` to Basis Universal data in a `KHR_texture_basisu` extension, and its `copy` command unpacks a `.glb` into a `.gltf` file with the pictures beside it, and packs it again.
 Between the two `copy` runs, transcode each `.ktx2` file in place with `ktx transcode --target bc7`.
+
+Not all of this was tested:
+
+- The two `ktx` commands were run, with version 4.4.2 of the tool.
+- The manual of the current version of the tool gives `uastc` as a deprecated name of the codec `uastc-ldr-4x4`. The command was not run with the new name.
+- The way through glTF Transform was not tested, in whole or in part.
+- No test of niri loads a file that these tools made. The tests of niri draw KTX2 files that they write themselves, after the KTX 2.0 specification.
 
 ### What niri does not read
 
