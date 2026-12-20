@@ -9,6 +9,7 @@ use niri::layout::{
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
+use niri::scene::path::ViewpointNames;
 use niri::scene::render::{LoadedScene, SceneTarget};
 use niri::scene::{example, reader};
 use niri_config::{Color, OutputName, PresetSize};
@@ -157,6 +158,9 @@ impl Layout {
 
         let hall = reader::read(&example::hall()).unwrap();
         rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
+        // No list: the positions take the hall's Viewpoints in the order of the file.
+        let names = ViewpointNames::default();
+        rv.layout.set_scene_viewpoints(Some(names));
 
         // One window on each of the first six workspaces, so that none of them is removed.
         for id in 0..6 {
@@ -187,6 +191,9 @@ impl Layout {
 
         let hall = reader::read(&example::hall()).unwrap();
         rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
+        // No list: the positions take the hall's Viewpoints in the order of the file.
+        let names = ViewpointNames::default();
+        rv.layout.set_scene_viewpoints(Some(names));
 
         // One window on each of the first six workspaces, so that none of them is removed.
         for id in 0..6 {

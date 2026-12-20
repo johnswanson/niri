@@ -658,6 +658,21 @@ fn the_camera_travels_to_a_position_three_away_when_the_scene_file_orders_the_vi
 }
 
 #[test]
+fn without_a_scene_no_camera_travels() {
+    let mut options = options_with_viewpoints(3);
+    options.scene_viewpoints = None;
+    let mut layout = set_up_on_second_workspace(options);
+
+    // The removal of the workspace above makes the camera travel when a Scene is on screen.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 0);
+    assert!(!mon.is_camera_travelling());
+    assert_eq!(mon.camera_place(), 0.);
+}
+
+#[test]
 fn the_camera_cuts_when_the_workspace_switch_animation_is_off() {
     let mut options = options_with_viewpoints(3);
     options.animations.workspace_switch.0.off = true;

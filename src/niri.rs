@@ -472,6 +472,9 @@ pub struct Niri {
     scene_loader: Loader,
     /// The fade-in of `scene` over the Positional backgrounds, from 0 to 1.
     scene_fade: Option<Animation>,
+    /// Whether niri has had a Scene since it started. Until then no frame does anything for the
+    /// Scene.
+    scene_was_shown: bool,
     /// The file that `scene` was read from. Empty for a Scene that was not read from a file.
     scene_path: PathBuf,
     /// What keeps the Scene that the config names off the screen, if anything does: its file
@@ -3210,6 +3213,7 @@ impl Niri {
             scene: None,
             scene_loader,
             scene_fade: None,
+            scene_was_shown: false,
             scene_path: PathBuf::new(),
             scene_problem: None,
             hotkey_overlay,
@@ -4932,6 +4936,7 @@ impl Niri {
                     self.scene_fade = (!anim.is_done()).then_some(anim);
                 }
                 self.scene = Some(Rc::new(LoadedScene::new(scene)));
+                self.scene_was_shown = true;
                 self.scene_path = path;
             }
             Err(err) => {
@@ -4986,6 +4991,7 @@ impl Niri {
     #[cfg(test)]
     pub fn show_scene(&mut self, scene: scene::reader::Scene) {
         self.scene = Some(Rc::new(LoadedScene::new(scene)));
+        self.scene_was_shown = true;
         self.scene_problem = None;
         let config = self.config.clone();
         self.apply_scene_viewpoints(&config.borrow());
@@ -5580,7 +5586,9 @@ impl Niri {
     ) -> Option<PrimaryGpuTextureRenderElement> {
         let Some(scene) = &self.scene else {
             // The GL objects of a Scene that the config no longer names.
-            scene::render::free_dropped(renderer);
+            if self.scene_was_shown {
+                scene::render::free_dropped(renderer);
+            }
             return None;
         };
         let state = self.output_state.get(output)?;

@@ -1708,13 +1708,15 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
-    /// Returns what this monitor's camera shows now.
-    pub(super) fn camera_view(&self) -> CameraView {
-        CameraView {
+    /// Returns what this monitor's camera shows now, or `None` while no Scene is on screen: the
+    /// monitor then keeps no camera.
+    pub(super) fn camera_view(&self) -> Option<CameraView> {
+        self.options.scene_viewpoints.as_ref()?;
+        Some(CameraView {
             place: self.camera_place(),
             spot: Rc::new(self.camera_spot()),
             travel: self.camera_travel.clone(),
-        }
+        })
     }
 
     /// Makes the camera show what it showed at `before`, and travel from there to the place where
@@ -1728,7 +1730,11 @@ impl<W: LayoutElement> Monitor<W> {
     /// is off. It also does not travel when it would show the same picture without: the same
     /// Viewpoints are around its new place as were around its old one, as when the active
     /// workspace takes its own Viewpoint along.
-    pub(super) fn keep_camera_view(&mut self, before: CameraView) {
+    pub(super) fn keep_camera_view(&mut self, before: Option<CameraView>) {
+        let Some(before) = before else {
+            return;
+        };
+
         // The camera goes on as it did when that shows what it showed.
         self.camera_travel = before.travel;
         if self.camera_spot().shows_the_same_as(&before.spot) {
