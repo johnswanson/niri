@@ -1364,6 +1364,7 @@ mod tests {
                 0.0,
             ),
             viewpoints: [],
+            memory_limit_mib: 1024,
         }
         ");
         assert_debug_snapshot!(do_parse("scene {}").scene, @"
@@ -1373,6 +1374,7 @@ mod tests {
                 0.0,
             ),
             viewpoints: [],
+            memory_limit_mib: 1024,
         }
         ");
 
@@ -1394,6 +1396,7 @@ mod tests {
                 0.0,
             ),
             viewpoints: [],
+            memory_limit_mib: 1024,
         }
         "#);
 
@@ -1427,6 +1430,7 @@ mod tests {
                 0.25,
             ),
             viewpoints: [],
+            memory_limit_mib: 1024,
         }
         "#);
 
@@ -1452,6 +1456,37 @@ mod tests {
         assert_parse_error(
             "scene { dimming 0.2; dimming 0.3; }",
             "duplicate node `dimming`",
+        );
+    }
+
+    #[test]
+    fn parse_scene_memory_limit() {
+        // Without the key the limit is 1024 MiB.
+        assert_debug_snapshot!(do_parse("scene {}").scene.memory_limit_mib, @"1024");
+
+        let parsed = do_parse(r#"scene { file "/a.glb"; memory-limit-mib 256; }"#);
+        assert_debug_snapshot!(parsed.scene.memory_limit_mib, @"256");
+        assert_debug_snapshot!(parsed.scene.memory_limit_bytes(), @"268435456");
+
+        // The largest limit does not overflow as a number of bytes.
+        let parsed = do_parse("scene { memory-limit-mib 4294967295; }");
+        assert_debug_snapshot!(parsed.scene.memory_limit_bytes(), @"4503599626321920");
+
+        assert_parse_error(
+            "scene { memory-limit-mib; }",
+            "additional argument `memory_limit_mib` is required",
+        );
+        assert_parse_error("scene { memory-limit-mib -1; }", "invalid digit");
+        assert_parse_error("scene { memory-limit-mib 0.5; }", "found decimal");
+        assert_parse_error(r#"scene { memory-limit-mib "1024"; }"#, "found string");
+        assert_parse_error("scene { memory-limit-mib 1 2; }", "unexpected argument");
+        assert_parse_error(
+            "scene { memory-limit-mib 1; memory-limit-mib 2; }",
+            "duplicate node `memory-limit-mib`",
+        );
+        assert_parse_error(
+            "scene { memory-limit 1; }",
+            "unexpected node `memory-limit`",
         );
     }
 
@@ -1812,6 +1847,7 @@ mod tests {
                 file "scenes/hall.glb"
                 viewpoint "entrance"
                 viewpoint "nave"
+                memory-limit-mib 512
             }
 
             clipboard {
@@ -2571,6 +2607,7 @@ mod tests {
                     "entrance",
                     "nave",
                 ],
+                memory_limit_mib: 512,
             },
             clipboard: Clipboard {
                 disable_primary: true,

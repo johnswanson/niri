@@ -9,7 +9,7 @@ use crate::FloatOrInt;
 /// background images.
 ///
 /// Without a file the feature is off.
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub struct Scene {
     #[knuffel(child, unwrap(argument))]
     pub file: Option<ScenePath>,
@@ -23,6 +23,27 @@ pub struct Scene {
     /// With an empty list, the positions take the Viewpoints of the file in the file's order.
     #[knuffel(children(name = "viewpoint"), unwrap(argument))]
     pub viewpoints: Vec<String>,
+    /// The memory in MiB above which `niri validate` warns about the Scene.
+    #[knuffel(child, unwrap(argument), default = Self::default().memory_limit_mib)]
+    pub memory_limit_mib: u32,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            file: None,
+            dimming: FloatOrInt(0.),
+            viewpoints: Vec::new(),
+            memory_limit_mib: 1024,
+        }
+    }
+}
+
+impl Scene {
+    /// The memory limit in bytes.
+    pub fn memory_limit_bytes(&self) -> u64 {
+        u64::from(self.memory_limit_mib) << 20
+    }
 }
 
 /// Path to a Scene file, with `~` expanded and a relative path resolved against the directory of
