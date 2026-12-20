@@ -69,6 +69,11 @@ struct Windows {
 // - The green window `floating` floats on the workspace, 100 × 100 from (1100, 50), over the
 //   Drawer. It has focus.
 fn set_up() -> (Fixture, ClientId, Windows) {
+    set_up_with_drawer_config("")
+}
+
+// Like `set_up()`, with `drawer_config` added to the `drawer {}` section of the config.
+fn set_up_with_drawer_config(drawer_config: &str) -> (Fixture, ClientId, Windows) {
     let config = r##"
         layout {
             focus-ring { off; }
@@ -76,6 +81,7 @@ fn set_up() -> (Fixture, ClientId, Windows) {
         }
         drawer {
             background-color "#ff00ff"
+            DRAWER_CONFIG
         }
         hotkey-overlay {
             skip-at-startup
@@ -86,7 +92,8 @@ fn set_up() -> (Fixture, ClientId, Windows) {
             default-floating-position x=1100 y=50 relative-to="top-left"
         }
     "##;
-    let config = Config::parse_mem(config).unwrap();
+    let config = config.replace("DRAWER_CONFIG", drawer_config);
+    let config = Config::parse_mem(&config).unwrap();
 
     let mut f = Fixture::with_config(config);
     f.niri_state().backend.headless().add_renderer().unwrap();
@@ -217,4 +224,75 @@ fn drawer_in_the_overview_is_drawn_over_a_miniature_floating_window() {
     let screen = render(&mut f);
     assert_pixel(&screen, in_miniature, BLUE);
     assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
+}
+
+// A shadow that is green while the Drawer has focus and yellow while it has none. It is opaque from
+// the Drawer's inner edge at x = 853 to x = 838, and gone by x = 808: the shadow's box reaches 30
+// px past the edge, and its blur is 15 px to each side of the box's edge at x = 823.
+const SHADOW: &str = r##"
+    shadow {
+        on
+        color "#00ff00"
+        inactive-color "#ffff00"
+        softness 10
+        spread 30
+    }
+"##;
+
+// Points of the output below the tiled window, by what is there with `SHADOW`.
+const SHADOW_BESIDE_DRAWER: (usize, usize) = (845, 680);
+const WORKSPACE_PAST_SHADOW: (usize, usize) = (700, 680);
+
+#[test]
+fn drawer_shadow_is_drawn_on_the_workspace_beside_the_open_drawer() {
+    let (mut f, _id, _windows) = set_up_with_drawer_config(SHADOW);
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, SHADOW_BESIDE_DRAWER, YELLOW);
+    assert_pixel(&screen, DRAWER_PANEL, MAGENTA);
+    assert_pixel(&screen, DRAWER_WINDOW_OVER_TILED, BLUE);
+
+    let (mut without, _id, _windows) = set_up();
+    let without = render(&mut without);
+    assert_eq!(
+        screen.at(WORKSPACE_PAST_SHADOW.0, WORKSPACE_PAST_SHADOW.1),
+        without.at(WORKSPACE_PAST_SHADOW.0, WORKSPACE_PAST_SHADOW.1),
+        "the shadow must not reach this far"
+    );
+    assert_ne!(
+        without.at(SHADOW_BESIDE_DRAWER.0, SHADOW_BESIDE_DRAWER.1),
+        YELLOW,
+        "the control has no shadow"
+    );
+}
+
+#[test]
+fn drawer_shadow_has_its_active_color_while_the_drawer_has_focus() {
+    let (mut f, id, _windows) = set_up_with_drawer_config(SHADOW);
+    do_action(&mut f, id, Action::FocusDrawerToggle);
+    assert!(f.niri().layout.drawer_has_focus());
+
+    let screen = render(&mut f);
+    assert_pixel(&screen, SHADOW_BESIDE_DRAWER, GREEN);
+}
+
+#[test]
+fn closed_drawer_draws_no_shadow() {
+    let (mut f, id, _windows) = set_up_with_drawer_config(SHADOW);
+    do_action(&mut f, id, Action::CloseDrawer);
+    let screen = render(&mut f);
+
+    let (mut without, id, _windows) = set_up();
+    do_action(&mut without, id, Action::CloseDrawer);
+    let without = render(&mut without);
+
+    // The closed Drawer is just past the right edge of the output, where its shadow would
+    // reach back in.
+    for point in [SHADOW_BESIDE_DRAWER, DRAWER_PANEL, (1279, 680)] {
+        assert_eq!(
+            screen.at(point.0, point.1),
+            without.at(point.0, point.1),
+            "pixel at {point:?}"
+        );
+    }
 }

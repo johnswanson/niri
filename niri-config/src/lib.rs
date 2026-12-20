@@ -4014,6 +4014,27 @@ mod tests {
                     noise: None,
                     saturation: None,
                 },
+                shadow: Shadow {
+                    on: false,
+                    offset: ShadowOffset {
+                        x: FloatOrInt(
+                            0.0,
+                        ),
+                        y: FloatOrInt(
+                            0.0,
+                        ),
+                    },
+                    softness: 30.0,
+                    spread: 5.0,
+                    draw_behind_window: false,
+                    color: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.46666667,
+                    },
+                    inactive_color: None,
+                },
                 default_column_width: Some(
                     Proportion(
                         0.5,

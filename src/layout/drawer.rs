@@ -24,6 +24,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::monitor::InsertPosition;
 use super::scrolling::{Column, ColumnWidth, ViewInset};
+use super::shadow::Shadow;
 use super::tile::Tile;
 use super::workspace::{
     compute_working_area, Workspace, WorkspaceAddWindowTarget, WorkspaceRenderElement,
@@ -33,6 +34,7 @@ use crate::animation::{Animation, Clock};
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::{self, BackgroundEffect, BackgroundEffectElement};
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::RenderCtx;
@@ -79,6 +81,8 @@ pub struct Drawer<W: LayoutElement> {
     ///
     /// In a `RefCell` because drawing it updates its damage tracking.
     background_effect: RefCell<BackgroundEffect>,
+    /// Shadow around the panel.
+    shadow: Shadow,
     /// Where the interactively moved window would land in the Drawer if it were dropped now.
     ///
     /// The layout sets this before each `update_render_elements()`.
@@ -117,6 +121,7 @@ niri_render_elements! {
         InsertHint = CropRenderElement<InsertHintRenderElement>,
         Panel = CropRenderElement<SolidColorRenderElement>,
         BackgroundEffect = CropRenderElement<BackgroundEffectElement>,
+        Shadow = CropRenderElement<ShadowRenderElement>,
     }
 }
 
@@ -151,6 +156,7 @@ impl<W: LayoutElement> Drawer<W> {
             urgent_line_buffer: SolidColorBuffer::default(),
             panel_buffer: SolidColorBuffer::new(output_size, Self::panel_color(&options.drawer)),
             background_effect: RefCell::new(BackgroundEffect::new()),
+            shadow: Shadow::new(options.drawer.shadow),
             insert_hint: None,
             insert_hint_element: InsertHintElement::new(options.layout.insert_hint),
             insert_hint_render_loc: None,
@@ -435,6 +441,7 @@ impl<W: LayoutElement> Drawer<W> {
             .set_color(Self::panel_color(&self.options.drawer));
         self.insert_hint_element
             .update_config(self.options.layout.insert_hint);
+        self.shadow.update_config(self.options.drawer.shadow);
         self.update_background_effect();
         self.update_space_geometry();
     }
@@ -785,6 +792,14 @@ impl<W: LayoutElement> Drawer<W> {
         self.urgent_line_buffer
             .update(self.urgent_line_area().size, self.urgent_line_color());
 
+        self.shadow.update_render_elements(
+            self.panel_buffer.size(),
+            is_active,
+            CornerRadius::default(),
+            self.scale.fractional_scale(),
+            1.,
+        );
+
         self.space
             .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
         self.space
@@ -820,13 +835,15 @@ impl<W: LayoutElement> Drawer<W> {
     pub(super) fn update_shaders(&mut self) {
         self.space.update_shaders();
         self.insert_hint_element.update_shaders();
+        self.shadow.update_shaders();
     }
 
     pub(super) fn refresh(&mut self, is_active: bool, is_focused: bool) {
         self.space.refresh(is_active, is_focused);
     }
 
-    /// Renders the Drawer in output coordinates: its windows, then its panel behind them.
+    /// Renders the Drawer in output coordinates: its windows, then its panel behind them, then
+    /// the shadow of the panel.
     ///
     /// Renders nothing when the Drawer is not visible.
     pub fn render<R: NiriRenderer>(
@@ -935,6 +952,11 @@ impl<W: LayoutElement> Drawer<W> {
                 push!(),
             );
         }
+
+        // The shadow lies beside the panel, outside the Drawer's area, so it gets the wider crop
+        // of the dialogs.
+        self.shadow
+            .render(ctx.renderer, Point::new(0., 0.), push!(dialog_crop_bounds));
     }
 
     /// Returns what the Drawer has under the point, given in output coordinates.

@@ -36,6 +36,16 @@ drawer {
         // saturation 3
     }
 
+    shadow {
+        // on
+        softness 30
+        spread 5
+        offset x=0 y=0
+        draw-behind-window false
+        color "#00000077"
+        // inactive-color "#00000059"
+    }
+
     default-column-width { proportion 1.0; }
     // focus-on-open
 }
@@ -122,6 +132,38 @@ drawer {
     }
 }
 ```
+
+### `shadow`
+
+A shadow around the Drawer's panel.
+It falls on the workspace beside the Drawer, and it slides in and out with the Drawer.
+It is off by default: set `on` to draw it.
+
+With a bright `color`, the shadow is a glow that marks the Drawer.
+
+```kdl
+// A blue glow that gets stronger while the Drawer has focus.
+drawer {
+    shadow {
+        on
+        color "#7fc8ffaa"
+        inactive-color "#7fc8ff55"
+        softness 40
+        spread 4
+    }
+}
+```
+
+The block takes the same properties as the [`shadow`](./Configuration:-Layout.md#shadow) of windows in the `layout {}` section:
+
+- `softness`: how far the shadow fades out, in logical pixels.
+- `spread`: how far the shadow reaches beyond the panel before it starts to fade, in logical pixels.
+- `offset`: moves the shadow relative to the panel. Unlike the shadow of windows, the default is no offset.
+- `color`: the color and opacity of the shadow while the Drawer has focus.
+- `inactive-color`: the color while the workspace has focus. By default, this is `color` at three quarters of its opacity.
+- `draw-behind-window`: set to `true` to draw the shadow behind the panel too, where it shows through a translucent panel.
+
+The shadow stays inside the same area as the Drawer: the area that bars and other layer-shell surfaces with an exclusive zone leave free.
 
 ### `default-column-width`
 

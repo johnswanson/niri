@@ -1,9 +1,9 @@
 use knuffel::errors::DecodeError;
 
-use crate::appearance::{BackgroundEffect, BackgroundEffectRule};
+use crate::appearance::{BackgroundEffect, BackgroundEffectRule, Shadow, ShadowOffset, ShadowRule};
 use crate::layout::{DefaultPresetSize, PresetSize};
 use crate::utils::{Flag, MergeWith};
-use crate::Color;
+use crate::{Color, FloatOrInt};
 
 /// Default color of the Drawer's panel: slightly darker than the default workspace background.
 pub const DEFAULT_BACKGROUND_COLOR: Color = Color::from_array_unpremul([0.2, 0.2, 0.2, 1.]);
@@ -20,6 +20,8 @@ pub struct Drawer {
     pub opacity: f32,
     /// Effect drawn behind the Drawer's panel, visible when the panel is not opaque.
     pub background_effect: BackgroundEffect,
+    /// Shadow drawn around the Drawer's panel. With a bright color, it is a glow.
+    pub shadow: Shadow,
     /// Width of a new column in the Drawer, where a proportion is of the Drawer's width.
     ///
     /// `None` leaves the width to the window.
@@ -36,6 +38,15 @@ impl Default for Drawer {
             background_color: DEFAULT_BACKGROUND_COLOR,
             opacity: 1.,
             background_effect: BackgroundEffect::default(),
+            // The panel spans the height of the working area, so a shadow shifted down would
+            // only be uneven at the top and the bottom.
+            shadow: Shadow {
+                offset: ShadowOffset {
+                    x: FloatOrInt(0.),
+                    y: FloatOrInt(0.),
+                },
+                ..Shadow::default()
+            },
             default_column_width: Some(PresetSize::Proportion(1.)),
             focus_on_open: false,
         }
@@ -65,6 +76,8 @@ pub struct DrawerPart {
     pub opacity: Option<f32>,
     #[knuffel(child, default)]
     pub background_effect: BackgroundEffectRule,
+    #[knuffel(child, default)]
+    pub shadow: ShadowRule,
     #[knuffel(child)]
     pub default_column_width: Option<DefaultPresetSize>,
     #[knuffel(child)]
@@ -76,6 +89,7 @@ impl MergeWith<DrawerPart> for Drawer {
         merge_clone!((self, part), edge, background_color, opacity);
         merge!((self, part), focus_on_open);
         self.background_effect.merge_with(&part.background_effect);
+        self.shadow.merge_with(&part.shadow);
 
         if let Some(DrawerWidth(width)) = part.width {
             self.width = width;
@@ -183,6 +197,27 @@ mod tests {
                 noise: None,
                 saturation: None,
             },
+            shadow: Shadow {
+                on: false,
+                offset: ShadowOffset {
+                    x: FloatOrInt(
+                        0.0,
+                    ),
+                    y: FloatOrInt(
+                        0.0,
+                    ),
+                },
+                softness: 30.0,
+                spread: 5.0,
+                draw_behind_window: false,
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.46666667,
+                },
+                inactive_color: None,
+            },
             default_column_width: Some(
                 Proportion(
                     1.0,
@@ -210,6 +245,34 @@ mod tests {
     #[test]
     fn parse_full_width_as_integer() {
         assert_eq!(do_parse("drawer { width 1; }").width, 1.);
+    }
+
+    #[test]
+    fn parse_shadow_as_a_glow() {
+        let parsed = do_parse(
+            r##"
+            drawer {
+                shadow {
+                    on
+                    color "#00ff0080"
+                    softness 40
+                    spread 4
+                }
+            }
+            "##,
+        );
+        assert!(parsed.shadow.on);
+        assert_eq!(
+            parsed.shadow.color,
+            Color::from_rgba8_unpremul(0, 255, 0, 0x80)
+        );
+        assert_eq!(parsed.shadow.softness, 40.);
+        assert_eq!(parsed.shadow.spread, 4.);
+        // Unlike a window's shadow, the Drawer's shadow is not shifted down by default.
+        assert_eq!(
+            (parsed.shadow.offset.x.0, parsed.shadow.offset.y.0),
+            (0., 0.)
+        );
     }
 
     #[test]
@@ -299,6 +362,27 @@ mod tests {
                 saturation: Some(
                     2.0,
                 ),
+            },
+            shadow: Shadow {
+                on: false,
+                offset: ShadowOffset {
+                    x: FloatOrInt(
+                        0.0,
+                    ),
+                    y: FloatOrInt(
+                        0.0,
+                    ),
+                },
+                softness: 30.0,
+                spread: 5.0,
+                draw_behind_window: false,
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.46666667,
+                },
+                inactive_color: None,
             },
             default_column_width: Some(
                 Proportion(

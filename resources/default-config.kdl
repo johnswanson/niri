@@ -356,6 +356,13 @@ drawer {
     // background-color "#222222"
     // opacity 0.9
 
+    // Uncomment this for a glow around the Drawer.
+    // shadow {
+    //     on
+    //     color "#7fc8ffaa"
+    //     softness 40
+    // }
+
     // Width of a new column in the Drawer, as a proportion of the Drawer's width.
     // default-column-width { proportion 0.5; }
 
