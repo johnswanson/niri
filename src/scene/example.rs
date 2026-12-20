@@ -425,7 +425,9 @@ fn to_glb(hall: &Boxes) -> Vec<u8> {
 #[cfg(test)]
 mod tiles;
 #[cfg(test)]
-pub use tiles::{bc7_block, bc7_level, compressed_tiles, tiles, TILES_VIEWPOINTS};
+pub use tiles::{
+    bc7_block, bc7_level, compressed_tiles, tiles, tiles_with_an_unusable_ktx2, TILES_VIEWPOINTS,
+};
 
 #[cfg(test)]
 mod tests {

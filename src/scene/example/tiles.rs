@@ -2,6 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::io::Cursor;
+use std::iter::zip;
 
 use glam::Vec3;
 use gltf::json::accessor::{ComponentType, Type};
@@ -15,6 +16,7 @@ use image::{ImageFormat, Rgb, RgbImage};
 
 use super::*;
 use crate::scene::ktx2::{self, BlockFormat};
+use crate::scene::reader::KTX2_EXTENSION;
 
 /// The name of the one Viewpoint of the tiles.
 pub const TILES_VIEWPOINTS: [&str; 1] = ["room"];
@@ -28,6 +30,11 @@ pub const TILES_VIEWPOINTS: [&str; 1] = ["room"];
 ///
 /// The Viewpoint stands at (0, 1.5, 4) and looks along -Z with a vertical field of view of 90°.
 pub fn tiles() -> Vec<u8> {
+    room(plain_pictures().map(RoomTexture::plain))
+}
+
+/// The PNG picture of the floor and the JPEG picture of the wall.
+fn plain_pictures() -> [RoomPicture; 2] {
     // Two by two tiles of 16 pixels, light at the top left.
     let tiles = RgbImage::from_fn(32, 32, |x, y| {
         let light = (x / 16 + y / 16) % 2 == 0;
@@ -49,19 +56,37 @@ pub fn tiles() -> Vec<u8> {
         .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 95))
         .unwrap();
 
-    room([
-        Picture {
+    [
+        RoomPicture {
             name: "tiles",
             mime_type: "image/png",
             bytes: png.into_inner(),
-            is_ktx2: false,
         },
-        Picture {
+        RoomPicture {
             name: "painting",
             mime_type: "image/jpeg",
             bytes: jpeg,
-            is_ktx2: false,
         },
+    ]
+}
+
+/// Generates the tiles with a second picture for the floor that niri cannot use: the room of
+/// [`tiles`], whose floor texture also names a KTX2 file of Basis Universal data, image 2 of the
+/// file with the name "tiles-basis", through `KHR_texture_basisu`. niri draws the floor from
+/// its PNG picture, so the room looks as that of [`tiles`] does.
+pub fn tiles_with_an_unusable_ktx2() -> Vec<u8> {
+    let [floor, wall] = plain_pictures();
+    let basis = ktx2::write(BlockFormat::Bc7, 4, 4, &[bc7_level(4, 4, |_, _| [0; 3])]);
+    room([
+        RoomTexture {
+            plain: Some(floor),
+            in_extension: Some(RoomPicture {
+                name: "tiles-basis",
+                mime_type: "image/ktx2",
+                bytes: ktx2::as_basis_universal(basis),
+            }),
+        },
+        RoomTexture::plain(wall),
     ])
 }
 
@@ -103,18 +128,16 @@ pub fn compressed_tiles() -> Vec<u8> {
     );
 
     room([
-        Picture {
+        RoomTexture::in_extension(RoomPicture {
             name: "tiles",
             mime_type: "image/ktx2",
             bytes: ktx2::write(BlockFormat::Bc7, 32, 32, &floor),
-            is_ktx2: true,
-        },
-        Picture {
+        }),
+        RoomTexture::in_extension(RoomPicture {
             name: "painting",
             mime_type: "image/ktx2",
             bytes: ktx2::write(BlockFormat::Bc7, 32, 16, &[painting]),
-            is_ktx2: true,
-        },
+        }),
     ])
 }
 
@@ -155,19 +178,57 @@ pub fn bc7_level(width: u32, height: u32, color: impl Fn(u32, u32) -> [u8; 3]) -
 }
 
 /// A picture of the room, as an image of the file.
-struct Picture {
+struct RoomPicture {
     name: &'static str,
     mime_type: &'static str,
     bytes: Vec<u8>,
-    /// Whether the texture of the picture names it through `KHR_texture_basisu`, as its only
-    /// picture.
-    is_ktx2: bool,
 }
 
-/// Builds the room of the tiles with the given pictures on its floor and on its wall.
-fn room(pictures: [Picture; 2]) -> Vec<u8> {
-    let any_ktx2 = pictures.iter().any(|picture| picture.is_ktx2);
-    let is_ktx2 = [pictures[0].is_ktx2, pictures[1].is_ktx2];
+/// The pictures that a texture of the room names. It names at least one.
+struct RoomTexture {
+    /// The picture that the texture names as its source, which every reader of glTF finds.
+    plain: Option<RoomPicture>,
+    /// The picture that the texture names through `KHR_texture_basisu`.
+    in_extension: Option<RoomPicture>,
+}
+
+impl RoomTexture {
+    fn plain(picture: RoomPicture) -> Self {
+        Self {
+            plain: Some(picture),
+            in_extension: None,
+        }
+    }
+
+    fn in_extension(picture: RoomPicture) -> Self {
+        Self {
+            plain: None,
+            in_extension: Some(picture),
+        }
+    }
+}
+
+/// Builds the room of the tiles with the given textures on its floor and on its wall. The
+/// images of the file are the plain pictures of the two, and then those in the extension.
+fn room(textures: [RoomTexture; 2]) -> Vec<u8> {
+    let any_in_extension = textures.iter().any(|t| t.in_extension.is_some());
+    let any_without_plain = textures.iter().any(|t| t.plain.is_none());
+
+    // For each texture, the indices of its images in the file.
+    let mut pictures = Vec::new();
+    let mut plain = [None; 2];
+    let mut in_extension = [None; 2];
+    let [floor_texture, wall_texture] = textures;
+    let (plains, extensions) = (
+        [floor_texture.plain, wall_texture.plain],
+        [floor_texture.in_extension, wall_texture.in_extension],
+    );
+    for (picture, index) in zip(plains, &mut plain).chain(zip(extensions, &mut in_extension)) {
+        if let Some(picture) = picture {
+            *index = Some(pictures.len() as u32);
+            pictures.push(picture);
+        }
+    }
 
     let floor = Part {
         positions: [[-6., 0., 6.], [6., 0., 6.], [6., 0., -10.], [-6., 0., -10.]]
@@ -281,11 +342,10 @@ fn room(pictures: [Picture; 2]) -> Vec<u8> {
     }
 
     let mut images = Vec::new();
-    for Picture {
+    for RoomPicture {
         name,
         mime_type,
         bytes,
-        ..
     } in pictures
     {
         images.push(json::Image {
@@ -308,23 +368,20 @@ fn room(pictures: [Picture; 2]) -> Vec<u8> {
         wrap_t: Valid(wrap),
         ..Default::default()
     };
-    let texture = |index: u32| {
-        // No image, which the file states by leaving the source out.
-        let (source, extensions) = if is_ktx2[index as usize] {
+    let texture = |index: usize| {
+        let extensions = in_extension[index].map(|image| {
             let mut others = serde_json::Map::new();
             others.insert(
-                "KHR_texture_basisu".to_owned(),
-                serde_json::json!({ "source": index }),
+                KTX2_EXTENSION.to_owned(),
+                serde_json::json!({ "source": image }),
             );
-            let extensions = json::extensions::texture::Texture { others };
-            (Index::new(u32::MAX), Some(extensions))
-        } else {
-            (Index::new(index), None)
-        };
+            json::extensions::texture::Texture { others }
+        });
         json::Texture {
             name: None,
-            sampler: Some(Index::new(index)),
-            source,
+            sampler: Some(Index::new(index as u32)),
+            // The file states that a texture has no plain picture by leaving the source out.
+            source: Index::new(plain[index].unwrap_or(u32::MAX)),
             extensions,
             extras: Default::default(),
         }
@@ -353,10 +410,12 @@ fn room(pictures: [Picture; 2]) -> Vec<u8> {
 
     let mut extensions_used = vec!["KHR_materials_unlit".to_owned()];
     let mut extensions_required = Vec::new();
-    if any_ktx2 {
-        extensions_used.push("KHR_texture_basisu".to_owned());
+    if any_in_extension {
+        extensions_used.push(KTX2_EXTENSION.to_owned());
+    }
+    if any_without_plain {
         // A reader that lacks the extension finds no picture in the textures.
-        extensions_required.push("KHR_texture_basisu".to_owned());
+        extensions_required.push(KTX2_EXTENSION.to_owned());
     }
 
     let root = json::Root {

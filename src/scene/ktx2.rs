@@ -276,6 +276,14 @@ pub fn write(format: BlockFormat, width: u32, height: u32, levels: &[Vec<u8>]) -
     file
 }
 
+/// Makes a KTX2 file one of Basis Universal data (UASTC), which niri does not use: such a file
+/// names no Vulkan format.
+#[cfg(test)]
+pub fn as_basis_universal(mut file: Vec<u8>) -> Vec<u8> {
+    file[12..16].copy_from_slice(&0u32.to_le_bytes());
+    file
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

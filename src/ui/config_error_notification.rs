@@ -342,7 +342,9 @@ pub fn scene_problem_text(problem: &Problem, markup: bool) -> String {
         Problem::CannotBeDrawn { path } => scene_draw_error_text(path, markup),
         Problem::UnknownViewpoint { name, path, .. } => unknown_viewpoint_text(name, path, markup),
         // niri shows such a Scene, and raises no notice for it.
-        Problem::MissingMipLevels { .. } | Problem::OverMemoryLimit { .. } => problem.to_string(),
+        Problem::UnusedCompressedPicture { .. }
+        | Problem::MissingMipLevels { .. }
+        | Problem::OverMemoryLimit { .. } => problem.to_string(),
     }
 }
 

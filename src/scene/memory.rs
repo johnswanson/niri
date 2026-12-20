@@ -110,6 +110,7 @@ mod tests {
             meshes: vec![Mesh::default()],
             textures: vec![texture],
             viewpoints: Vec::new(),
+            fallbacks: Vec::new(),
         };
 
         let memory = estimate(&scene);
@@ -139,6 +140,7 @@ mod tests {
             meshes: vec![Mesh::default()],
             textures: vec![texture],
             viewpoints: Vec::new(),
+            fallbacks: Vec::new(),
         };
 
         let memory = estimate(&scene);

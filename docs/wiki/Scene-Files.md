@@ -188,6 +188,7 @@ A texture names a KTX2 picture in one of two places:
 - In its `KHR_texture_basisu` extension, as `"extensions": { "KHR_texture_basisu": { "source": 3 } }`, where 3 is the index of the image.
   The texture may name a PNG or a JPEG in its plain `source` as well, for other programs.
   niri takes the KTX2 file if it can use it, and the plain picture if it cannot.
+  The plain picture is not compressed, so niri then warns in its log when it loads the file, and `niri validate` warns too: both name the texture and say why the KTX2 file cannot be used.
 - In its plain `source`, where a PNG would be.
 
 Both are a convention of niri and not standard glTF.
@@ -361,6 +362,7 @@ A running niri is not needed, and nothing changes on screen.
 | `Scene "…" cannot be loaded: the glTF file cannot be used: …` | The file breaks a rule of this page. The rest of the line names the accessor, the image, the camera, or the fault. |
 | `Scene "…" has no Viewpoint named "…", which the scene section lists, …` | The `scene` section of the config lists a name that the file does not contain. The rest of the line gives the names that it does contain. |
 | `Scene "…" has no Viewpoint named "…", which the workspace "…" names, …` | A named workspace of the config has an own Viewpoint that the file does not contain. |
+| `Scene "…" draws texture … from its PNG or JPEG picture, …` | A texture names a KTX2 file that niri cannot use, and a PNG or a JPEG [beside it](#how-a-texture-names-a-ktx2-file). niri shows the Scene and draws the texture from that picture, uncompressed. The rest of the line names the image of the KTX2 file and its fault. |
 | `Scene "…" has … compressed texture(s) without all mip levels, …` | KTX2 pictures of the file lack some of their [mip levels](#mip-levels). niri shows the Scene, and those textures flicker where they are drawn small. |
 | `Scene "…" takes about … MiB of memory, which is more than the memory-limit-mib of …` | The Scene is over the limit of the config. niri shows it all the same. The rest of the line gives the size of each [copy](#memory). |
 
@@ -373,6 +375,7 @@ niri reads a changed file at the next load of the config: after you export the f
 
 If the Scene does not appear, niri shows a notice at the top of the screen that names the file or the Viewpoint, and its log has the reason.
 The log has the line of the table in the same words.
+The log also has the line of a texture that is drawn from its PNG or JPEG picture, although niri shows such a Scene.
 When niri runs as a systemd service, the log is in the journal: `journalctl -ef /usr/bin/niri`.
 
 A file that loads can still fail on the GPU, which `niri validate` does not use.

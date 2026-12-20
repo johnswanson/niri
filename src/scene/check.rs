@@ -8,7 +8,7 @@ use niri_config::Config;
 
 use super::memory::{self, Memory};
 use super::path::ViewpointNames;
-use super::reader::{Texture, Viewpoint};
+use super::reader::{Fallback, Scene, Texture, Viewpoint};
 
 /// Something about the Scene of a config that its user should know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,16 @@ pub enum Problem {
         workspace: Option<String>,
         /// The names of the Viewpoints that the file does contain, in its order.
         known: Vec<String>,
+    },
+    /// A texture of the Scene names a KTX2 file that niri cannot use, and a PNG or JPEG picture
+    /// beside it, from which niri draws it. niri shows such a Scene, which takes more memory
+    /// than its author meant.
+    UnusedCompressedPicture {
+        path: PathBuf,
+        /// The index of the texture in the file.
+        texture: usize,
+        /// Why niri cannot use the KTX2 file, starting with the name of its image.
+        reason: String,
     },
     /// Compressed textures of the Scene lack some of their mip levels, which niri cannot make,
     /// so they flicker where they are drawn small. niri shows such a Scene.
@@ -65,6 +75,8 @@ pub fn check(config: &Config) -> Vec<Problem> {
     let names = ViewpointNames::from_config(config);
     let mut problems = unknown_viewpoints(path, &scene.viewpoints, &names);
 
+    problems.extend(unused_compressed_pictures(path, &scene));
+
     let has_all_levels = |texture: &&Texture| {
         let (width, height) = (texture.width, texture.height);
         texture.data.has_all_mip_levels(width, height)
@@ -87,6 +99,18 @@ pub fn check(config: &Config) -> Vec<Problem> {
     }
 
     problems
+}
+
+/// Returns a [`Problem::UnusedCompressedPicture`] for each texture of `scene`, the Scene of the
+/// file at `path`, that niri draws from its PNG or JPEG picture because it cannot use the KTX2
+/// file that the texture also names.
+pub fn unused_compressed_pictures(path: &Path, scene: &Scene) -> Vec<Problem> {
+    let problem = |fallback: &Fallback| Problem::UnusedCompressedPicture {
+        path: path.to_owned(),
+        texture: fallback.texture,
+        reason: fallback.reason.clone(),
+    };
+    scene.fallbacks.iter().map(problem).collect()
 }
 
 /// Returns a [`Problem::UnknownViewpoint`] for each of `names` that is not the name of one of
@@ -154,6 +178,18 @@ impl fmt::Display for Problem {
                 write!(
                     f,
                     ", so niri shows no Scene; the Viewpoints of the file are: {known}"
+                )
+            }
+            Self::UnusedCompressedPicture {
+                path,
+                texture,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "Scene {path:?} draws texture {texture} from its PNG or JPEG picture, which \
+                     is not compressed and takes more memory, because niri cannot use the KTX2 \
+                     file that the texture also names: {reason}"
                 )
             }
             Self::MissingMipLevels { path, textures } => {
@@ -333,6 +369,24 @@ mod tests {
             "Scene \"/scenes/big.glb\" takes about 2100.5 MiB of memory, which is more than the \
              memory-limit-mib of 1024: 1200.0 MiB on the GPU with the mipmaps of its textures, \
              and 900.5 MiB in main memory",
+        );
+    }
+
+    #[test]
+    fn a_texture_drawn_from_its_png_for_an_unusable_ktx2_file_is_reported_with_the_reason() {
+        let dir = TempDir::new("scene-check-fallback");
+        let tiles = dir.path("tiles.glb");
+        fs::write(&tiles, example::tiles_with_an_unusable_ktx2()).unwrap();
+
+        assert_eq!(
+            texts(&config(&tiles)),
+            [format!(
+                "Scene {tiles:?} draws texture 0 from its PNG or JPEG picture, which is not \
+                 compressed and takes more memory, because niri cannot use the KTX2 file that \
+                 the texture also names: image 2 (\"tiles-basis\") holds Basis Universal data \
+                 (UASTC), which niri does not transcode: transcode it to BC7, for example with \
+                 `ktx transcode --target bc7`"
+            )],
         );
     }
 

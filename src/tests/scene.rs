@@ -207,6 +207,7 @@ fn textured_scene(meshes: Vec<Mesh>, textures: Vec<Texture>) -> Scene {
         meshes,
         textures,
         viewpoints: vec![viewpoint()],
+        fallbacks: Vec::new(),
     }
 }
 
@@ -866,6 +867,7 @@ pub(super) fn three_walls() -> Scene {
             in_front("blue", 100.),
             in_front("green", 50.),
         ],
+        fallbacks: Vec::new(),
     }
 }
 

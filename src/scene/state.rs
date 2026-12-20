@@ -140,6 +140,11 @@ impl State {
 
         match result {
             Ok(scene) => {
+                // The Scene is shown, so this is no problem of the kind that `problem` holds.
+                for problem in check::unused_compressed_pictures(&path, &scene) {
+                    warn!("{problem}");
+                }
+
                 // A Scene that replaces another one appears at once. A fade-in that is running
                 // goes on with the new Scene.
                 if self.scene.is_none() {

@@ -24,6 +24,19 @@ pub struct Scene {
     pub textures: Vec<Texture>,
     /// The Viewpoints, in the order in which the file's nodes hold them.
     pub viewpoints: Vec<Viewpoint>,
+    /// The textures that are drawn from their PNG or JPEG picture, because niri cannot use the
+    /// KTX2 file that they also name.
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// A texture of the file that names two pictures, of which niri took the uncompressed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fallback {
+    /// The index of the texture in the file.
+    pub texture: usize,
+    /// Why niri cannot use the KTX2 file, starting with the name of its image:
+    /// "image 1 holds Basis Universal data".
+    pub reason: String,
 }
 
 /// Triangles in the coordinates of the Scene.
@@ -399,8 +412,8 @@ impl Reading<'_> {
     /// of the Scene. A picture is decoded once, also when its textures wrap in different ways.
     ///
     /// A texture can name two pictures: a KTX2 file through `KHR_texture_basisu`, and a picture
-    /// for the readers that lack the extension. The first is taken if niri can use it, and the
-    /// second otherwise.
+    /// for the readers that lack the extension. The first is taken if niri can use it. Otherwise
+    /// the second is taken, and [`Scene::fallbacks`] records that.
     fn texture(&mut self, texture: &gltf::Texture) -> Result<usize, ReadError> {
         if let Some(index) = self.textures[texture.index()] {
             return Ok(index);
@@ -470,14 +483,25 @@ impl Reading<'_> {
         }
 
         // One of the two pictures exists, so the loop found a texture or an error.
-        let index = found.ok_or_else(|| first_error.unwrap())?;
+        let index = match (found, first_error) {
+            (Some(index), None) => index,
+            (Some(index), Some(ReadError::Invalid(reason))) => {
+                self.scene.fallbacks.push(Fallback {
+                    texture: texture.index(),
+                    reason,
+                });
+                index
+            }
+            (_, Some(err)) => return Err(err),
+            (None, None) => unreachable!(),
+        };
         self.textures[texture.index()] = Some(index);
         Ok(index)
     }
 }
 
 /// The glTF extension through which a texture names a KTX2 file as its picture.
-const KTX2_EXTENSION: &str = "KHR_texture_basisu";
+pub(super) const KTX2_EXTENSION: &str = "KHR_texture_basisu";
 
 /// Returns the error for an image of the file that niri cannot use. `reason` follows the name of
 /// the image: "is empty".
@@ -1617,6 +1641,27 @@ mod tests {
         assert_eq!(
             scene.textures[0].data,
             TextureData::Rgba8(vec![255, 0, 0, 255])
+        );
+    }
+
+    #[test]
+    fn a_texture_that_falls_back_to_its_png_is_recorded_with_the_reason() {
+        let (json, bin) = triangle_with_two_pictures(&ktx2_picture());
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(scene.fallbacks, []);
+
+        let basis = ktx2::as_basis_universal(ktx2_picture());
+        let (json, bin) = triangle_with_two_pictures(&basis);
+        let scene = read(&glb(&json, &bin)).unwrap();
+        assert_eq!(
+            scene.fallbacks,
+            [Fallback {
+                texture: 0,
+                reason: "image 1 (\"blocks\") holds Basis Universal data (UASTC), which niri \
+                         does not transcode: transcode it to BC7, for example with `ktx \
+                         transcode --target bc7`"
+                    .to_owned(),
+            }]
         );
     }
 
