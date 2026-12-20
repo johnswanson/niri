@@ -11,7 +11,7 @@ use smithay::backend::renderer::gles::{
     GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform, UniformName, UniformType,
 };
 use smithay::backend::renderer::{Color32F, Texture as _};
-use smithay::utils::{Buffer, Logical, Physical, Rectangle, Size};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size};
 
 use crate::render_helpers::shader_element::{ShaderProgram, ShaderRenderElement};
 use crate::render_helpers::shaders::{mat3_uniform, ProgramType};
@@ -47,6 +47,19 @@ pub fn compile_program(renderer: &mut GlesRenderer) -> Result<ShaderProgram, Gle
         ],
         &["niri_tex_sharp", "niri_tex_blurred"],
     )
+}
+
+/// Grows `geometry` on each side by the farthest that glass bends, the refraction distance, so
+/// that a capture of it holds what the bend reads.
+pub fn with_margin(
+    geometry: Rectangle<f64, Logical>,
+    glass: niri_config::Glass,
+) -> Rectangle<f64, Logical> {
+    let margin = glass.refraction.max(0.).ceil();
+    let mut geometry = geometry;
+    geometry.loc -= Point::from((margin, margin));
+    geometry.size += Size::from((margin * 2., margin * 2.));
+    geometry
 }
 
 /// One draw of glass from a sharp and a blurred copy of the backdrop.

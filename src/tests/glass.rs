@@ -1,14 +1,16 @@
-//! Glass over the wallpaper, in xray mode.
+//! Glass over the wallpaper in xray mode, and over the Scene without xray.
 
 use niri_config::{BackgroundEffectRule, Color, Config, FloatOrInt, Glass};
+use niri_ipc::PositionChange;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
 use super::client::LayerConfigureProps;
-use super::scene::{assert_color, at, base_config, set_up, BLUE, RED};
+use super::scene::{assert_color, at, base_config, rectangle, scene, set_up, BLUE, GRAY, RED};
 use super::scene_effects::{open_window, with_effect};
-use super::screen::{render_output, Screen};
+use super::screen::{render_output, Screen, TrackedOutput};
 use super::*;
+use crate::scene::reader::Scene;
 
 // The window that `open_window` opens spans x from 16 to 216 and y from 16 to 184. Behind it the
 // wallpaper is red left of x = 116, blue from there to x = 230, and red from x = 230 on.
@@ -39,8 +41,13 @@ fn config(glass: Glass, effect: BackgroundEffectRule) -> Config {
 
 /// Opens a red background layer surface of the given width along the given edge.
 fn red_stripe(f: &mut Fixture, edge: Anchor, width: u16) {
+    red_stripe_on(f, Layer::Background, edge, width);
+}
+
+/// Opens a red layer surface on the given layer, of the given width along the given edge.
+fn red_stripe_on(f: &mut Fixture, layer: Layer, edge: Anchor, width: u16) {
     let id = f.add_client();
-    let layer = f.client(id).create_layer(None, Layer::Background, "");
+    let layer = f.client(id).create_layer(None, layer, "");
     let surface = layer.surface.clone();
     layer.set_configure_props(LayerConfigureProps {
         anchor: Some(edge | Anchor::Top | Anchor::Bottom),
@@ -200,4 +207,137 @@ fn band_of_refraction_shrinks_with_the_window_in_the_overview() {
         (normal / 2 - 1..=normal / 2 + 1).contains(&zoomed_out),
         "{zoomed_out} in the overview, {normal} outside it"
     );
+}
+
+/// A Scene that is blue left of x = 230 and red from there on, as the wallpaper of the xray
+/// tests is right of x = 116.
+fn blue_then_red() -> Scene {
+    scene(vec![
+        rectangle([-4., 0.3], [-2., 2.], -1., [0., 0., 1.]),
+        rectangle([0.3, 4.], [-2., 2.], -1., [1., 0., 0.]),
+    ])
+}
+
+/// Glass, or plain blur without it, with `xray` as given and no noise and no saturation.
+fn effect_over_scene(glass: bool, xray: Option<bool>) -> BackgroundEffectRule {
+    BackgroundEffectRule {
+        xray,
+        ..effect(glass)
+    }
+}
+
+fn render_over_scene(glass: Glass, effect: BackgroundEffectRule) -> Screen {
+    let mut config = with_effect(base_config(), Some(effect));
+    config.glass = glass;
+    let mut f = set_up(config, (400, 200));
+    f.niri().show_scene(blue_then_red());
+    open_window(&mut f);
+    render_output(&mut f, 1)
+}
+
+#[test]
+fn glass_with_xray_unset_bends_the_scene_and_not_the_workspace_background_color() {
+    let clear = Glass {
+        frost: 0.,
+        ..Default::default()
+    };
+
+    // Beside the window the Scene is as it is.
+    let glass = render_over_scene(clear, effect_over_scene(true, None));
+    assert_color(at(&glass, (223, 100)), BLUE);
+    assert_color(at(&glass, (240, 100)), RED);
+
+    // Near the edge the window shows the red of the Scene from beyond the edge.
+    let [r, _, b, _] = at(&glass, INSIDE_RIGHT_EDGE);
+    assert!(r > 200 && b < 100, "{:?}", at(&glass, INSIDE_RIGHT_EDGE));
+    // The middle shows the sharp blue, tinted toward white by the default 0.08.
+    assert_color(at(&glass, MIDDLE), [20, 20, 255, 255]);
+    assert_ne!(at(&glass, MIDDLE), GRAY);
+
+    // Plain blur without xray, the control, shows the blue at the edge.
+    let blurred = render_over_scene(clear, effect_over_scene(false, Some(false)));
+    let [r, _, b, _] = at(&blurred, INSIDE_RIGHT_EDGE);
+    assert!(b > 150 && r < 100, "{:?}", at(&blurred, INSIDE_RIGHT_EDGE));
+}
+
+#[test]
+fn glass_with_xray_true_bends_the_workspace_background_color_and_not_the_scene() {
+    let clear = Glass {
+        rim: 0.,
+        frost: 0.,
+        tint: 0.,
+        ..Default::default()
+    };
+    let screen = render_over_scene(clear, effect_over_scene(true, Some(true)));
+
+    // Xray sees neither the blue nor the red of the Scene, beyond the edge or behind the window.
+    assert_color(at(&screen, INSIDE_RIGHT_EDGE), GRAY);
+    assert_color(at(&screen, MIDDLE), GRAY);
+    assert_color(at(&screen, (240, 100)), RED);
+}
+
+#[test]
+fn glass_without_xray_near_the_edge_of_the_output_bends_in_the_edge_of_the_output() {
+    // Only the bend changes the backdrop.
+    let bend_alone = Glass {
+        chromatic_aberration: 0.,
+        rim: 0.,
+        frost: 0.,
+        tint: 0.,
+        ..Default::default()
+    };
+    // Without saturation the glass shows the blue in gray, so it tells the glass from a hole in
+    // it, through which the blue of the Scene would show.
+    let effect = BackgroundEffectRule {
+        saturation: Some(FloatOrInt(0.)),
+        ..effect_over_scene(true, Some(false))
+    };
+    let screen = render_over_scene(bend_alone, effect);
+    let gray_blue = at(&screen, (60, 100));
+    let [r, g, b, _] = gray_blue;
+    assert!(r == g && g == b, "{gray_blue:?}");
+
+    // The window is 16 pixels from the left and the top edge of the output, closer than the
+    // refraction distance, so the bend there reads up to the edge of the output, where the Scene
+    // is blue.
+    for point in [
+        (17, 100),
+        (20, 100),
+        (100, 17),
+        (100, 20),
+        (17, 17),
+        (20, 182),
+    ] {
+        assert_eq!(at(&screen, point), gray_blue, "at {point:?}");
+    }
+}
+
+#[test]
+fn glass_without_xray_leaves_nothing_stale_in_its_margin_after_it_moves() {
+    let config = with_effect(base_config(), Some(effect_over_scene(true, None)));
+    let mut f = set_up(config, (400, 200));
+    // A red stripe above the windows, from x = 360 on.
+    red_stripe_on(&mut f, Layer::Top, Anchor::Right, 40);
+    open_window(&mut f);
+    f.niri().layout.set_window_floating(None, true);
+    let move_to = |f: &mut Fixture, x| {
+        let (x, y) = (PositionChange::SetFixed(x), PositionChange::SetFixed(16.));
+        f.niri().layout.move_floating_window(None, x, y, false);
+        f.niri_complete_animations();
+    };
+    move_to(&mut f, 0.);
+
+    let mut tracked = TrackedOutput::new(&mut f, 1);
+    tracked.render(&mut f);
+
+    // The window moves to 20 pixels left of the stripe, within the refraction distance. The
+    // stripe is above the glass, so the glass must not bend it in.
+    move_to(&mut f, 140.);
+    let screen = tracked.render(&mut f);
+    let anew = render_output(&mut f, 1);
+    assert_eq!(at(&anew, (370, 100)), RED);
+    let stale = (0..200)
+        .flat_map(|y| (0..400).map(move |x| (x, y)))
+        .find(|&point| at(&screen, point) != at(&anew, point));
+    assert_eq!(stale, None, "the first stale pixel");
 }
