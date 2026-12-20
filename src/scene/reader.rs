@@ -184,6 +184,14 @@ fn read_within(bytes: &[u8], limits: Limits) -> Result<Scene, ReadError> {
     check_header(bytes)?;
     let gltf = Gltf::from_slice(bytes).map_err(|err| invalid(err.to_string()))?;
 
+    // The gltf crate lets these pass together with the one that niri reads.
+    let unread = ["EXT_texture_webp", "MSFT_texture_dds"];
+    if let Some(extension) = gltf.extensions_required().find(|e| unread.contains(e)) {
+        return Err(invalid(format!(
+            "it lists {extension} under extensionsRequired, which niri does not read"
+        )));
+    }
+
     let root = gltf
         .default_scene()
         .or_else(|| gltf.scenes().next())
@@ -1595,7 +1603,6 @@ mod tests {
         let png = encode(image::ImageFormat::Png, (1, 1), |_, _| [0, 0, 0]);
         let (mut json, bin) = textured_triangle(&png);
         json["extensionsUsed"] = json!(["EXT_texture_webp"]);
-        json["extensionsRequired"] = json!(["EXT_texture_webp"]);
         json["textures"] = json!([{ "extensions": { "EXT_texture_webp": { "source": 0 } } }]);
 
         let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
@@ -1616,5 +1623,25 @@ mod tests {
             panic!("expected the file to be refused");
         };
         assert!(reason.contains("texture 0 names no image"), "{reason}");
+    }
+
+    #[test]
+    fn a_file_that_requires_another_extension_for_pictures_is_refused() {
+        for extension in ["EXT_texture_webp", "MSFT_texture_dds"] {
+            let (mut json, bin) = triangle_and_camera();
+            json["extensionsUsed"] = json!([extension]);
+            json["extensionsRequired"] = json!([extension]);
+
+            let Err(ReadError::Invalid(reason)) = read(&glb(&json, &bin)) else {
+                panic!("expected the file to be refused");
+            };
+            assert!(reason.contains("extensionsRequired"), "{reason}");
+            assert!(reason.contains(extension), "{reason}");
+        }
+
+        let (mut json, bin) = triangle_and_camera();
+        json["extensionsUsed"] = json!(["KHR_texture_basisu"]);
+        json["extensionsRequired"] = json!(["KHR_texture_basisu"]);
+        assert!(read(&glb(&json, &bin)).is_ok());
     }
 }
