@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4305d6152655194668c1db23c4b3671eb66622a211e82a61ea21d88b6723b19c # shrinks to ops = [AddOutput(1), AddWindow { params: TestWindowParams { id: 1, parent_id: None, is_floating: false, bbox: Rectangle<smithay::utils::geometry::Logical> { x: 0, y: 0, width: 1, height: 1 }, min_max_size: (Size<smithay::utils::geometry::Logical> { w: 0, h: 0 }, Size<smithay::utils::geometry::Logical> { w: 0, h: 0 }), rules: None } }, MoveWorkspaceDown], own = []

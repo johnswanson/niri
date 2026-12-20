@@ -2,7 +2,8 @@
 //!
 //! [`reader`] turns the bytes of a Scene file into meshes and Viewpoints, and knows nothing about
 //! GL. Neither does [`path`], which gives each workspace position its Viewpoint and moves the
-//! camera between them. [`render`] uploads what the reader produced and draws it. [`example`]
+//! camera between them, and [`travel`], which moves the camera when a workspace changes its
+//! position without a switch. [`render`] uploads what the reader produced and draws it. [`example`]
 //! generates the example Scene.
 
 use std::fs;
@@ -18,6 +19,7 @@ pub mod memory;
 pub mod path;
 pub mod reader;
 pub mod render;
+pub mod travel;
 
 /// Reads the Scene file at `path`. Uses no GL, so it can run on any thread.
 pub fn read_file(path: &Path) -> anyhow::Result<reader::Scene> {

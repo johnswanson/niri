@@ -29,6 +29,7 @@ use crate::render_helpers::RenderCtx;
 use crate::rubber_band::RubberBand;
 use crate::scene::path::Camera;
 use crate::scene::reader::Viewpoint;
+use crate::scene::travel::{self, CameraTravel, CameraView};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
     output_size, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
@@ -146,131 +147,6 @@ pub struct WorkspaceSwitchGesture {
     //
     // If `None` then the scroll delta is currently zero.
     dnd_nonzero_start_time: Option<Duration>,
-}
-
-/// What the Scene's camera of a monitor shows at one moment.
-///
-/// Take it with [`Monitor::camera_view`] before a change to the workspaces that is not a
-/// workspace switch, and give it to [`Monitor::keep_camera_view`] after the change.
-#[derive(Debug)]
-pub(super) struct CameraView {
-    /// The camera's place.
-    place: f64,
-    /// Where the camera is.
-    spot: Rc<CameraSpot>,
-    /// The travel of the camera that was under way.
-    travel: Option<CameraTravel>,
-}
-
-/// How the Scene's camera of a monitor gets to the place where it belongs, after a change to the
-/// workspaces that was not a workspace switch.
-#[derive(Debug, Clone)]
-enum CameraTravel {
-    /// Along the camera path. The animation is the distance of the camera's place from the place
-    /// where the camera belongs, and it goes to zero.
-    AlongPath(Animation),
-    /// Straight from a spot that the camera path no longer passes. The animation is the part of
-    /// the way that is left, and it goes from one to zero.
-    FromSpot {
-        spot: Rc<CameraSpot>,
-        left: Animation,
-    },
-}
-
-impl CameraTravel {
-    fn animation(&self) -> &Animation {
-        match self {
-            Self::AlongPath(anim) => anim,
-            Self::FromSpot { left, .. } => left,
-        }
-    }
-}
-
-/// A spot where the Scene's camera of a monitor was, in terms that outlast a change to the
-/// workspaces: the names of Viewpoints.
-#[derive(Debug)]
-enum CameraSpot {
-    /// On the camera path.
-    OnPath(PlaceOnPath),
-    /// The part `part` of the straight way from one spot to another.
-    Between {
-        from: Rc<CameraSpot>,
-        to: PlaceOnPath,
-        part: f64,
-    },
-}
-
-impl CameraSpot {
-    /// Returns whether a camera at this spot shows the same picture as a camera at `other`.
-    fn shows_the_same_as(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::OnPath(a), Self::OnPath(b)) => a.shows_the_same_as(b),
-            (
-                Self::Between { from, to, part },
-                Self::Between {
-                    from: other_from,
-                    to: other_to,
-                    part: other_part,
-                },
-            ) => {
-                Rc::ptr_eq(from, other_from) && part == other_part && to.shows_the_same_as(other_to)
-            }
-            _ => false,
-        }
-    }
-
-    /// Returns the camera at this spot in a Scene that has the given Viewpoints.
-    fn camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
-        match self {
-            Self::OnPath(path) => path.camera(viewpoints),
-            Self::Between { from, to, part } => Some(scene::path::straight_between(
-                from.camera(viewpoints)?,
-                to.camera(viewpoints)?,
-                *part as f32,
-            )),
-        }
-    }
-}
-
-/// A place on a monitor's camera path, with what decides what the camera shows there: the
-/// Viewpoints of the positions around it.
-#[derive(Debug)]
-struct PlaceOnPath {
-    /// The position at or before the place.
-    position: i64,
-    /// How far the place is past `position`, from 0 to 1.
-    fraction: f64,
-    /// The Viewpoint names of `position - 1`, `position`, `position + 1`, and `position + 2`.
-    viewpoints: [Option<String>; 4],
-}
-
-impl PlaceOnPath {
-    /// Returns whether a camera at this place shows the same picture as a camera at `other`.
-    fn shows_the_same_as(&self, other: &Self) -> bool {
-        // A position without a name takes a Viewpoint by its number, so two such positions
-        // are known to have the same Viewpoint only when they are the same position.
-        let same_viewpoint = |idx: usize| match (&self.viewpoints[idx], &other.viewpoints[idx]) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => self.position == other.position,
-            _ => false,
-        };
-
-        if self.fraction == 0. && other.fraction == 0. {
-            // At a whole place the camera is at that position's Viewpoint exactly.
-            return same_viewpoint(1);
-        }
-
-        (self.fraction - other.fraction).abs() < 1e-9 && (0..4).all(same_viewpoint)
-    }
-
-    /// Returns the camera at this place in a Scene that has the given Viewpoints.
-    fn camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
-        let name_at = |position: i64| {
-            let idx = usize::try_from(position - (self.position - 1)).ok()?;
-            self.viewpoints.get(idx)?.as_deref()
-        };
-        scene::path::camera(viewpoints, name_at, self.position as f64 + self.fraction)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1272,7 +1148,7 @@ impl<W: LayoutElement> Monitor<W> {
         if self
             .camera_travel
             .as_ref()
-            .is_some_and(|travel| travel.animation().is_done())
+            .is_some_and(|travel| travel.is_done())
         {
             self.camera_travel = None;
         }
@@ -1682,11 +1558,7 @@ impl<W: LayoutElement> Monitor<W> {
     /// where the camera was, the camera travels beside the path, and the place is already the one
     /// where the camera belongs.
     pub fn camera_place(&self) -> f64 {
-        let distance = match &self.camera_travel {
-            Some(CameraTravel::AlongPath(distance)) => distance.value(),
-            _ => 0.,
-        };
-        self.workspace_render_idx() + distance
+        travel::place(self.camera_travel.as_ref(), self.workspace_render_idx())
     }
 
     /// Returns whether the camera is travelling to the place where it belongs after a change that
@@ -1696,31 +1568,6 @@ impl<W: LayoutElement> Monitor<W> {
     /// because it changes the picture only where a Scene is shown.
     pub fn is_camera_travelling(&self) -> bool {
         self.camera_travel.is_some()
-    }
-
-    fn place_on_path(&self, place: f64) -> PlaceOnPath {
-        let before = place.floor();
-        let position = before as i64;
-        PlaceOnPath {
-            position,
-            fraction: place - before,
-            viewpoints: [-1, 0, 1, 2].map(|delta| {
-                self.viewpoint_at(position.saturating_add(delta))
-                    .map(str::to_owned)
-            }),
-        }
-    }
-
-    fn camera_spot(&self) -> CameraSpot {
-        let on_path = self.place_on_path(self.camera_place());
-        match &self.camera_travel {
-            Some(CameraTravel::FromSpot { spot, left }) => CameraSpot::Between {
-                from: spot.clone(),
-                to: on_path,
-                part: 1. - left.value(),
-            },
-            _ => CameraSpot::OnPath(on_path),
-        }
     }
 
     /// Returns what this monitor's camera shows now, or `None` while no Scene is on screen: the
@@ -1735,11 +1582,11 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         self.options.scene_viewpoints.as_ref()?;
-        Some(CameraView {
-            place: self.camera_place(),
-            spot: Rc::new(self.camera_spot()),
-            travel: self.camera_travel.clone(),
-        })
+        Some(travel::view(
+            self.camera_travel.as_ref(),
+            self.workspace_render_idx(),
+            &|position| self.viewpoint_at(position),
+        ))
     }
 
     /// Makes the camera show what it showed at `before`, and travel from there to the place where
@@ -1768,31 +1615,15 @@ impl<W: LayoutElement> Monitor<W> {
             return;
         };
 
-        // The camera goes on as it did when that shows what it showed.
-        self.camera_travel = before.travel;
-        if self.camera_spot().shows_the_same_as(&before.spot) {
-            return;
-        }
-
-        self.camera_travel = None;
         let config = self.options.animations.workspace_switch.0;
-        if config.off {
-            return;
-        }
-        let animate = |from| Animation::new(self.clock.clone(), from, 0., 0., config);
-
-        // The camera starts from its old place where the path there still shows the same.
-        // That is so unless a workspace brought its own Viewpoint there.
-        let at_old_place = CameraSpot::OnPath(self.place_on_path(before.place));
-        self.camera_travel = if at_old_place.shows_the_same_as(&before.spot) {
-            let distance = before.place - self.workspace_render_idx();
-            (distance != 0.).then(|| CameraTravel::AlongPath(animate(distance)))
-        } else {
-            Some(CameraTravel::FromSpot {
-                spot: before.spot,
-                left: animate(1.),
-            })
-        };
+        let animate =
+            |from| (!config.off).then(|| Animation::new(self.clock.clone(), from, 0., 0., config));
+        self.camera_travel = travel::keep(
+            before,
+            self.workspace_render_idx(),
+            &|position| self.viewpoint_at(position),
+            animate,
+        );
     }
 
     /// Returns this monitor's camera in a Scene that has the given Viewpoints.
@@ -1800,22 +1631,12 @@ impl<W: LayoutElement> Monitor<W> {
     /// There is no camera when a position around the camera has a Viewpoint name that the Scene
     /// does not contain, and when the Scene has no Viewpoints.
     pub fn scene_camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
-        let on_path = scene::path::camera(
+        travel::camera(
+            self.camera_travel.as_ref(),
             viewpoints,
-            |position| self.viewpoint_at(position),
-            self.camera_place(),
-        )?;
-
-        if let Some(CameraTravel::FromSpot { spot, left }) = &self.camera_travel {
-            // A spot from before the config changed may have a name that the Scene lacks. The
-            // camera is then where it belongs.
-            if let Some(from) = spot.camera(viewpoints) {
-                let part = 1. - left.value();
-                return Some(scene::path::straight_between(from, on_path, part as f32));
-            }
-        }
-
-        Some(on_path)
+            self.workspace_render_idx(),
+            &|position| self.viewpoint_at(position),
+        )
     }
 
     pub fn workspace_render_idx(&self) -> f64 {
