@@ -9,7 +9,7 @@ use niri::layout::{
 use niri::render_helpers::background_image::BackgroundImage;
 use niri::render_helpers::memory::MemoryBuffer;
 use niri::render_helpers::{RenderCtx, RenderTarget};
-use niri::scene::render::{Camera, LoadedScene, SceneTarget};
+use niri::scene::render::{LoadedScene, SceneTarget};
 use niri::scene::{example, reader};
 use niri_config::{Color, OutputName, PresetSize};
 use smithay::backend::allocator::Fourcc;
@@ -148,14 +148,32 @@ impl Layout {
         rv
     }
 
-    /// The example hall behind a workspace with one window, seen from its first Viewpoint.
+    /// The example hall behind six workspaces with one window each. The view travels between the
+    /// hall's Viewpoints as the workspaces switch.
     pub fn scene(args: Args) -> Self {
         let mut rv = Self::new(args);
 
         let hall = reader::read(&example::hall()).unwrap();
         rv.scene = Some((LoadedScene::new(hall), SceneTarget::new()));
 
-        rv.add_window(TestWindow::freeform(0), Some(PresetSize::Proportion(0.3)));
+        // One window on each of the first six workspaces, so that none of them is removed.
+        for id in 0..6 {
+            rv.layout.switch_workspace(id, false);
+            rv.add_window(TestWindow::freeform(id), Some(PresetSize::Proportion(0.3)));
+        }
+        rv.layout.switch_workspace(0, false);
+
+        // Down the nave, one workspace at a time.
+        rv.add_step(1000, |l| l.layout.switch_workspace_down(true));
+        rv.add_step(2500, |l| l.layout.switch_workspace_down(true));
+
+        // It turns back in the middle of a switch.
+        rv.add_step(4000, |l| l.layout.switch_workspace_down(true));
+        rv.add_step(4150, |l| l.layout.switch_workspace_up(true));
+
+        // Across several workspaces, through each Viewpoint in between, and back.
+        rv.add_step(5500, |l| l.layout.switch_workspace(5, true));
+        rv.add_step(8000, |l| l.layout.switch_workspace(0, true));
 
         rv
     }
@@ -402,9 +420,8 @@ impl TestCase for Layout {
 
         // The Scene is behind everything, fixed to the screen.
         if let Some((scene, target)) = &self.scene {
-            if let Some(viewpoint) = scene.viewpoints().first() {
+            if let Ok(camera) = monitor.scene_camera(scene.viewpoints()) {
                 let scale = self.output.current_scale().fractional_scale();
-                let camera = Camera::from(viewpoint);
                 if let Some(elem) = target.render(renderer, scene, camera, size, scale.into()) {
                     rv.push(Box::new(elem) as _);
                 }
