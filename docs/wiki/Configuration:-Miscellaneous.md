@@ -276,12 +276,14 @@ List the Viewpoints with `viewpoint`, one name each, in the order of the workspa
 The first workspace of every output looks from the first Viewpoint, the second workspace from the second, and so on.
 Workspaces past the end of the list start again from the first Viewpoint, and a name may be in the list more than once.
 A workspace that moves to another position takes the Viewpoint of that position.
+A named workspace can set [its own Viewpoint](./Configuration:-Named-Workspaces.md#viewpoint), from which it looks at every position in place of the Viewpoint from this list.
 Names are compared exactly, with upper and lower case kept apart.
 
 Without any `viewpoint`, the workspaces take all Viewpoints of the file, in the order in which the file holds them.
 The example Scene has six: `entrance`, `nave`, `choir`, `apse`, `right-aisle`, and `left-aisle`.
 
 If the list has a name that the file does not contain, niri logs a warning and shows no Scene.
+The same holds for a named workspace's own Viewpoint.
 
 During a workspace switch the view travels along a smooth curve through the Viewpoints, in step with the windows.
 It follows a touchpad gesture finger for finger, and it uses the [`workspace-switch`](./Configuration:-Animations.md#workspace-switch) animation with no settings of its own.

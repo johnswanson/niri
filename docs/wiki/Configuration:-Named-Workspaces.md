@@ -132,3 +132,31 @@ If the image cannot be loaded, the workspace shows the [background color](./Conf
 
 The image belongs to the name.
 A workspace that you give the name `chat` with the `set-workspace-name` action shows the image of the `workspace "chat"` block, and stops showing it when it loses the name.
+
+### Viewpoint
+
+<sup>Since: next release</sup>
+
+With a [Scene](./Configuration:-Miscellaneous.md#scene), a named workspace can set its own Viewpoint with `viewpoint`:
+
+```kdl
+workspace "chat" {
+    viewpoint "apse"
+}
+```
+
+The workspace looks at the Scene from this Viewpoint at every position and on every output that it moves to, in place of the Viewpoint that the [`viewpoint` list](./Configuration:-Miscellaneous.md#viewpoints) of the `scene` section gives for its position.
+A named workspace without `viewpoint` looks from the Viewpoint of its position, like an unnamed workspace.
+The name is the name of a camera in the Scene file, and it need not be in the list.
+Names are compared exactly, with upper and lower case kept apart.
+
+A named workspace with its own Viewpoint still counts as a position.
+With the Viewpoints `entrance` and `nave` in the list and the workspace `chat` at the top of an output, the workspace below `chat` is the second workspace and looks from `nave`.
+
+During a workspace switch the view travels through the own Viewpoint when it passes that workspace, so the Viewpoints of the workspaces above and below it are its neighbors on the path.
+When the workspace moves, the path changes with it.
+
+If the Scene file does not contain the Viewpoint, niri logs a warning and shows no Scene, on any workspace.
+
+The Viewpoint belongs to the name.
+A workspace that you give the name `chat` with the `set-workspace-name` action looks from the Viewpoint of the `workspace "chat"` block, and stops looking from it when it loses the name.
