@@ -217,6 +217,7 @@ where
                 "notifications" => m_merge!(notifications),
                 "animations" => m_merge!(animations),
                 "blur" => m_merge!(blur),
+                "glass" => m_merge!(glass),
                 "gestures" => m_merge!(gestures),
                 "overview" => m_merge!(overview),
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
@@ -2986,6 +2987,7 @@ mod tests {
                 saturation: 1.5,
             },
             glass: Glass {
+                off: false,
                 refraction: 28.0,
                 edge_width: 26.0,
                 chromatic_aberration: 0.35,
