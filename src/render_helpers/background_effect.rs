@@ -126,9 +126,10 @@ impl BackgroundEffect {
         };
 
         // Glass is built on blur, so it turns blur on. It is drawn only with `xray true` for now;
-        // without, it falls back to plain blur.
+        // without, or with `glass { off }`, it falls back to plain blur.
         let blur = blur || effect.glass == Some(true);
-        let glass = effect.glass == Some(true) && effect.xray == Some(true);
+        let glass =
+            effect.glass == Some(true) && !self.glass_config.off && effect.xray == Some(true);
 
         let mut options = Options {
             blur,
