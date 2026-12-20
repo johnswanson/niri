@@ -25,7 +25,7 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 5. As a niri user, I want to darken the Scene by an amount I set, so that a bright or busy Scene does not hurt the legibility of my windows.
 6. As a niri user, I want the Scene drawn with smooth edges, so that fine geometry does not shimmer when the view moves.
 7. As a niri user, I want the Scene to keep its proportions on any output shape, so that an ultrawide monitor shows more of the world and not a stretched one.
-8. As a niri user, I want a background layer-shell client to draw above the Scene, as it does above a Positional background today, so that the stacking rules do not change.
+8. As a niri user, I want a background layer-shell client to draw above the Scene, as it does above a Positional background today, so that the stacking rules do not change. A client that I place within the backdrop is the exception: the Scene stands where the backdrop is, and hides it.
 
 ### Viewpoints
 
@@ -95,10 +95,14 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 ### The Scene file
 
 - The file is one binary glTF file (`.glb`).
-- The renderer draws textured triangles: the base color texture multiplied by the vertex color, where either may be absent. It has no lights, no shadows, and no other material properties. Lighting is baked by the author.
-- Textures are PNG or JPEG, decoded with the image library that Positional backgrounds already use, and uploaded uncompressed with mipmaps.
-- A Viewpoint is a named perspective camera in the file. Its position, its direction, and its vertical field of view come from the file. The horizontal extent follows the shape of the output.
-- niri does not reduce, repair, or re-bake a file.
+- The renderer draws textured triangles: the base color texture multiplied by the vertex color and by the base color factor of the material, where each may be absent. It has no lights, no shadows, and no other material properties. Lighting is baked by the author.
+- Textures are PNG or JPEG, decoded with the image library that Positional backgrounds already use, and uploaded uncompressed with mipmaps. The renderer honors the wrap modes of a texture and not its filters. A picture is decoded once, however many textures of the file use it.
+- On a GL context that has only OpenGL ES 2 without support for textures of any size, a texture whose width or height is not a power of two gets no mipmaps and does not repeat.
+- A Viewpoint is a named perspective camera in the file. Its position, its direction, and its vertical field of view come from the file. The horizontal extent follows the shape of the output. The clip planes do not come from the file: niri draws what lies between 0.1 and 1000 units in front of the camera.
+- The reader refuses a file with a Viewpoint from which no picture can be drawn, and names the camera: one that looks in no direction, one whose field of view is not between 0° and 180°, and one whose position is not a finite number.
+- niri does not reduce, repair, or re-bake a file, with one exception: a texture that is larger than the GPU allows is shrunk to fit, with a warning in the log.
+- The reader refuses a file whose meshes have more than 16 million vertices or 48 million indices together, where a mesh counts once for each node that uses it. A small file can use one mesh in very many nodes, and without the bound such a file could take all the memory.
+- The reader accepts a tree of nodes of any depth.
 - A wiki page states this contract in full. It is the instruction for whoever authors a Scene, person or agent.
 
 ### Viewpoints and the camera path
@@ -107,6 +111,10 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 - The camera path of an output is a smooth curve through the Viewpoints of its positions, in position order. The curve passes through each Viewpoint exactly. Position and direction are both interpolated.
 - The camera's place on the path is the fractional workspace position that the monitor already computes for drawing a switch, so an animation, a gesture, and a spring overshoot all move the camera with no further work.
 - A workspace's position can change without a switch, for example when niri removes an empty workspace above it. The camera's place on the path then carries a correction that starts at the old place and animates to zero with the workspace-switch animation settings, so that the view travels and does not cut.
+- Such a change can also take away the part of the path where the camera was, as when a named workspace brings its own Viewpoint to the position where the camera was. The camera then travels in a straight line from the spot where it was to the place where it belongs, with the same animation settings. The straight line is not part of the path, so it can pass through geometry.
+- The camera does not travel when it would show the same picture without: the Viewpoints around its new place are the ones that were around its old place, as when the active workspace takes its own Viewpoint along to another position.
+- The camera cuts when the workspace-switch animation is off, when a config change gives its place another Viewpoint, and when a workspace gets or loses the name that carries an own Viewpoint.
+- The travel is not one of the layout's animations. It keeps an output drawing only while a Scene is on screen, and nothing that waits for the layout's animations or for the transitions of the windows waits for it.
 - Scrolling between columns does not move the camera.
 
 ### Rendering
@@ -115,31 +123,35 @@ niri ships a generator for an example Scene, a hall of columns and colored windo
 - The offscreen target is redrawn only when the camera, the output size, the dimming, or the Scene changes. At rest the output reuses it, and niri's damage tracking sees an unchanged element.
 - The target uses 4× antialiasing where the GL context supports it, and none where it does not.
 - The depth of the last drawn frame stays available after drawing. Stage one does not read it. Stage two uses it to hide windows behind geometry.
-- Dimming multiplies the Scene's color toward black by the configured amount.
+- Dimming multiplies the Scene's color toward black by the configured amount. The color is multiplied as the screen holds it, sRGB-encoded, so the result is that of a black surface of that opacity over the Scene.
 - In the overview, the Scene fills the output from the Viewpoint of the active workspace, in the place where the backdrop is drawn today. Each workspace miniature draws the workspace background color at partial opacity as its tint.
 - Background effects in xray mode keep showing the workspace's background color, not the Scene, as they do with Positional backgrounds. The docs say that `xray false` shows the Scene through a translucent surface.
-- A background layer-shell client draws above the Scene.
+- A background layer-shell client draws above the Scene. The Scene stands in the place of the backdrop on every output, also outside the overview, so it hides the backdrop color and every layer-shell surface that a layer rule places within the backdrop.
 
 ### Loading
 
-- The file is read and its textures are decoded on a separate thread. Upload to the GPU happens on the main thread when the reader is done.
-- Until the Scene is ready, Positional backgrounds are shown. When the Scene becomes ready it fades in with the existing background crossfade animation settings.
-- A failed load keeps the Positional backgrounds and raises the config error notice with a text of its own that names the file, as a failed background image does.
-- A Viewpoint name that the file does not contain raises the same kind of notice, and the Scene is not shown.
-- A reload that changes the file path, or the file's contents, loads the new Scene in the background and replaces the old one when ready. A reload that changes only Viewpoints or dimming does not read the file.
+- The file is read and its textures are decoded on a separate thread. Upload to the GPU happens on the main thread, when the first frame draws the Scene.
+- Every load ends in a result, also when the reader fails in a way that it did not foresee.
+- Until the Scene is ready, Positional backgrounds are shown. When the Scene becomes ready it fades in with the existing background crossfade animation settings. A Scene that takes the place of another Scene appears at once, without a fade.
+- A failed load keeps the Positional backgrounds and raises the config error notice with a text of its own that names the file, as a failed background image does. So does a Scene that loads and then cannot be uploaded to the GPU.
+- A Viewpoint name that the file does not contain raises the same kind of notice, and the Scene is not shown. niri decides this when a Scene becomes ready and when the config changes, not in each frame.
+- niri looks at the file only when it loads the config. A reload that changes the file path, or after which the file has another modification time, loads the new Scene in the background and replaces the old one when ready. Until then the old Scene stays on screen, seen from the Viewpoints of the old config. When the new file fails to load, the old Scene goes too, and the Positional backgrounds are shown.
+- A reload that changes only Viewpoints or dimming does not read the file.
 - The Scene is loaded once and shared by all outputs. Each output has its own camera and its own offscreen target.
 
 ### Config
 
-- A top-level `scene` block holds: the file path (resolved as a background image path is), the ordered list of Viewpoint names, the dimming amount, and the memory limit for the validate warning. Without the block, or without a path, the feature is off.
+- A top-level `scene` block holds: the file path (resolved as a background image path is), the ordered list of Viewpoint names, the dimming amount, and the memory limit for the validate warning, which is 1024 MiB by default. Without the block, or without a path, the feature is off.
+- Without a list of Viewpoint names, the positions take the Viewpoints of the file in the order in which the file holds them.
 - A named workspace may name its own Viewpoint.
-- `niri validate` warns when the file cannot be read, when a named Viewpoint is missing from it, and when the estimated memory of the loaded Scene (geometry plus uncompressed textures with mipmaps) exceeds the limit.
+- `niri validate` warns when the file cannot be read, when a named Viewpoint is missing from it, and when the estimated memory of the loaded Scene exceeds the limit. The estimate counts the two copies that niri holds, one on the GPU and one in main memory: 72 bytes for a vertex, 8 bytes for an index, and about 9.3 bytes for a pixel of a texture, which is the pixel twice and its share of the mipmaps once.
 - A wiki example that names a file that does not exist must still parse.
 
 ### The example Scene
 
 - A generator in this repo builds the example: a hall with a tiled floor, two rows of columns, side walls with tall colored windows, and an apse, colored by vertex colors with baked shading and no textures. Its six Viewpoints form a loop: down the nave, around the apse, and back along the aisles.
-- The generator is the source. The file is not stored in the repo. A user can run the generator to write the file to a path.
+- The generator is the source. The file is not stored in the repo. A user runs the generator with the `niri example-scene` subcommand, which writes the file to a path and prints the names of the Viewpoints.
+- A second generated Scene, a floor of textured tiles, exists only for the tests of the textures.
 - The hall's geometry and Viewpoints come from the prototype at `.scratch/scene-prototype/overview-prototype.html`. Its shader computes shading and a color tint per frame; the generator bakes both into the vertex colors. The prototype's fog is not carried over (see Out of Scope).
 
 ## Testing Decisions
@@ -167,7 +179,7 @@ A good test here states a behavior that a user can observe (which Viewpoint a po
 
 ## Further Notes
 
-- Until compressed textures exist, each 4096×4096 texture takes about 85 MB of the RAM that an integrated GPU shares. A detailed Scene can take 1 GB or more. The validate warning exists for this.
+- Until compressed textures exist, each 4096×4096 texture takes about 149 MiB of the RAM that an integrated GPU shares: 85 MiB on the GPU with its mipmaps, and 64 MiB in main memory. A detailed Scene can take 1 GB or more. The validate warning exists for this.
 - Without fog the example hall will look flatter in niri than in the prototype, because part of the prototype's depth comes from fog. That is the thing to judge when the fog ticket is decided.
 - niri removes an empty workspace when the user leaves it, and every workspace below moves up one position. With a Scene this shows as motion: after a switch away from an empty workspace, the view travels to the next Viewpoint and then back by one. This follows from ADR 0002 and was accepted in discussion. How it feels in use is not yet known.
 - In stage one the windows slide vertically while the camera moves along its own route, so the two motions do not agree. This was accepted, and stage two exists to remove it.

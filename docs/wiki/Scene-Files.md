@@ -211,6 +211,16 @@ Make the route a loop: the last Viewpoint of the list and the first one are neig
 An output with more workspaces than the list has names starts the list again, so the workspace after the last Viewpoint looks from the first.
 A touchpad gesture or a springy animation can also push the view a little past the first or the last workspace of an output, and the view then moves on along the route toward the Viewpoint that the list gives there: before the first workspace that is the last name of the list.
 
+### Off the route
+
+The view can leave the route in one case.
+A workspace can come to another position without a switch, for example when niri removes an empty workspace above it, and the view then travels along the route to the Viewpoint of the new position.
+But when the change puts another Viewpoint where the view was, the route no longer passes that spot, and the view travels in a straight line from where it was to the Viewpoint where it belongs.
+This happens only when the config gives a [named workspace its own Viewpoint](./Configuration:-Named-Workspaces.md#viewpoint) and that workspace moves.
+
+The two ends of the straight line need not be neighbors in the list, and the view passes through whatever lies between them.
+If the Scene is meant for own Viewpoints, give every Viewpoint a clear line to every other one, as an open hall does and a row of closed rooms does not.
+
 ## Memory
 
 niri holds a Scene uncompressed.

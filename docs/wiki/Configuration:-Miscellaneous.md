@@ -310,6 +310,7 @@ Because the list starts again after its end, the last Viewpoint and the first ar
 A workspace can come to another position without a switch: niri removes an empty workspace above it, a new workspace appears above it, or you move it up or down.
 The view does not cut to the Viewpoint of the new position: it travels there from where it was, with the same animation.
 A named workspace with its own Viewpoint takes that Viewpoint along, so the view stays where it is.
+When such a workspace takes the position where the view of another workspace was, that view travels in a straight line to its new Viewpoint, [off the path](./Scene-Files.md#off-the-route).
 With the animation off, the view cuts.
 
 ### `environment`
