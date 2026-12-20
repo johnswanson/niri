@@ -214,9 +214,10 @@ A `scene` section in a file that you [`include`](./Configuration:-Include.md) is
 To try the feature without a file of your own, run `niri example-scene ~/Scenes/hall.glb`.
 It writes an example Scene to that path: a hall of columns and colored windows.
 
-Every output shows the same Scene, seen from the first camera in the file that has a name.
-The vertical field of view is the camera's, and a wider output shows more of the Scene to the left and right.
-The Scene is fixed to the screen: during a workspace switch the windows slide over it, and it does not move.
+Every output shows the same Scene, and each output has its own view of it.
+The view is fixed to the screen: the windows slide over it, and it does not move when you scroll between columns.
+It moves only with a workspace switch, from one [Viewpoint](#viewpoints) of the Scene to another.
+The vertical field of view is the Viewpoint's, and a wider output shows more of the Scene to the left and right.
 
 While the Scene is shown, it takes the place of the [`workspace-backgrounds`](#workspace-backgrounds) images and of the workspace [background color](./Configuration:-Layout.md#background-color) on every output.
 niri draws the Scene's triangles with their vertex colors and without lights, so the file must hold its lighting baked into the colors.
@@ -243,11 +244,42 @@ scene {
 
 A changed file is picked up at the next config reload.
 When a reload names another file, or the file has changed, the Scene on screen stays until the new one is ready, and the new one takes its place without a fade.
-A reload that changes other settings, `dimming` among them, does not read the file again.
+A reload that changes other settings, `viewpoint` and `dimming` among them, does not read the file again.
 If the file cannot be loaded, niri logs a warning and shows the workspace background images and the background color as it does without a Scene.
 
 > [!IMPORTANT]
 > A wallpaper tool like swaybg draws a layer-shell surface above the Scene and hides it, as it hides the `workspace-backgrounds` images.
+
+#### Viewpoints
+
+A Viewpoint is a camera in the file that has a name.
+Each workspace position on an output looks at the Scene from one Viewpoint, and a workspace switch moves the view from one Viewpoint to the next.
+
+```kdl
+scene {
+    file "~/Scenes/hall.glb"
+    viewpoint "entrance"
+    viewpoint "nave"
+    viewpoint "choir"
+}
+```
+
+List the Viewpoints with `viewpoint`, one name each, in the order of the workspaces.
+The first workspace of every output looks from the first Viewpoint, the second workspace from the second, and so on.
+Workspaces past the end of the list start again from the first Viewpoint, and a name may be in the list more than once.
+A workspace that moves to another position takes the Viewpoint of that position.
+Names are compared exactly, with upper and lower case kept apart.
+
+Without any `viewpoint`, the workspaces take all Viewpoints of the file, in the order in which the file holds them.
+The example Scene has six: `entrance`, `nave`, `choir`, `apse`, `right-aisle`, and `left-aisle`.
+
+If the list has a name that the file does not contain, niri logs a warning and shows no Scene.
+
+During a workspace switch the view travels along a smooth curve through the Viewpoints, in step with the windows.
+It follows a touchpad gesture finger for finger, and it uses the [`workspace-switch`](./Configuration:-Animations.md#workspace-switch) animation with no settings of its own.
+A switch across several workspaces passes through each Viewpoint in between.
+Nothing keeps the view out of walls, so place neighboring Viewpoints with a clear path between them.
+Because the list starts again after its end, the last Viewpoint and the first are neighbors too.
 
 ### `environment`
 
