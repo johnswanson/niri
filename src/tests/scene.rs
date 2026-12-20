@@ -1,0 +1,557 @@
+use std::f32::consts::FRAC_PI_2;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use glam::Vec3;
+use image::{Rgba, RgbaImage};
+use niri_config::animations::{Curve, EasingParams, Kind};
+use niri_config::workspace::WorkspaceName;
+use niri_config::{BackgroundImagePath, Color, Config, ScenePath};
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::gles::{ffi, Capability};
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+use smithay::utils::{Scale, Size};
+
+use super::screen::{render_output, Screen};
+use super::*;
+use crate::niri::Niri;
+use crate::render_helpers::background_image::testing::TempDir;
+use crate::render_helpers::{RenderCtx, RenderTarget};
+use crate::scene::example;
+use crate::scene::reader::{Mesh, Scene, Vertex, Viewpoint};
+use crate::scene::render::{Camera, LoadedScene, SceneTarget};
+use crate::tests::client::LayerConfigureProps;
+
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+// The workspace background color in these tests.
+const GRAY: [u8; 4] = [51, 51, 51, 255];
+
+/// Makes a config with a gray workspace background color and two workspace positions.
+fn base_config() -> Config {
+    let mut config = Config::default();
+    config.hotkey_overlay.skip_at_startup = true;
+    config.layout.background_color = Color::from_rgba8_unpremul(GRAY[0], GRAY[1], GRAY[2], 255);
+    // A second workspace to switch to.
+    config.workspaces.push(niri_config::Workspace {
+        name: WorkspaceName("a".to_owned()),
+        open_on_output: vec![],
+        layout: None,
+        background_image: None,
+    });
+    config
+}
+
+/// Makes a config with a red Positional background image, a gray workspace background color, and
+/// the given Scene file.
+///
+/// The hall has neither pure red nor this gray in it, so either color on screen is a workspace
+/// background.
+fn config(dir: &TempDir, scene: Option<&Path>) -> Config {
+    let red = dir.path("red.png");
+    RgbaImage::from_pixel(64, 36, Rgba(RED)).save(&red).unwrap();
+
+    let mut config = base_config();
+    config.workspace_backgrounds.images = vec![BackgroundImagePath(red)];
+    config.scene.file = scene.map(|path| ScenePath(path.to_owned()));
+    config
+}
+
+fn write_hall(dir: &TempDir) -> PathBuf {
+    let path = dir.path("hall.glb");
+    fs::write(&path, example::hall()).unwrap();
+    path
+}
+
+fn set_up(config: Config, output_size: (u16, u16)) -> Fixture {
+    let mut f = Fixture::with_config(config);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, output_size);
+    f
+}
+
+/// Sets up a 400 × 200 output that shows the given Scene, which was not read from a file.
+fn set_up_with_scene(scene: Scene) -> Fixture {
+    let mut f = set_up(base_config(), (400, 200));
+    f.niri().scene = Some(Rc::new(LoadedScene::new(scene)));
+    f
+}
+
+fn render(f: &mut Fixture) -> Screen {
+    render_output(f, 1)
+}
+
+/// A Viewpoint at the origin that looks along -Z with a vertical field of view of 90°.
+///
+/// At z = -1 it sees y from -1 at the bottom to 1 at the top.
+fn viewpoint() -> Viewpoint {
+    Viewpoint {
+        name: "viewpoint".to_owned(),
+        position: Vec3::ZERO,
+        direction: Vec3::NEG_Z,
+        fov_y: FRAC_PI_2,
+    }
+}
+
+/// A rectangle that faces the origin at the given `z`, of one linear color.
+fn rectangle(x: [f32; 2], y: [f32; 2], z: f32, color: [f32; 3]) -> Mesh {
+    let [r, g, b] = color;
+    let vertex = |x, y| Vertex {
+        position: [x, y, z],
+        color: [r, g, b, 1.],
+    };
+    Mesh {
+        vertices: vec![
+            vertex(x[0], y[0]),
+            vertex(x[1], y[0]),
+            vertex(x[1], y[1]),
+            vertex(x[0], y[1]),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
+fn scene(meshes: Vec<Mesh>) -> Scene {
+    Scene {
+        meshes,
+        viewpoints: vec![viewpoint()],
+    }
+}
+
+/// The pixels of a grid of sample points over a 640 × 360 screen, below the place of the config
+/// error notice.
+fn samples(screen: &Screen) -> Vec<[u8; 4]> {
+    let mut samples = Vec::new();
+    for y in (100..360).step_by(20) {
+        for x in (10..640).step_by(30) {
+            samples.push(screen.at(x, y));
+        }
+    }
+    samples
+}
+
+#[track_caller]
+fn assert_color(actual: [u8; 4], expected: [u8; 4]) {
+    let close = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
+    assert!(close, "expected about {expected:?}, got {actual:?}");
+}
+
+fn set_time(niri: &mut Niri, time: Duration) {
+    // See set_time() in the animations tests.
+    let now = niri.clock.now();
+    niri.clock.set_unadjusted(now);
+    let _ = niri.clock.now();
+    niri.clock.set_unadjusted(Duration::ZERO);
+    niri.clock.set_rate(1.0);
+    let _ = niri.clock.now();
+
+    niri.clock.set_unadjusted(time);
+    let _ = niri.clock.now();
+
+    niri.clock.set_rate(0.0);
+}
+
+#[test]
+fn output_with_a_scene_shows_the_hall_and_no_workspace_background() {
+    let dir = TempDir::new("scene-hall");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+
+    let screen = render(&mut f);
+    let samples = samples(&screen);
+    assert!(!samples.contains(&RED), "a Positional background shows");
+    assert!(
+        !samples.contains(&GRAY),
+        "the workspace background color shows"
+    );
+
+    // The entrance Viewpoint looks down the nave: the floor is at the bottom, and the colored
+    // windows of the apse are in the middle.
+    let floor = screen.at(320, 350);
+    let apse = screen.at(320, 150);
+    assert_ne!(floor, BLACK, "the bottom of the screen shows no floor");
+    assert_ne!(apse, floor);
+
+    // Without the Scene the same output shows its Positional background.
+    let mut f = set_up(config(&dir, None), (640, 360));
+    let samples = self::samples(&render(&mut f));
+    assert!(samples.iter().all(|&sample| sample == RED));
+}
+
+#[test]
+fn scene_is_seen_upright_with_the_field_of_view_of_its_viewpoint() {
+    // A rectangle that fills the lower half of a square view.
+    let lower_half = rectangle([-1., 1.], [-1., 0.], -1., [0., 0.5, 0.]);
+    let mut f = set_up_with_scene(scene(vec![lower_half]));
+    let screen = render(&mut f);
+
+    // Linear 0.5 is 188 in sRGB.
+    let green = [0, 188, 0, 255];
+    assert_color(screen.at(200, 150), green);
+    // It is in the lower half and not in the upper one.
+    assert_color(screen.at(200, 105), green);
+    assert_color(screen.at(200, 195), green);
+    assert_color(screen.at(200, 95), BLACK);
+    assert_color(screen.at(200, 5), BLACK);
+    // The output is twice as wide as it is high, and the view is not stretched to fit it: the
+    // rectangle spans the middle half of the width.
+    assert_color(screen.at(105, 150), green);
+    assert_color(screen.at(295, 150), green);
+    assert_color(screen.at(95, 150), BLACK);
+    assert_color(screen.at(305, 150), BLACK);
+}
+
+#[test]
+fn nearer_geometry_hides_farther_geometry_whatever_the_order_in_the_file() {
+    let near = rectangle([-0.5, 0.5], [-0.5, 0.5], -1., [1., 0., 0.]);
+    let far = rectangle([-4., 4.], [-2., 2.], -2., [0., 0., 1.]);
+
+    for meshes in [vec![near.clone(), far.clone()], vec![far, near]] {
+        let mut f = set_up_with_scene(scene(meshes));
+        let screen = render(&mut f);
+        assert_color(screen.at(200, 100), RED);
+        assert_color(screen.at(200, 20), BLUE);
+    }
+}
+
+#[test]
+fn edges_are_antialiased_where_the_context_can() {
+    // A triangle with a slanted edge through the middle of the screen.
+    let triangle = Mesh {
+        vertices: [[-1., -1.], [1., -1.], [-1., 1.]]
+            .map(|[x, y]| Vertex {
+                position: [x, y, -1.],
+                color: [1.; 4],
+            })
+            .to_vec(),
+        indices: vec![0, 1, 2],
+    };
+    let mut f = set_up_with_scene(scene(vec![triangle]));
+    let screen = render(&mut f);
+
+    let output = f.niri_output(1);
+    let samples = f.niri().output_state[&output].scene_target.samples();
+
+    let mut between = 0;
+    for y in 0..200 {
+        for x in 0..400 {
+            let value = screen.at(x, y)[0];
+            if value != 0 && value != 255 {
+                between += 1;
+            }
+        }
+    }
+
+    // GLES 3 has multisampled framebuffers, with a limit of samples that the context gives.
+    let supported = f
+        .niri_state()
+        .backend
+        .with_primary_renderer(|renderer| {
+            let gles3 = renderer.capabilities().contains(&Capability::Blit);
+            let max_samples = renderer
+                .with_context(|gl| unsafe {
+                    let mut max_samples = 0;
+                    gl.GetIntegerv(ffi::MAX_SAMPLES, &mut max_samples);
+                    max_samples
+                })
+                .unwrap();
+            gles3 && max_samples >= 4
+        })
+        .unwrap();
+
+    if supported {
+        assert_eq!(samples, 4);
+        assert!(
+            between > 100,
+            "{between} pixels are between black and white"
+        );
+    } else {
+        assert_eq!(samples, 1);
+        assert_eq!(between, 0);
+    }
+}
+
+/// Returns whether the output has damage since the last call with this tracker.
+fn has_damage(f: &mut Fixture, tracker: &mut OutputDamageTracker) -> bool {
+    let output = f.niri_output(1);
+    let state = f.niri_state();
+    let niri = &mut state.niri;
+    niri.update_render_elements(Some(&output));
+
+    state
+        .backend
+        .with_primary_renderer(|renderer| {
+            let ctx = RenderCtx {
+                renderer,
+                target: RenderTarget::Output,
+                xray: None,
+            };
+            let elements = niri.render_to_vec(ctx, &output, false);
+            let (damage, _) = tracker.damage_output(1, &elements).unwrap();
+            damage.is_some()
+        })
+        .unwrap()
+}
+
+fn draw_count(f: &mut Fixture) -> u64 {
+    let output = f.niri_output(1);
+    f.niri().output_state[&output].scene_target.draw_count()
+}
+
+#[test]
+fn scene_at_rest_is_not_drawn_again_and_has_no_damage() {
+    let far = rectangle([-4., 4.], [-2., 2.], -2., [0., 0., 1.]);
+    let mut f = set_up_with_scene(scene(vec![far]));
+    let output = f.niri_output(1);
+    let mut tracker = OutputDamageTracker::from_output(&output);
+
+    assert!(has_damage(&mut f, &mut tracker));
+    assert_eq!(draw_count(&mut f), 1);
+
+    assert!(!has_damage(&mut f, &mut tracker));
+    assert_eq!(draw_count(&mut f), 1);
+
+    // Another Scene is drawn, and the damage tracker sees it.
+    let near = rectangle([-0.5, 0.5], [-0.5, 0.5], -1., [1., 0., 0.]);
+    f.niri().scene = Some(Rc::new(LoadedScene::new(scene(vec![near]))));
+    assert!(has_damage(&mut f, &mut tracker));
+    assert_eq!(draw_count(&mut f), 2);
+    assert_color(render(&mut f).at(200, 100), RED);
+    assert_eq!(draw_count(&mut f), 2);
+}
+
+#[test]
+fn target_is_drawn_again_when_the_camera_or_the_size_changes() {
+    let mut f = set_up(base_config(), (400, 200));
+
+    let far = rectangle([-4., 4.], [-2., 2.], -2., [0., 0., 1.]);
+    let scene = LoadedScene::new(scene(vec![far]));
+    let target = SceneTarget::new();
+    let camera = Camera::from(&viewpoint());
+    let moved = Camera {
+        position: Vec3::new(0., 0., 1.),
+        ..camera
+    };
+    let size = Size::from((400, 200));
+    let scale = Scale::from(1.);
+
+    f.niri_state()
+        .backend
+        .with_primary_renderer(|renderer| {
+            let mut draw = |camera, size| {
+                let element = target.render(renderer, &scene, camera, size, scale);
+                assert!(element.is_some());
+                target.draw_count()
+            };
+
+            assert_eq!(draw(camera, size), 1);
+            assert_eq!(draw(camera, size), 1);
+            assert_eq!(draw(moved, size), 2);
+            assert_eq!(draw(moved, size), 2);
+            assert_eq!(draw(moved, Size::from((200, 200))), 3);
+            assert_eq!(draw(moved, Size::from((200, 200))), 3);
+            assert_eq!(draw(camera, size), 4);
+        })
+        .unwrap();
+}
+
+#[test]
+fn drawing_the_scene_leaves_the_gl_state_as_it_was() {
+    let mut f = set_up(base_config(), (400, 200));
+    // Draw a frame first, so that the state is the one that smithay leaves.
+    render(&mut f);
+
+    let far = rectangle([-4., 4.], [-2., 2.], -2., [0., 0., 1.]);
+    let scene = LoadedScene::new(scene(vec![far]));
+    let target = SceneTarget::new();
+    let camera = Camera::from(&viewpoint());
+
+    f.niri_state()
+        .backend
+        .with_primary_renderer(|renderer| {
+            let gles3 = renderer.capabilities().contains(&Capability::Blit);
+            let state = |gl: &ffi::Gles2| unsafe {
+                let enabled = [
+                    ffi::DEPTH_TEST,
+                    ffi::CULL_FACE,
+                    ffi::SCISSOR_TEST,
+                    ffi::BLEND,
+                ]
+                .map(|capability| gl.IsEnabled(capability));
+
+                let integers = [
+                    ffi::ARRAY_BUFFER_BINDING,
+                    ffi::ELEMENT_ARRAY_BUFFER_BINDING,
+                    ffi::FRAMEBUFFER_BINDING,
+                    ffi::RENDERBUFFER_BINDING,
+                    ffi::TEXTURE_BINDING_2D,
+                    ffi::ACTIVE_TEXTURE,
+                    ffi::DEPTH_FUNC,
+                    ffi::DEPTH_WRITEMASK,
+                    ffi::UNPACK_ALIGNMENT,
+                ]
+                .map(|name| {
+                    let mut value = 0;
+                    gl.GetIntegerv(name, &mut value);
+                    value
+                });
+
+                let mut viewport = [0; 4];
+                gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+                let mut clear_color = [0f32; 4];
+                gl.GetFloatv(ffi::COLOR_CLEAR_VALUE, clear_color.as_mut_ptr());
+                let mut attribs = [[0; 2]; 4];
+                for (index, [enabled, divisor]) in attribs.iter_mut().enumerate() {
+                    let index = index as u32;
+                    gl.GetVertexAttribiv(index, ffi::VERTEX_ATTRIB_ARRAY_ENABLED, enabled);
+                    if gles3 {
+                        gl.GetVertexAttribiv(index, ffi::VERTEX_ATTRIB_ARRAY_DIVISOR, divisor);
+                    }
+                }
+
+                (enabled, integers, viewport, clear_color, attribs)
+            };
+
+            // Make the state that is restored differ from the defaults, so that a restore to the
+            // defaults does not pass for a restore.
+            renderer
+                .with_context(|gl| unsafe {
+                    gl.Viewport(1, 2, 30, 40);
+                    gl.ClearColor(0.25, 0.5, 0.75, 1.);
+                    gl.Enable(ffi::SCISSOR_TEST);
+                    gl.Enable(ffi::BLEND);
+                    gl.BindTexture(ffi::TEXTURE_2D, 0);
+                })
+                .unwrap();
+
+            let before = renderer.with_context(state).unwrap();
+            let size = Size::from((400, 200));
+            let element = target.render(renderer, &scene, camera, size, Scale::from(1.));
+            assert!(element.is_some());
+            let after = renderer.with_context(state).unwrap();
+
+            assert_eq!(before, after);
+        })
+        .unwrap();
+}
+
+#[test]
+fn scene_stays_fixed_to_the_screen_during_a_workspace_switch() {
+    let dir = TempDir::new("scene-switch");
+    let hall = write_hall(&dir);
+    let mut config = config(&dir, Some(&hall));
+    config.animations.workspace_switch.0.kind = Kind::Easing(EasingParams {
+        duration_ms: 1000,
+        curve: Curve::Linear,
+    });
+    let mut f = set_up(config, (640, 360));
+    let at_rest = samples(&render(&mut f));
+
+    let niri = f.niri();
+    set_time(niri, Duration::ZERO);
+    niri.layout.switch_workspace(1, true);
+    set_time(niri, Duration::from_millis(500));
+    niri.advance_animations();
+    assert!(f.niri().layout.are_animations_ongoing(None));
+
+    let half_way = samples(&render(&mut f));
+    assert!(half_way == at_rest, "the Scene moved with the workspaces");
+}
+
+#[test]
+fn background_layer_surface_is_drawn_above_the_scene() {
+    let dir = TempDir::new("scene-layer");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    let id = f.add_client();
+
+    // A blue layer surface over the left half of the output.
+    let layer = f.client(id).create_layer(None, Layer::Background, "");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::Left | Anchor::Top | Anchor::Bottom),
+        size: Some((320, 0)),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer_of_color([0, 0, 255]);
+    layer.set_size(320, 360);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let screen = render(&mut f);
+    assert_eq!(screen.at(160, 300), BLUE);
+    // The Scene shows beside it.
+    let beside = screen.at(480, 300);
+    assert!(![BLUE, RED, GRAY, BLACK].contains(&beside), "{beside:?}");
+}
+
+#[test]
+fn scene_file_that_cannot_be_loaded_leaves_the_positional_backgrounds() {
+    let dir = TempDir::new("scene-bad-file");
+
+    let missing = dir.path("missing.glb");
+    let mut f = set_up(config(&dir, Some(&missing)), (640, 360));
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+
+    let not_gltf = dir.path("not-gltf.glb");
+    fs::write(&not_gltf, "not a Scene").unwrap();
+    let mut f = set_up(config(&dir, Some(&not_gltf)), (640, 360));
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+}
+
+#[test]
+fn config_reload_turns_the_scene_on_and_off() {
+    let dir = TempDir::new("scene-reload");
+    let hall = write_hall(&dir);
+
+    let mut f = set_up(config(&dir, None), (640, 360));
+    assert!(samples(&render(&mut f)).contains(&RED));
+
+    f.niri_state().reload_config(Ok(config(&dir, Some(&hall))));
+    f.niri_complete_animations();
+    assert!(!samples(&render(&mut f)).contains(&RED));
+
+    f.niri_state().reload_config(Ok(config(&dir, None)));
+    f.niri_complete_animations();
+    assert!(samples(&render(&mut f)).iter().all(|&s| s == RED));
+}
+
+#[test]
+fn config_reload_reads_the_scene_file_again_only_if_it_changed() {
+    let dir = TempDir::new("scene-reload-same");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    let first = f.niri().scene.clone().unwrap();
+
+    f.niri_state().reload_config(Ok(config(&dir, Some(&hall))));
+    let second = f.niri().scene.clone().unwrap();
+    assert!(Rc::ptr_eq(&first, &second));
+
+    // Another file is read.
+    let copy = dir.path("copy.glb");
+    fs::copy(&hall, &copy).unwrap();
+    f.niri_state().reload_config(Ok(config(&dir, Some(&copy))));
+    let third = f.niri().scene.clone().unwrap();
+    assert!(!Rc::ptr_eq(&first, &third));
+}
+
+#[test]
+fn every_output_shows_the_one_scene() {
+    let dir = TempDir::new("scene-outputs");
+    let hall = write_hall(&dir);
+    let mut f = set_up(config(&dir, Some(&hall)), (640, 360));
+    f.add_output(2, (640, 360));
+
+    let first = samples(&render_output(&mut f, 1));
+    let second = samples(&render_output(&mut f, 2));
+    assert!(!first.contains(&RED));
+    assert!(first == second, "the outputs show different pictures");
+}

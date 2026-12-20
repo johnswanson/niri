@@ -184,6 +184,8 @@ use crate::render_helpers::{
     background_image, encompassing_geo, render_to_encompassing_texture, render_to_shm,
     render_to_texture, render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
+use crate::scene::render::{Camera, LoadedScene, SceneTarget};
+use crate::scene::{self, SceneFile};
 #[cfg(feature = "xdp-gnome-screencast")]
 use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
@@ -461,6 +463,11 @@ pub struct Niri {
 
     pub screenshot_ui: ScreenshotUi,
     pub config_error_notification: ConfigErrorNotification,
+    /// The Scene that every output shows behind its workspaces, if the config names one and it
+    /// could be loaded.
+    pub scene: Option<Rc<LoadedScene>>,
+    /// The Scene file that niri last tried to load.
+    scene_file: Option<SceneFile>,
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
     #[cfg(feature = "dbus")]
@@ -562,6 +569,8 @@ pub struct OutputState {
     /// Solid color buffer for the backdrop that we use instead of clearing to avoid damage
     /// tracking issues and make screenshots easier.
     pub backdrop_buffer: SolidColorBuffer,
+    /// What this output last drew of the Scene.
+    pub scene_target: SceneTarget,
     pub xray: Xray,
     pub lock_render_state: LockRenderState,
     pub lock_surface: Option<LockSurface>,
@@ -1794,8 +1803,10 @@ impl State {
                 .config_error_notification
                 .show_background_image_error(&path);
         }
+        let scene_changed = load_scene(&config, &mut self.niri.scene_file, &mut self.niri.scene);
         if self.niri.layout.background_images() != old_background_images
             || self.niri.layout.workspace_background_images() != old_workspace_background_images
+            || scene_changed
         {
             self.niri.queue_redraw_all();
         }
@@ -2732,6 +2743,9 @@ impl Niri {
 
         let mut layout = Layout::new(animation_clock.clone(), &config_);
         let failed_background_image = load_background_images(&mut layout, &config_);
+        let mut scene = None;
+        let mut scene_file = None;
+        load_scene(&config_, &mut scene_file, &mut scene);
 
         let (blocker_cleared_tx, blocker_cleared_rx) = mpsc::channel();
 
@@ -3168,6 +3182,8 @@ impl Niri {
 
             screenshot_ui,
             config_error_notification,
+            scene,
+            scene_file,
             hotkey_overlay,
             exit_confirm_dialog,
             #[cfg(feature = "dbus")]
@@ -3451,6 +3467,7 @@ impl Niri {
             vblank_throttle: VBlankThrottle::new(self.event_loop.clone(), name.connector.clone()),
             frame_callback_sequence: 0,
             backdrop_buffer: SolidColorBuffer::new(size, backdrop_color),
+            scene_target: SceneTarget::new(),
             xray: Xray::new(),
             lock_render_state,
             lock_surface: None,
@@ -5125,6 +5142,9 @@ impl Niri {
             return;
         }
 
+        // Draw the Scene now, to know whether it takes the place of the workspace backgrounds.
+        let scene = self.render_scene(ctx.renderer.as_gles_renderer(), output);
+
         // Draw the hotkey overlay on top.
         if let Some(element) = self.hotkey_overlay.render(ctx.renderer, output) {
             push(element.into());
@@ -5257,8 +5277,10 @@ impl Niri {
             push_normal_from_layer!(Layer::Background);
 
             // We don't expect more than one workspace when render_above_top_layer().
-            if let Some((ws, _geo)) = mon.workspaces_with_render_geo().next() {
-                ws.render_background(ctx.renderer, &mut |elem| push(elem.into()));
+            if scene.is_none() {
+                if let Some((ws, _geo)) = mon.workspaces_with_render_geo().next() {
+                    ws.render_background(ctx.renderer, &mut |elem| push(elem.into()));
+                }
             }
         } else {
             push_popups_from_layer!(Layer::Top);
@@ -5315,7 +5337,9 @@ impl Niri {
                 push_normal_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
                 push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
-                ws.render_background(ctx.renderer, process!(geo));
+                if scene.is_none() {
+                    ws.render_background(ctx.renderer, process!(geo));
+                }
             }
         }
 
@@ -5325,7 +5349,36 @@ impl Niri {
         push_popups_from_layer!(Layer::Background, true);
         push_normal_from_layer!(Layer::Background, true);
 
+        // The Scene is fixed to the screen, behind all workspaces. It hides the backdrop.
+        if let Some(scene) = scene {
+            push(scene.into());
+        }
+
         push(backdrop);
+    }
+
+    /// Returns the Scene as the output sees it, if there is a Scene and it can be drawn.
+    fn render_scene(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+    ) -> Option<PrimaryGpuTextureRenderElement> {
+        let Some(scene) = &self.scene else {
+            // The GL objects of a Scene that the config no longer names.
+            scene::render::free_dropped(renderer);
+            return None;
+        };
+        let state = self.output_state.get(output)?;
+
+        // The view of every workspace position is the first Viewpoint of the file.
+        let camera = Camera::from(scene.viewpoints().first()?);
+
+        let size = output.current_mode()?.size;
+        let size = output.current_transform().transform_size(size);
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        state
+            .scene_target
+            .render(renderer, scene, camera, size, scale)
     }
 
     pub fn fill_xray_elements(&self, mut ctx: RenderCtx<GlesRenderer>, output: &Output) {
@@ -8275,6 +8328,36 @@ fn load_background_images(layout: &mut Layout<Mapped>, config: &Config) -> Optio
     layout.set_workspace_background_images(own_images);
 
     failed
+}
+
+/// Loads the Scene that the config names into `scene`, or empties `scene` when the config names
+/// none or the file cannot be loaded.
+///
+/// `file` remembers the file that was last tried. A file that has not changed since is not read
+/// again. Returns whether `scene` changed.
+fn load_scene(
+    config: &Config,
+    file: &mut Option<SceneFile>,
+    scene: &mut Option<Rc<LoadedScene>>,
+) -> bool {
+    let _span = tracy_client::span!("load_scene");
+
+    let path = config.scene.file.as_ref().map(|path| &path.0);
+    let new_file = path.map(|path| SceneFile::now(path));
+    if *file == new_file {
+        return false;
+    }
+    *file = new_file;
+
+    let had_scene = scene.is_some();
+    *scene = path.and_then(|path| match scene::load(path) {
+        Ok(scene) => Some(Rc::new(scene)),
+        Err(err) => {
+            warn!("Scene {path:?} cannot be loaded: {err:#}");
+            None
+        }
+    });
+    had_scene || scene.is_some()
 }
 
 fn scale_relocate_crop<E: Element>(
