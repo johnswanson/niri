@@ -191,11 +191,11 @@ impl CameraTravel {
 #[derive(Debug)]
 enum CameraSpot {
     /// On the camera path.
-    OnPath(PathAround),
+    OnPath(PlaceOnPath),
     /// The part `part` of the straight way from one spot to another.
     Between {
         from: Rc<CameraSpot>,
-        to: PathAround,
+        to: PlaceOnPath,
         part: f64,
     },
 }
@@ -232,9 +232,10 @@ impl CameraSpot {
     }
 }
 
-/// The stretch of a monitor's camera path that decides what the camera shows at one place.
+/// A place on a monitor's camera path, with what decides what the camera shows there: the
+/// Viewpoints of the positions around it.
 #[derive(Debug)]
-struct PathAround {
+struct PlaceOnPath {
     /// The position at or before the place.
     position: i64,
     /// How far the place is past `position`, from 0 to 1.
@@ -243,8 +244,8 @@ struct PathAround {
     viewpoints: [Option<String>; 4],
 }
 
-impl PathAround {
-    /// Returns whether a camera on this stretch shows the same picture as a camera on `other`.
+impl PlaceOnPath {
+    /// Returns whether a camera at this place shows the same picture as a camera at `other`.
     fn shows_the_same_as(&self, other: &Self) -> bool {
         // A position without a name takes a Viewpoint by its number, so two such positions
         // are known to have the same Viewpoint only when they are the same position.
@@ -262,7 +263,7 @@ impl PathAround {
         (self.fraction - other.fraction).abs() < 1e-9 && (0..4).all(same_viewpoint)
     }
 
-    /// Returns the camera on this stretch in a Scene that has the given Viewpoints.
+    /// Returns the camera at this place in a Scene that has the given Viewpoints.
     fn camera(&self, viewpoints: &[Viewpoint]) -> Option<Camera> {
         let name_at = |position: i64| {
             let idx = usize::try_from(position - (self.position - 1)).ok()?;
@@ -1697,10 +1698,10 @@ impl<W: LayoutElement> Monitor<W> {
         self.camera_travel.is_some()
     }
 
-    fn path_around(&self, place: f64) -> PathAround {
+    fn place_on_path(&self, place: f64) -> PlaceOnPath {
         let before = place.floor();
         let position = before as i64;
-        PathAround {
+        PlaceOnPath {
             position,
             fraction: place - before,
             viewpoints: [-1, 0, 1, 2].map(|delta| {
@@ -1711,7 +1712,7 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     fn camera_spot(&self) -> CameraSpot {
-        let on_path = self.path_around(self.camera_place());
+        let on_path = self.place_on_path(self.camera_place());
         match &self.camera_travel {
             Some(CameraTravel::FromSpot { spot, left }) => CameraSpot::Between {
                 from: spot.clone(),
@@ -1782,7 +1783,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         // The camera starts from its old place where the path there still shows the same.
         // That is so unless a workspace brought its own Viewpoint there.
-        let at_old_place = CameraSpot::OnPath(self.path_around(before.place));
+        let at_old_place = CameraSpot::OnPath(self.place_on_path(before.place));
         self.camera_travel = if at_old_place.shows_the_same_as(&before.spot) {
             let distance = before.place - self.workspace_render_idx();
             (distance != 0.).then(|| CameraTravel::AlongPath(animate(distance)))

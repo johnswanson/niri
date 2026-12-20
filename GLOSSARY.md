@@ -25,4 +25,8 @@ _Avoid_: World, mesh, 3D wallpaper
 
 **Viewpoint**:
 A place in the **Scene** from which an output looks at it. Like a **Positional background**, a Viewpoint belongs to a workspace's position on its output, and a named workspace may set its own. Changing workspace moves the view from one Viewpoint to another.
-_Avoid_: Camera, location, pose
+_Avoid_: Location, pose, camera (the **Camera** is what moves between Viewpoints)
+
+**Camera**:
+The eye through which an output looks at the **Scene**. It rests at the **Viewpoint** of the active workspace, and travels from one Viewpoint to another when the workspace changes, so it can be anywhere on the way between them. Each output has its own.
+_Avoid_: Viewpoint (a Viewpoint is a fixed place)
