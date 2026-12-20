@@ -488,3 +488,45 @@ fn a_rule_that_overrides_tint_changes_only_the_windows_it_matches() {
         assert_color(at(&screen, (332, 100)), [128, 128, 255, 255]);
     }
 }
+
+/// Renders the open, fully transparent Drawer with glass over the blue workspace background, with
+/// `extra` added to the Drawer's `background-effect {}`. On a 400 × 200 output the Drawer covers
+/// x from 267 on.
+fn render_drawer_glass(extra: &str) -> Screen {
+    let config = r##"
+        glass { frost 0; tint 0; }
+        drawer {
+            opacity 0.0
+            background-effect {
+                glass true
+                noise 0
+                saturation 1
+                EXTRA
+            }
+        }
+    "##;
+    let parsed = Config::parse_mem(&config.replace("EXTRA", extra)).unwrap();
+    let mut config = base_config();
+    config.layout.background_color = Color::from_rgba8_unpremul(0, 0, 255, 255);
+    config.glass = parsed.glass;
+    config.drawer = parsed.drawer;
+
+    let mut f = set_up(config, (400, 200));
+    helpers::do_action(&mut f, niri_config::Action::OpenDrawer);
+    f.niri_complete_animations();
+    assert!(f.niri().layout.drawer().is_open());
+    render_output(&mut f, 1)
+}
+
+#[test]
+fn drawer_glass_draws_with_the_drawers_override() {
+    const DRAWER_MIDDLE: (usize, usize) = (333, 100);
+
+    // The control: the glass of `glass {}` leaves the blue as it is.
+    assert_color(at(&render_drawer_glass(""), DRAWER_MIDDLE), BLUE);
+    // The sharp blue, half way to white.
+    assert_color(
+        at(&render_drawer_glass("tint 0.5"), DRAWER_MIDDLE),
+        [128, 128, 255, 255],
+    );
+}
