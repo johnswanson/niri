@@ -14,6 +14,7 @@ use anyhow::Context as _;
 
 pub mod check;
 pub mod example;
+pub mod ktx2;
 pub mod loader;
 pub mod memory;
 pub mod path;
