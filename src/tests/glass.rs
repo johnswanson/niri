@@ -290,3 +290,51 @@ fn band_of_refraction_shrinks_with_the_window_in_the_overview() {
         "{zoomed_out} in the overview, {normal} outside it"
     );
 }
+
+/// Opens a transparent 200 × 168 window with the given title.
+fn open_titled_window(f: &mut Fixture, title: &str) {
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title(title);
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(200, 168);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+}
+
+#[test]
+fn a_rule_that_overrides_tint_changes_only_the_windows_it_matches() {
+    let glass = Glass {
+        frost: 0.,
+        tint: 0.,
+        ..Default::default()
+    };
+    let mut config = config(glass, effect(true));
+    let rules = Config::parse_mem(
+        r#"
+        window-rule {
+            match title="tinted"
+            background-effect { tint 0.5; }
+        }
+        "#,
+    )
+    .unwrap()
+    .window_rules;
+    config.window_rules.extend(rules);
+
+    // Two columns over the blue workspace background: x from 16 to 216 and from 232 to 432.
+    let mut f = set_up(config, (480, 200));
+    open_titled_window(&mut f, "plain");
+    open_titled_window(&mut f, "tinted");
+    let screen = render_output(&mut f, 1);
+
+    assert_color(at(&screen, (116, 100)), [0, 0, 255, 255]);
+    // The sharp blue, half way to white.
+    assert_color(at(&screen, (332, 100)), [128, 128, 255, 255]);
+}

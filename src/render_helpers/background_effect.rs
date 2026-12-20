@@ -38,6 +38,7 @@ pub struct Options {
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
     pub glass: bool,
+    pub glass_overrides: niri_config::GlassOverrides,
 }
 
 impl Options {
@@ -137,6 +138,7 @@ impl BackgroundEffect {
             noise: effect.noise,
             saturation: effect.saturation,
             glass,
+            glass_overrides: effect.glass_overrides,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -178,7 +180,10 @@ impl BackgroundEffect {
 
         let damage = self.damage.render(params.geometry);
 
-        let glass = self.options.glass.then_some(self.glass_config);
+        let glass = self.options.glass.then(|| {
+            self.glass_config
+                .with_overrides(&self.options.glass_overrides)
+        });
 
         // Use noise/saturation from options, falling back to blur defaults if blurred, and
         // to no effect if not blurred.
