@@ -122,6 +122,9 @@ The block takes the same properties as the [`background-effect`](./Configuration
 With an effect on and `xray` unset, niri uses the cheaper xray effect, which shows only the wallpaper and the workspace background behind the panel, see [the window effects page](./Window-Effects.md#xray).
 - `noise`: amount of pixel noise added to the background.
 - `saturation`: color saturation of the background.
+- `glass`: set to `true` to draw [glass](./Window-Effects.md#glass) behind the panel.
+- `refraction`, `edge-width`, `chromatic-aberration`, `rim`, `frost`, `tint`: override the [glass options](./Configuration:-Miscellaneous.md#glass) for the panel.
+An option that is not set here comes from `glass {}`.
 
 The global [`blur {}`](./Configuration:-Miscellaneous.md#blur) section sets the strength of the blur.
 

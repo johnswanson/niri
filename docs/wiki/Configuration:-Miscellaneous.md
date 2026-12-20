@@ -634,6 +634,7 @@ blur {
 
 Defaults for [glass](./Window-Effects.md#glass), which a surface turns on with `glass true` in its `background-effect {}` block.
 Glass uses the passes, offset, noise and saturation of [`blur {}`](#blur).
+Every option except `light-angle` can be overridden per surface in a `background-effect {}` block, see [the window effects page](./Window-Effects.md#glass).
 
 ```kdl
 // These are the default values:

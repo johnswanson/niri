@@ -113,6 +113,29 @@ The bend and the width of its band are in logical pixels, so in the overview the
 
 The amounts of glass and the direction of the light are set for all surfaces in the [`glass {}` config section](./Configuration:-Miscellaneous.md#glass), which can also turn glass off everywhere.
 
+A `background-effect {}` block can override `refraction`, `edge-width`, `chromatic-aberration`, `rim`, `frost` and `tint` for its surfaces.
+This works in window rules, layer rules, the `popups {}` block of a rule, the [Drawer](./Configuration:-Drawer.md#background-effect) and [notifications](./Configuration:-Notifications.md#background-effect).
+Rules merge option by option: a later rule overrides only the options that it sets, and an option that no rule sets comes from `glass {}`.
+`light-angle` cannot be overridden, so that all glass surfaces are lit from the same side.
+
+```kdl
+// More frosted glass on terminals than on other windows.
+window-rule {
+    background-effect {
+        glass true
+    }
+}
+
+window-rule {
+    match app-id="^Alacritty$"
+
+    background-effect {
+        frost 0.8
+        rim 0.4
+    }
+}
+```
+
 ### Implementation notes
 
 The `ext-background-effect` protocol supports any wl_surface.

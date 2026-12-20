@@ -1106,6 +1106,11 @@ Override the background effect options for this window.
 - `blur`: set to `true` to enable blur behind this window, or `false` to force-disable it.
 - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
 - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
+- `glass` <sup>Since: next release</sup>: set to `true` to draw [glass](./Window-Effects.md#glass) behind this window, or `false` to turn it off.
+- `refraction`, `edge-width`, `chromatic-aberration`, `rim`, `frost`, `tint` <sup>Since: next release</sup>: override the [glass options](./Configuration:-Miscellaneous.md#glass) for this window.
+They take the same values as in `glass {}`.
+An option that no rule sets comes from `glass {}`.
+The light angle is the same for all surfaces and can be set only in `glass {}`.
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

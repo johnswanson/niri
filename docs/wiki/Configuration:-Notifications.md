@@ -161,6 +161,9 @@ The block takes the same properties as the [`background-effect`](./Configuration
 With an effect on and `xray` unset, niri uses the cheaper xray effect, which shows only the wallpaper behind a popup, see [the window effects page](./Window-Effects.md#xray).
 - `noise`: amount of pixel noise added to the background.
 - `saturation`: color saturation of the background.
+- `glass`: set to `true` to draw [glass](./Window-Effects.md#glass) behind popups.
+- `refraction`, `edge-width`, `chromatic-aberration`, `rim`, `frost`, `tint`: override the [glass options](./Configuration:-Miscellaneous.md#glass) for popups.
+An option that is not set here comes from `glass {}`.
 
 The global [`blur {}`](./Configuration:-Miscellaneous.md#blur) section sets the strength of the blur.
 
