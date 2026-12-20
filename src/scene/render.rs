@@ -1,0 +1,858 @@
+//! The Scene renderer: uploads what the reader produced and draws it into an offscreen target.
+//!
+//! A [`LoadedScene`] is shared by all outputs. Each output has a [`SceneTarget`], which draws the
+//! Scene from a [`Camera`] into a texture of its own and gives that texture as a render element.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::CStr;
+use std::iter::zip;
+use std::mem::size_of;
+use std::ptr;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{bail, ensure, Context as _};
+use glam::camera::rh::proj::opengl::perspective;
+use glam::camera::rh::view::look_to_mat4;
+use glam::{Mat4, Vec3};
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::{Id, Kind};
+use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
+use smithay::backend::renderer::gles::{ffi, link_program, Capability, GlesRenderer, GlesTexture};
+use smithay::backend::renderer::utils::CommitCounter;
+use smithay::backend::renderer::{ContextId, Offscreen as _, Renderer as _};
+use smithay::gpu_span_location;
+use smithay::utils::{Buffer, Physical, Rectangle, Scale, Size, Transform};
+
+use super::reader::{self, Vertex, Viewpoint};
+use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+
+/// The samples per pixel of an antialiased target.
+const SAMPLES: i32 = 4;
+
+/// The distances of the near and far clipping planes from the camera, in the units of the Scene.
+const Z_NEAR: f32 = 0.1;
+const Z_FAR: f32 = 1000.;
+
+/// Where a Scene is seen from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub position: Vec3,
+    /// The direction in which the camera looks. It need not be a unit vector.
+    pub direction: Vec3,
+    /// The vertical field of view in radians.
+    pub fov_y: f32,
+}
+
+impl From<&Viewpoint> for Camera {
+    fn from(viewpoint: &Viewpoint) -> Self {
+        Self {
+            position: viewpoint.position,
+            direction: viewpoint.direction,
+            fov_y: viewpoint.fov_y,
+        }
+    }
+}
+
+impl Camera {
+    /// The matrix that takes a point of the Scene to clip coordinates, for a target whose width
+    /// is `aspect` times its height.
+    ///
+    /// The vertical field of view is the camera's, and the horizontal one follows from `aspect`.
+    /// The Scene's Y axis points up. Row 0 of the target is the top of the picture, as smithay
+    /// expects of a texture, so Y is flipped against the usual GL projection.
+    fn clip_from_world(&self, aspect: f32) -> Mat4 {
+        // Any up vector serves when the camera looks straight up or down.
+        let up = if self.direction.cross(Vec3::Y).length_squared() < 1e-8 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let view = look_to_mat4(self.position, self.direction, up);
+        let projection = perspective(self.fov_y, aspect, Z_NEAR, Z_FAR);
+        Mat4::from_scale(Vec3::new(1., -1., 1.)) * projection * view
+    }
+}
+
+/// A Scene that was read from its file, together with its GL objects once it has been drawn.
+///
+/// The GL objects are made on the first draw, and made again when the GL context changes, so a
+/// Scene can be loaded before any renderer exists.
+#[derive(Debug)]
+pub struct LoadedScene {
+    /// Differs between any two Scenes that were loaded, also after one of them is dropped.
+    id: u64,
+    scene: reader::Scene,
+    uploaded: RefCell<Option<Uploaded>>,
+}
+
+/// The result of an upload, for the GL context in which it was tried.
+#[derive(Debug)]
+struct Uploaded {
+    context_id: ContextId<GlesTexture>,
+    /// `None` when the upload failed. It is not tried again in the same context.
+    geometry: Option<Geometry>,
+}
+
+/// The triangles of all meshes of a Scene in one vertex buffer and one index buffer, and the
+/// program that draws them.
+#[derive(Debug)]
+struct Geometry {
+    program: GLuint,
+    attrib_position: GLuint,
+    attrib_color: GLuint,
+    uniform_clip_from_world: GLint,
+    vertices: GLuint,
+    indices: GLuint,
+    index_count: i32,
+    _objects: Objects,
+}
+
+/// An offscreen target of one output: the Scene as last drawn, in color and in depth.
+///
+/// The target is drawn again only when the camera, the size, or the Scene differs from the last
+/// draw. Otherwise the element that it gives is unchanged for damage tracking.
+#[derive(Debug)]
+pub struct SceneTarget {
+    id: Id,
+    /// Counts the draws. It lives here and not with the GL objects, so that a target that is
+    /// made again cannot repeat a commit that the damage tracker has seen.
+    commit: Cell<CommitCounter>,
+    draws: Cell<u64>,
+    buffers: RefCell<Option<Buffers>>,
+}
+
+/// The GL objects of a target, for one GL context and one size.
+#[derive(Debug)]
+struct Buffers {
+    context_id: ContextId<GlesTexture>,
+    size: Size<i32, Buffer>,
+    /// `None` when the buffers could not be made. They are not tried again for the same context
+    /// and size.
+    made: Option<Made>,
+}
+
+#[derive(Debug)]
+struct Made {
+    /// The color of the last draw, resolved to one sample per pixel.
+    texture: GlesTexture,
+    /// The framebuffer of `texture` and `depth`.
+    framebuffer: GLuint,
+    /// The depth of the last draw at one sample per pixel: a texture on GLES 3, which stage two
+    /// can sample, and a renderbuffer on GLES 2.
+    depth: GLuint,
+    /// The multisampled framebuffer that the Scene is drawn into, where the context has one.
+    multisampled: Option<GLuint>,
+    /// The Scene and the camera of the last draw.
+    drawn: Option<(u64, Camera)>,
+    _objects: Objects,
+}
+
+/// GL objects that are deleted, when this value is dropped, at the next call of [`free_dropped`]
+/// with a renderer of their GL context.
+///
+/// A drop has no GL context to delete in. If the context is gone by then, the names are only
+/// forgotten, which is right: they died with it.
+#[derive(Debug)]
+struct Objects {
+    dropped: Dropped,
+    objects: Vec<Object>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Object {
+    Program(GLuint),
+    Buffer(GLuint),
+    Framebuffer(GLuint),
+    Renderbuffer(GLuint),
+    Texture(GLuint),
+}
+
+/// The dropped and not yet deleted GL objects of one GL context. It is kept in the user data of
+/// the context.
+#[derive(Debug, Clone, Default)]
+struct Dropped(Rc<RefCell<Vec<Object>>>);
+
+impl Objects {
+    fn new(renderer: &GlesRenderer) -> Self {
+        let data = renderer.egl_context().user_data();
+        data.insert_if_missing(Dropped::default);
+        Self {
+            dropped: data.get::<Dropped>().unwrap().clone(),
+            objects: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, object: Object) {
+        self.objects.push(object);
+    }
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        self.dropped.0.borrow_mut().append(&mut self.objects);
+    }
+}
+
+/// Deletes the GL objects of Scenes and targets that were dropped since the last call.
+///
+/// Costs one lookup when there are none.
+pub fn free_dropped(renderer: &mut GlesRenderer) {
+    let Some(dropped) = renderer.egl_context().user_data().get::<Dropped>() else {
+        return;
+    };
+    let objects = dropped.0.take();
+    if objects.is_empty() {
+        return;
+    }
+
+    let res = renderer.with_context(|gl| unsafe {
+        for object in objects {
+            match object {
+                Object::Program(name) => gl.DeleteProgram(name),
+                Object::Buffer(name) => gl.DeleteBuffers(1, &name),
+                Object::Framebuffer(name) => gl.DeleteFramebuffers(1, &name),
+                Object::Renderbuffer(name) => gl.DeleteRenderbuffers(1, &name),
+                Object::Texture(name) => gl.DeleteTextures(1, &name),
+            }
+        }
+    });
+    if let Err(err) = res {
+        warn!("error deleting the GL objects of a Scene: {err:?}");
+    }
+}
+
+fn is_gles3(renderer: &GlesRenderer) -> bool {
+    renderer.capabilities().contains(&Capability::Blit)
+}
+
+impl LoadedScene {
+    pub fn new(scene: reader::Scene) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            scene,
+            uploaded: RefCell::new(None),
+        }
+    }
+
+    /// The Viewpoints, in the order in which the file holds them.
+    pub fn viewpoints(&self) -> &[Viewpoint] {
+        &self.scene.viewpoints
+    }
+
+    /// Makes sure that the Scene's GL objects exist in the context of `renderer`, and returns
+    /// whether they do.
+    fn upload(&self, renderer: &mut GlesRenderer) -> bool {
+        let mut uploaded = self.uploaded.borrow_mut();
+
+        let context_id = renderer.context_id();
+        if let Some(uploaded) = &*uploaded {
+            if uploaded.context_id == context_id {
+                return uploaded.geometry.is_some();
+            }
+        }
+
+        let geometry = match Geometry::upload(renderer, &self.scene) {
+            Ok(geometry) => Some(geometry),
+            Err(err) => {
+                warn!("error uploading the Scene: {err:?}");
+                None
+            }
+        };
+        let ok = geometry.is_some();
+        *uploaded = Some(Uploaded {
+            context_id,
+            geometry,
+        });
+        ok
+    }
+}
+
+impl Geometry {
+    fn upload(renderer: &mut GlesRenderer, scene: &reader::Scene) -> anyhow::Result<Self> {
+        let _span = tracy_client::span!("scene::render::Geometry::upload");
+
+        // One buffer for all meshes, so that the Scene is one draw call.
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        for mesh in &scene.meshes {
+            let first = u32::try_from(vertices.len()).context("too many vertices")?;
+            ensure!(
+                u32::try_from(mesh.vertices.len())
+                    .ok()
+                    .and_then(|count| first.checked_add(count))
+                    .is_some(),
+                "too many vertices"
+            );
+            vertices.extend_from_slice(&mesh.vertices);
+            indices.extend(mesh.indices.iter().map(|index| first + index));
+        }
+        let index_count = i32::try_from(indices.len()).context("too many indices")?;
+
+        let gles3 = is_gles3(renderer);
+        let mut objects = Objects::new(renderer);
+
+        renderer
+            .with_context(|gl| unsafe {
+                // GLES 2 has indices of 32 bits only with an extension.
+                if !gles3 {
+                    let extensions = gl.GetString(ffi::EXTENSIONS);
+                    ensure!(!extensions.is_null(), "error getting the GL extensions");
+                    let extensions = CStr::from_ptr(extensions.cast()).to_string_lossy();
+                    ensure!(
+                        extensions
+                            .split(' ')
+                            .any(|ext| ext == "GL_OES_element_index_uint"),
+                        "the GL context has no 32-bit indices"
+                    );
+                }
+
+                while gl.GetError() != ffi::NO_ERROR {}
+
+                let program = link_program(
+                    gl,
+                    include_str!("shaders/scene.vert"),
+                    include_str!("shaders/scene.frag"),
+                )
+                .context("error compiling the Scene shader")?;
+                objects.add(Object::Program(program));
+
+                let attrib_position = gl.GetAttribLocation(program, c"position".as_ptr());
+                let attrib_color = gl.GetAttribLocation(program, c"color".as_ptr());
+                ensure!(
+                    attrib_position >= 0 && attrib_color >= 0,
+                    "the Scene shader lacks an attribute"
+                );
+
+                let mut buffers = [0; 2];
+                gl.GenBuffers(2, buffers.as_mut_ptr());
+                objects.add(Object::Buffer(buffers[0]));
+                objects.add(Object::Buffer(buffers[1]));
+
+                let vertex_bytes: &[u8] = bytemuck::cast_slice(&vertices);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, buffers[0]);
+                gl.BufferData(
+                    ffi::ARRAY_BUFFER,
+                    vertex_bytes.len() as isize,
+                    vertex_bytes.as_ptr().cast(),
+                    ffi::STATIC_DRAW,
+                );
+                gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+
+                let index_bytes: &[u8] = bytemuck::cast_slice(&indices);
+                gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, buffers[1]);
+                gl.BufferData(
+                    ffi::ELEMENT_ARRAY_BUFFER,
+                    index_bytes.len() as isize,
+                    index_bytes.as_ptr().cast(),
+                    ffi::STATIC_DRAW,
+                );
+                gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, 0);
+
+                let error = gl.GetError();
+                ensure!(error == ffi::NO_ERROR, "GL error {error:#x}");
+
+                Ok(Self {
+                    program,
+                    attrib_position: attrib_position as GLuint,
+                    attrib_color: attrib_color as GLuint,
+                    uniform_clip_from_world: gl
+                        .GetUniformLocation(program, c"clip_from_world".as_ptr()),
+                    vertices: buffers[0],
+                    indices: buffers[1],
+                    index_count,
+                    _objects: objects,
+                })
+            })
+            .context("error making GL context current")?
+    }
+}
+
+impl Default for SceneTarget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SceneTarget {
+    pub fn new() -> Self {
+        Self {
+            id: Id::new(),
+            commit: Cell::new(CommitCounter::default()),
+            draws: Cell::new(0),
+            buffers: RefCell::new(None),
+        }
+    }
+
+    /// How many times the target has drawn a Scene.
+    pub fn draw_count(&self) -> u64 {
+        self.draws.get()
+    }
+
+    /// The samples per pixel that the Scene is drawn with: 1 without antialiasing.
+    pub fn samples(&self) -> i32 {
+        let buffers = self.buffers.borrow();
+        let made = buffers.as_ref().and_then(|buffers| buffers.made.as_ref());
+        match made.and_then(|made| made.multisampled) {
+            Some(_) => SAMPLES,
+            None => 1,
+        }
+    }
+
+    /// The GL name of the depth of the last draw, at one sample per pixel: a texture on GLES 3,
+    /// and a renderbuffer on GLES 2. `None` before the first draw.
+    pub fn depth(&self) -> Option<GLuint> {
+        let buffers = self.buffers.borrow();
+        let made = buffers.as_ref()?.made.as_ref()?;
+        made.drawn.map(|_| made.depth)
+    }
+
+    /// Returns the Scene as `camera` sees it, as an element that covers `size` at the origin.
+    ///
+    /// `size` is the size of the output in physical pixels, and `scale` is the output's scale.
+    /// The Scene is drawn only if the camera, the size, or the Scene differs from the last call.
+    ///
+    /// Returns `None` when the Scene cannot be drawn in the GL context of `renderer`.
+    pub fn render(
+        &self,
+        renderer: &mut GlesRenderer,
+        scene: &LoadedScene,
+        camera: Camera,
+        size: Size<i32, Physical>,
+        scale: Scale<f64>,
+    ) -> Option<PrimaryGpuTextureRenderElement> {
+        let _span = tracy_client::span!("SceneTarget::render");
+
+        if size.w <= 0 || size.h <= 0 {
+            return None;
+        }
+        let size = size.to_logical(1).to_buffer(1, Transform::Normal);
+
+        free_dropped(renderer);
+
+        if !scene.upload(renderer) {
+            return None;
+        }
+        let uploaded = scene.uploaded.borrow();
+        let geometry = uploaded.as_ref()?.geometry.as_ref()?;
+
+        let mut buffers = self.buffers.borrow_mut();
+
+        let context_id = renderer.context_id();
+        let reusable = buffers.as_mut().is_some_and(|buffers| {
+            buffers.context_id == context_id
+                && buffers.size == size
+                // An element of an earlier frame that is still alive, for example in a screencast,
+                // keeps its picture: a new draw then goes to a new texture.
+                && buffers.made.as_mut().is_none_or(|made| {
+                    made.drawn == Some((scene.id, camera)) || made.texture.is_unique_reference()
+                })
+        });
+        if !reusable {
+            // Drop the old buffers first, so that they are deleted below.
+            *buffers = None;
+            free_dropped(renderer);
+
+            let made = match Made::new(renderer, size) {
+                Ok(made) => Some(made),
+                Err(err) => {
+                    warn!("error creating the target of the Scene: {err:?}");
+                    None
+                }
+            };
+            *buffers = Some(Buffers {
+                context_id,
+                size,
+                made,
+            });
+        }
+        let buffers = buffers.as_mut()?;
+        let made = buffers.made.as_mut()?;
+
+        if made.drawn != Some((scene.id, camera)) {
+            if let Err(err) = made.draw(renderer, geometry, camera, size) {
+                warn!("error drawing the Scene: {err:?}");
+                // Do not try again with these buffers.
+                buffers.made = None;
+                return None;
+            }
+            made.drawn = Some((scene.id, camera));
+
+            let mut commit = self.commit.get();
+            commit.increment();
+            self.commit.set(commit);
+            self.draws.set(self.draws.get() + 1);
+        }
+
+        let buffer = TextureBuffer::from_texture(
+            renderer,
+            made.texture.clone(),
+            scale,
+            Transform::Normal,
+            vec![Rectangle::from_size(size)],
+        )
+        .with_id(self.id.clone())
+        .with_commit(self.commit.get());
+
+        Some(PrimaryGpuTextureRenderElement(
+            TextureRenderElement::from_texture_buffer(
+                buffer,
+                (0., 0.),
+                1.,
+                None,
+                None,
+                Kind::Unspecified,
+            ),
+        ))
+    }
+}
+
+/// The GL state that making and drawing a target change and that smithay, or the toolkit that
+/// owns the context in the visual tests, relies on.
+struct SavedState {
+    draw_framebuffer: GLint,
+    read_framebuffer: GLint,
+    viewport: [GLint; 4],
+    clear_color: [f32; 4],
+    scissor_test: bool,
+    blend: bool,
+}
+
+impl SavedState {
+    unsafe fn save(gl: &ffi::Gles2, gles3: bool) -> Self {
+        let mut draw_framebuffer = 0;
+        let mut read_framebuffer = 0;
+        if gles3 {
+            gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw_framebuffer);
+            gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read_framebuffer);
+        } else {
+            gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut draw_framebuffer);
+            read_framebuffer = draw_framebuffer;
+        }
+
+        let mut viewport = [0; 4];
+        gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+        let mut clear_color = [0.; 4];
+        gl.GetFloatv(ffi::COLOR_CLEAR_VALUE, clear_color.as_mut_ptr());
+
+        Self {
+            draw_framebuffer,
+            read_framebuffer,
+            viewport,
+            clear_color,
+            scissor_test: gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE,
+            blend: gl.IsEnabled(ffi::BLEND) == ffi::TRUE,
+        }
+    }
+
+    /// Restores the saved state, and the state that smithay never sets and so expects at its
+    /// default: the depth test, and the bound buffers, renderbuffer, and texture.
+    unsafe fn restore(self, gl: &ffi::Gles2, gles3: bool) {
+        gl.Disable(ffi::DEPTH_TEST);
+        gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+        gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, 0);
+        gl.BindRenderbuffer(ffi::RENDERBUFFER, 0);
+        gl.ActiveTexture(ffi::TEXTURE0);
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+
+        if gles3 {
+            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.draw_framebuffer as GLuint);
+            gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.read_framebuffer as GLuint);
+        } else {
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, self.draw_framebuffer as GLuint);
+        }
+
+        let [x, y, w, h] = self.viewport;
+        gl.Viewport(x, y, w, h);
+        let [r, g, b, a] = self.clear_color;
+        gl.ClearColor(r, g, b, a);
+        set_enabled(gl, ffi::SCISSOR_TEST, self.scissor_test);
+        set_enabled(gl, ffi::BLEND, self.blend);
+    }
+}
+
+unsafe fn set_enabled(gl: &ffi::Gles2, capability: u32, enabled: bool) {
+    if enabled {
+        gl.Enable(capability);
+    } else {
+        gl.Disable(capability);
+    }
+}
+
+impl Made {
+    fn new(renderer: &mut GlesRenderer, size: Size<i32, Buffer>) -> anyhow::Result<Self> {
+        let _span = tracy_client::span!("scene::render::Made::new");
+
+        let texture: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, size)
+            .context("error creating the color texture")?;
+        let color = texture.tex_id();
+
+        let gles3 = is_gles3(renderer);
+        let mut objects = Objects::new(renderer);
+
+        let (framebuffer, depth, multisampled) = renderer
+            .with_context(|gl| unsafe {
+                while gl.GetError() != ffi::NO_ERROR {}
+                let saved = SavedState::save(gl, gles3);
+
+                let res = (|| {
+                    let mut framebuffer = 0;
+                    gl.GenFramebuffers(1, &mut framebuffer);
+                    objects.add(Object::Framebuffer(framebuffer));
+                    gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffer);
+                    gl.FramebufferTexture2D(
+                        ffi::FRAMEBUFFER,
+                        ffi::COLOR_ATTACHMENT0,
+                        ffi::TEXTURE_2D,
+                        color,
+                        0,
+                    );
+
+                    let mut depth = 0;
+                    if gles3 {
+                        gl.GenTextures(1, &mut depth);
+                        objects.add(Object::Texture(depth));
+                        gl.ActiveTexture(ffi::TEXTURE0);
+                        gl.BindTexture(ffi::TEXTURE_2D, depth);
+                        gl.TexImage2D(
+                            ffi::TEXTURE_2D,
+                            0,
+                            ffi::DEPTH_COMPONENT24 as GLint,
+                            size.w,
+                            size.h,
+                            0,
+                            ffi::DEPTH_COMPONENT,
+                            ffi::UNSIGNED_INT,
+                            ptr::null(),
+                        );
+                        for filter in [ffi::TEXTURE_MIN_FILTER, ffi::TEXTURE_MAG_FILTER] {
+                            gl.TexParameteri(ffi::TEXTURE_2D, filter, ffi::NEAREST as GLint);
+                        }
+                        gl.FramebufferTexture2D(
+                            ffi::FRAMEBUFFER,
+                            ffi::DEPTH_ATTACHMENT,
+                            ffi::TEXTURE_2D,
+                            depth,
+                            0,
+                        );
+                    } else {
+                        gl.GenRenderbuffers(1, &mut depth);
+                        objects.add(Object::Renderbuffer(depth));
+                        gl.BindRenderbuffer(ffi::RENDERBUFFER, depth);
+                        gl.RenderbufferStorage(
+                            ffi::RENDERBUFFER,
+                            ffi::DEPTH_COMPONENT16,
+                            size.w,
+                            size.h,
+                        );
+                        gl.FramebufferRenderbuffer(
+                            ffi::FRAMEBUFFER,
+                            ffi::DEPTH_ATTACHMENT,
+                            ffi::RENDERBUFFER,
+                            depth,
+                        );
+                    }
+
+                    let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
+                    ensure!(
+                        status == ffi::FRAMEBUFFER_COMPLETE,
+                        "the framebuffer is incomplete: {status:#x}"
+                    );
+
+                    // Multisampled renderbuffers and the blit that resolves them are in GLES 3.
+                    let mut multisampled = None;
+                    if gles3 {
+                        let mut max_samples = 0;
+                        gl.GetIntegerv(ffi::MAX_SAMPLES, &mut max_samples);
+                        if max_samples >= SAMPLES {
+                            multisampled = multisampled_framebuffer(gl, &mut objects, size);
+                        }
+                    }
+
+                    let error = gl.GetError();
+                    ensure!(error == ffi::NO_ERROR, "GL error {error:#x}");
+
+                    Ok((framebuffer, depth, multisampled))
+                })();
+
+                saved.restore(gl, gles3);
+                res
+            })
+            .context("error making GL context current")??;
+
+        Ok(Self {
+            texture,
+            framebuffer,
+            depth,
+            multisampled,
+            drawn: None,
+            _objects: objects,
+        })
+    }
+
+    fn draw(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        geometry: &Geometry,
+        camera: Camera,
+        size: Size<i32, Buffer>,
+    ) -> anyhow::Result<()> {
+        trace!("drawing the Scene");
+
+        let gles3 = is_gles3(renderer);
+        let clip_from_world = camera
+            .clip_from_world(size.w as f32 / size.h as f32)
+            .to_cols_array();
+
+        renderer
+            .with_profiled_context(
+                gpu_span_location!("scene::render::Made::draw"),
+                |gl| unsafe {
+                    while gl.GetError() != ffi::NO_ERROR {}
+                    let saved = SavedState::save(gl, gles3);
+
+                    gl.BindFramebuffer(
+                        ffi::FRAMEBUFFER,
+                        self.multisampled.unwrap_or(self.framebuffer),
+                    );
+                    gl.Viewport(0, 0, size.w, size.h);
+                    gl.Disable(ffi::SCISSOR_TEST);
+                    gl.Disable(ffi::BLEND);
+                    gl.Enable(ffi::DEPTH_TEST);
+
+                    gl.ClearColor(0., 0., 0., 1.);
+                    gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
+
+                    gl.UseProgram(geometry.program);
+                    gl.UniformMatrix4fv(
+                        geometry.uniform_clip_from_world,
+                        1,
+                        ffi::FALSE,
+                        clip_from_world.as_ptr(),
+                    );
+
+                    // Smithay draws with instancing where it can, and leaves some attributes
+                    // advancing once per instance. Niri's own draws rely on what it leaves.
+                    let attribs = [geometry.attrib_position, geometry.attrib_color];
+                    let mut divisors = [0; 2];
+                    if gles3 {
+                        for (attrib, divisor) in zip(attribs, &mut divisors) {
+                            gl.GetVertexAttribiv(attrib, ffi::VERTEX_ATTRIB_ARRAY_DIVISOR, divisor);
+                            gl.VertexAttribDivisor(attrib, 0);
+                        }
+                    }
+
+                    let stride = size_of::<Vertex>() as i32;
+                    gl.BindBuffer(ffi::ARRAY_BUFFER, geometry.vertices);
+                    gl.EnableVertexAttribArray(geometry.attrib_position);
+                    gl.VertexAttribPointer(
+                        geometry.attrib_position,
+                        3,
+                        ffi::FLOAT,
+                        ffi::FALSE,
+                        stride,
+                        ptr::null(),
+                    );
+                    gl.EnableVertexAttribArray(geometry.attrib_color);
+                    gl.VertexAttribPointer(
+                        geometry.attrib_color,
+                        4,
+                        ffi::FLOAT,
+                        ffi::FALSE,
+                        stride,
+                        ptr::without_provenance(size_of::<[f32; 3]>()),
+                    );
+
+                    gl.BindBuffer(ffi::ELEMENT_ARRAY_BUFFER, geometry.indices);
+                    gl.DrawElements(
+                        ffi::TRIANGLES,
+                        geometry.index_count,
+                        ffi::UNSIGNED_INT,
+                        ptr::null(),
+                    );
+
+                    gl.DisableVertexAttribArray(geometry.attrib_position);
+                    gl.DisableVertexAttribArray(geometry.attrib_color);
+                    if gles3 {
+                        for (attrib, divisor) in zip(attribs, divisors) {
+                            gl.VertexAttribDivisor(attrib, divisor as GLuint);
+                        }
+                    }
+
+                    // Resolve the color to the texture. The depth goes with it, so that the depth
+                    // of this frame stays readable at one sample per pixel.
+                    if let Some(multisampled) = self.multisampled {
+                        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, multisampled);
+                        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.framebuffer);
+                        gl.BlitFramebuffer(
+                            0,
+                            0,
+                            size.w,
+                            size.h,
+                            0,
+                            0,
+                            size.w,
+                            size.h,
+                            ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT,
+                            ffi::NEAREST,
+                        );
+                    }
+
+                    saved.restore(gl, gles3);
+
+                    let error = gl.GetError();
+                    if error != ffi::NO_ERROR {
+                        bail!("GL error {error:#x}");
+                    }
+                    Ok(())
+                },
+            )
+            .context("error making GL context current")?
+    }
+}
+
+/// Makes a framebuffer with a color and a depth renderbuffer of [`SAMPLES`] samples per pixel.
+///
+/// Returns `None` when the context cannot make one. The renderbuffers go to `objects` either
+/// way. The framebuffer binding is left changed.
+unsafe fn multisampled_framebuffer(
+    gl: &ffi::Gles2,
+    objects: &mut Objects,
+    size: Size<i32, Buffer>,
+) -> Option<GLuint> {
+    let mut framebuffer = 0;
+    gl.GenFramebuffers(1, &mut framebuffer);
+    objects.add(Object::Framebuffer(framebuffer));
+    gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffer);
+
+    let attachments = [
+        (ffi::COLOR_ATTACHMENT0, ffi::RGBA8),
+        (ffi::DEPTH_ATTACHMENT, ffi::DEPTH_COMPONENT24),
+    ];
+    for (attachment, format) in attachments {
+        let mut renderbuffer = 0;
+        gl.GenRenderbuffers(1, &mut renderbuffer);
+        objects.add(Object::Renderbuffer(renderbuffer));
+        gl.BindRenderbuffer(ffi::RENDERBUFFER, renderbuffer);
+        gl.RenderbufferStorageMultisample(ffi::RENDERBUFFER, SAMPLES, format, size.w, size.h);
+        gl.FramebufferRenderbuffer(
+            ffi::FRAMEBUFFER,
+            attachment,
+            ffi::RENDERBUFFER,
+            renderbuffer,
+        );
+    }
+
+    let complete = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE;
+    let error = gl.GetError();
+    if !complete || error != ffi::NO_ERROR {
+        debug!("no antialiasing for the Scene: the multisampled framebuffer cannot be made");
+        return None;
+    }
+
+    Some(framebuffer)
+}
